@@ -245,7 +245,7 @@ bool ResourceImporterTexture::get_option_visibility(const String &p_path, const 
 		return p_options["mipmaps/generate"] && p_options["mipmaps/preserve_alpha_test_coverage"];
 
 	} else if (p_option == "roughness/strength" || p_option == "roughness/threshold") {
-		return int(p_options["roughness/mode"]) > 1;
+		return p_options["mipmaps/generate"] && int(p_options["roughness/mode"]) > 1;
 	}
 
 	return true;

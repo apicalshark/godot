@@ -127,11 +127,18 @@ TEST_CASE("[SpecularAA] Clearcoat filters from vertex normal without premature s
 	CHECK(base_filtered > 0.15f);
 	CHECK(cc_flat == 0.1f);
 
-	// Moderate curvature (~8 deg normal delta -> ||dn||^2 ~ 0.02): scaled cc_limit = saa_limit * 0.01
-	// prevents immediate saturation to 1.0 under default saa_limit = 0.18.
+	// Gentle curvature (~1.7 deg normal delta -> ||dn||^2 = 0.0009): stays strictly below the
+	// scaled cc_limit = saa_limit * 0.01 (0.0018), exercising an unsaturated midpoint (~0.204).
+	const Vector3 gentle_dn(0.03f, 0.0f, 0.0f);
+	float cc_gentle = filter_clearcoat_roughness(0.0f, gentle_dn, zero_dn, 0.25f, 0.18f, false);
+	CHECK(cc_gentle > 0.1f);
+	CHECK(cc_gentle < 0.35f);
+
+	// Moderate curvature (~8 deg normal delta -> ||dn||^2 ~ 0.02): hits the scaled cc_limit
+	// cap (~0.418) instead of pinning clearcoat_roughness to 1.0 under default saa_limit = 0.18.
 	const Vector3 moderate_dn(0.14f, 0.0f, 0.0f);
 	float cc_moderate = filter_clearcoat_roughness(0.0f, moderate_dn, zero_dn, 0.25f, 0.18f, false);
-	CHECK(cc_moderate > 0.0f);
+	CHECK(cc_moderate > cc_gentle);
 	CHECK(cc_moderate < 0.5f);
 }
 
