@@ -89,7 +89,7 @@ void main() {
 	// Apply exposure, auto-exposure, and luminance multiplier before Karis weighting so firefly clamp matches display luminance.
 	float scale = params.exposure * params.luminance_multiplier;
 #ifdef USE_AUTO_EXPOSURE
-	scale /= max(texelFetch(source_auto_exposure, ivec2(0, 0), 0).r * params.luminance_multiplier / params.auto_exposure_scale, 1e-5);
+	scale /= max(texelFetch(source_auto_exposure, ivec2(0, 0), 0).r * params.luminance_multiplier / max(params.auto_exposure_scale, 1e-5), 1e-5);
 #endif
 	group0 = cap_hdr_hue_preserving(group0 * scale, params.luminance_cap);
 	group1 = cap_hdr_hue_preserving(group1 * scale, params.luminance_cap);

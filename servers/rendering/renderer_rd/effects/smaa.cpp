@@ -180,7 +180,7 @@ void SMAA::allocate_render_targets(Ref<RenderSceneBuffersRD> p_render_buffers, b
 	}
 }
 
-void SMAA::process(Ref<RenderSceneBuffersRD> p_render_buffers, RID p_source_color, RID p_dst_framebuffer, bool p_use_debanding, QualityMode p_mode, uint32_t p_frame_index, bool p_use_tpdf_dithering, uint32_t p_jitter_phase) {
+void SMAA::process(Ref<RenderSceneBuffersRD> p_render_buffers, RID p_source_color, RID p_dst_framebuffer, bool p_use_debanding, QualityMode p_mode, uint32_t p_frame_index, bool p_use_tpdf_dithering, uint32_t p_jitter_phase, uint64_t p_engine_frame) {
 	UniformSetCacheRD *uniform_set_cache = UniformSetCacheRD::get_singleton();
 	ERR_FAIL_NULL(uniform_set_cache);
 	MaterialStorage *material_storage = MaterialStorage::get_singleton();
@@ -239,7 +239,15 @@ void SMAA::process(Ref<RenderSceneBuffersRD> p_render_buffers, RID p_source_colo
 	RID linear_sampler = material_storage->sampler_rd_get_default(RSE::CANVAS_ITEM_TEXTURE_FILTER_LINEAR, RSE::CANVAS_ITEM_TEXTURE_REPEAT_DISABLED);
 	RID nearest_sampler = material_storage->sampler_rd_get_default(RSE::CANVAS_ITEM_TEXTURE_FILTER_NEAREST, RSE::CANVAS_ITEM_TEXTURE_REPEAT_DISABLED);
 
-	bool had_temporal_history = p_render_buffers->has_texture(RB_SCOPE_SMAA, RB_SPATIAL_0);
+	bool had_temporal_history = false;
+	if (use_temporal) {
+		uint64_t last_frame = p_render_buffers->get_smaa_last_temporal_frame();
+		bool consecutive_frame = (p_engine_frame != UINT64_MAX) && (last_frame != UINT64_MAX) && (p_engine_frame == last_frame + 1u);
+		had_temporal_history = p_render_buffers->is_smaa_temporal_history_valid() && p_render_buffers->has_texture(RB_SCOPE_SMAA, RB_SPATIAL_0) && consecutive_frame;
+	} else {
+		// Exiting SMAA 4x or falling back to spatial SMAA invalidates any prior temporal history.
+		p_render_buffers->invalidate_smaa_temporal_history();
+	}
 	allocate_render_targets(p_render_buffers, use_temporal);
 	RID edges_tex = p_render_buffers->get_texture(RB_SCOPE_SMAA, RB_EDGES);
 	RID blend_tex = p_render_buffers->get_texture(RB_SCOPE_SMAA, RB_BLEND);
@@ -346,7 +354,7 @@ void SMAA::process(Ref<RenderSceneBuffersRD> p_render_buffers, RID p_source_colo
 		RD::Uniform u_curr_spatial(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 0, Vector<RID>({ linear_sampler, curr_spatial_tex }));
 		RD::Uniform u_prev_spatial(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 1, Vector<RID>({ linear_sampler, prev_spatial_tex }));
 		RD::Uniform u_curr_vel(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 2, Vector<RID>({ nearest_sampler, curr_velocity_tex }));
-		RD::Uniform u_prev_vel(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 3, Vector<RID>({ linear_sampler, prev_velocity_tex }));
+		RD::Uniform u_prev_vel(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 3, Vector<RID>({ nearest_sampler, prev_velocity_tex }));
 		RD::Uniform u_edges(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 4, Vector<RID>({ nearest_sampler, edges_tex }));
 
 		RID shader = smaa.temporal_shader.version_get_shader(smaa.temporal_shader_version, 0);
@@ -367,5 +375,8 @@ void SMAA::process(Ref<RenderSceneBuffersRD> p_render_buffers, RID p_source_colo
 			RID prev_velocity_fb = FramebufferCacheRD::get_singleton()->get_cache(prev_velocity_tex);
 			copy_effects->copy_to_fb_rect(curr_velocity_tex, prev_velocity_fb, Rect2i(0, 0, vel_size.x, vel_size.y), false, false, false, false, RID(), false, false, false, false, Rect2(), 1.0f, false);
 		}
+
+		p_render_buffers->set_smaa_temporal_history_valid(true);
+		p_render_buffers->set_smaa_last_temporal_frame(p_engine_frame);
 	}
 }

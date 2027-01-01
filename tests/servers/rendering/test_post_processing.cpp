@@ -44,20 +44,24 @@ TEST_FORCE_LINK(test_post_processing)
 #include "servers/rendering/storage/environment_storage.h"
 
 #include <cmath>
+#include <unordered_set>
 
 namespace TestPostProcessing {
 
-static Vector3 ref_khronos_pbr_neutral(const Vector3 &p_color) {
+static Vector3 ref_khronos_pbr_neutral(const Vector3 &p_color, float p_output_max_value = 1.0f) {
 	constexpr float start_compression = 0.8f - 0.04f;
 	constexpr float desaturation = 0.15f;
 
-	float x = MIN(p_color.x, MIN(p_color.y, p_color.z));
+	float peak_scale = MAX(p_output_max_value, 1.0f);
+	Vector3 c = p_color / peak_scale;
+
+	float x = MIN(c.x, MIN(c.y, c.z));
 	float offset = x < 0.08f ? x - 6.25f * x * x : 0.04f;
-	Vector3 c = p_color - Vector3(offset, offset, offset);
+	c -= Vector3(offset, offset, offset);
 
 	float peak = MAX(c.x, MAX(c.y, c.z));
 	if (peak < start_compression) {
-		return c;
+		return c * peak_scale;
 	}
 
 	const float d = 1.0f - start_compression;
@@ -65,7 +69,7 @@ static Vector3 ref_khronos_pbr_neutral(const Vector3 &p_color) {
 	c *= new_peak / peak;
 
 	float g = 1.0f - 1.0f / (desaturation * (peak - new_peak) + 1.0f);
-	return c.lerp(Vector3(new_peak, new_peak, new_peak), g);
+	return c.lerp(Vector3(new_peak, new_peak, new_peak), g) * peak_scale;
 }
 
 static float ref_gt_uchimura_scalar(float p_x, float p_P, float p_s0, float p_s1, float p_cp) {
@@ -79,10 +83,105 @@ static float ref_gt_uchimura_scalar(float p_x, float p_P, float p_s0, float p_s1
 	float w2 = (x < p_s0) ? 0.0f : 1.0f;
 	float w1 = 1.0f - w0 - w2;
 
-	float T = m * std::pow(MAX(x / m, 1e-6f), c) + b;
+	float T = (x > 0.0f) ? (m * std::pow(MAX(x / m, 1e-6f), c) + b) : 0.0f;
 	float L = m + a * (x - m);
 	float S = p_P - (p_P - p_s1) * std::exp(p_cp * (x - p_s0));
 	return T * w0 + L * w1 + S * w2;
+}
+
+static uint32_t ref_tpdf_pcg_hash(uint32_t v) {
+	uint32_t state = v * 747796405u + 2891336453u;
+	uint32_t word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
+	return (word >> 22u) ^ word;
+}
+
+static float ref_tpdf_dither_sample(uint32_t x, uint32_t y, uint32_t frame) {
+	uint32_t h0 = ref_tpdf_pcg_hash(x ^ ref_tpdf_pcg_hash(y ^ ref_tpdf_pcg_hash(frame)));
+	uint32_t h1 = ref_tpdf_pcg_hash(h0 ^ 0x9e3779b9u);
+	float r0 = float(h0 & 0x00ffffffu) * (1.0f / 16777216.0f);
+	float r1 = float(h1 & 0x00ffffffu) * (1.0f / 16777216.0f);
+	return r0 - r1;
+}
+
+static float ref_pq_oetf_scalar(float x) {
+	constexpr float m1 = 0.1593017578125f;
+	constexpr float m2 = 78.84375f;
+	constexpr float c1 = 0.8359375f;
+	constexpr float c2 = 18.8515625f;
+	constexpr float c3 = 18.6875f;
+	float y = (x > 0.0f) ? std::pow(MAX(x, 1e-10f), m1) : 0.0f;
+	return std::pow(MAX((c1 + c2 * y) / (1.0f + c3 * y), 1e-10f), m2);
+}
+
+static float ref_pq_eotf_scalar(float x) {
+	constexpr float m1 = 0.1593017578125f;
+	constexpr float m2 = 78.84375f;
+	constexpr float c1 = 0.8359375f;
+	constexpr float c2 = 18.8515625f;
+	constexpr float c3 = 18.6875f;
+	float p = (x > 0.0f) ? std::pow(MAX(x, 1e-10f), 1.0f / m2) : 0.0f;
+	float num = MAX(p - c1, 0.0f);
+	return (num > 0.0f) ? std::pow(MAX(num / MAX(c2 - c3 * p, 1e-6f), 1e-10f), 1.0f / m1) : 0.0f;
+}
+
+static Vector3 ref_rec709_to_ictcp(const Vector3 &rgb) {
+	float l = MAX(0.29580935f * rgb.x + 0.62310130f * rgb.y + 0.08108934f * rgb.z, 0.0f) * 0.01f;
+	float m = MAX(0.15624898f * rgb.x + 0.72732572f * rgb.y + 0.11642530f * rgb.z, 0.0f) * 0.01f;
+	float s = MAX(0.03513566f * rgb.x + 0.15657473f * rgb.y + 0.80828961f * rgb.z, 0.0f) * 0.01f;
+	float lp = ref_pq_oetf_scalar(l);
+	float mp = ref_pq_oetf_scalar(m);
+	float sp = ref_pq_oetf_scalar(s);
+	return Vector3(
+			0.5f * lp + 0.5f * mp,
+			1.61376953f * lp - 3.32348633f * mp + 1.70971680f * sp,
+			4.37817383f * lp - 4.24560547f * mp - 0.13256836f * sp);
+}
+
+static Vector3 ref_ictcp_to_rec709(const Vector3 &ic) {
+	float lp = ic.x + 0.00860904f * ic.y + 0.11102963f * ic.z;
+	float mp = ic.x - 0.00860904f * ic.y - 0.11102963f * ic.z;
+	float sp = ic.x + 0.56003134f * ic.y - 0.32062717f * ic.z;
+	float l = ref_pq_eotf_scalar(lp) * 100.0f;
+	float m = ref_pq_eotf_scalar(mp) * 100.0f;
+	float s = ref_pq_eotf_scalar(sp) * 100.0f;
+	return Vector3(
+			MAX(6.17336274f * l - 5.32038057f * m + 0.14701783f * s, 0.0f),
+			MAX(-1.32431150f * l + 2.56022642f * m - 0.23591492f * s, 0.0f),
+			MAX(-0.01181690f * l - 0.26467203f * m + 1.27648894f * s, 0.0f));
+}
+
+static Vector3 ref_apply_ictcp_highlight_mapping(const Vector3 &color_in, const Vector3 &color_tm, float peak = 1.0f) {
+	Vector3 cin(MAX(color_in.x, 0.0f), MAX(color_in.y, 0.0f), MAX(color_in.z, 0.0f));
+	Vector3 ctm(MAX(color_tm.x, 0.0f), MAX(color_tm.y, 0.0f), MAX(color_tm.z, 0.0f));
+	Vector3 ic_in = ref_rec709_to_ictcp(cin);
+	Vector3 ic_tm = ref_rec709_to_ictcp(ctm);
+
+	float p = MAX(peak, 1.0f);
+	float i_max = ref_pq_oetf_scalar(p * 0.01f);
+	float max_in = MAX(cin.x, MAX(cin.y, cin.z));
+	float max_tm = MAX(ctm.x, MAX(ctm.y, ctm.z));
+
+	float hdr_excess = MAX(max_in - p, 0.0f) / p;
+	float i_shoulder = Math::smoothstep(0.85f * i_max, i_max, ic_tm.x);
+	float desat_t = MAX(hdr_excess / (hdr_excess + 4.0f), i_shoulder * 0.35f);
+
+	Vector2 ch_in(ic_in.y, ic_in.z);
+	Vector2 ch_tm(ic_tm.y, ic_tm.z);
+	float len_in = ch_in.length();
+	float len_tm = ch_tm.length();
+	Vector2 ch_out = (len_in > 1e-5f) ? (ch_in * (MIN(len_in, len_tm) / len_in) * (1.0f - desat_t)) : Vector2();
+
+	float i_white = ref_pq_oetf_scalar(max_tm * 0.01f);
+	float i_out = Math::lerp(ic_tm.x, i_white, desat_t);
+
+	Vector3 rgb = ref_ictcp_to_rec709(Vector3(i_out, ch_out.x, ch_out.y));
+	float max_c = MAX(rgb.x, MAX(rgb.y, rgb.z));
+	if (max_c > p) {
+		float luma = CLAMP(rgb.x * 0.2126f + rgb.y * 0.7152f + rgb.z * 0.0722f, 0.0f, p);
+		float t = CLAMP((p - luma) / MAX(max_c - luma, 1e-5f), 0.0f, 1.0f);
+		rgb = Vector3(luma, luma, luma).lerp(rgb, t);
+	}
+	return Vector3(CLAMP(rgb.x, 0.0f, p), CLAMP(rgb.y, 0.0f, p), CLAMP(rgb.z, 0.0f, p));
 }
 
 TEST_CASE("[SceneTree][PostProcessing] Environment opt-in defaults and clamping") {
@@ -165,11 +264,9 @@ TEST_CASE("[SceneTree][PostProcessing] Viewport SMAA S2x/4x and TAA mutual exclu
 	memdelete(vp);
 }
 
-TEST_CASE("[PostProcessing] RendererEnvironmentStorage GT/Uchimura TonemapParameters") {
+TEST_CASE("[PostProcessing] RendererEnvironmentStorage GT/Uchimura and post-processing setters") {
 	RendererEnvironmentStorage *storage = RendererEnvironmentStorage::get_singleton();
-	if (!storage) {
-		return;
-	}
+	REQUIRE(storage != nullptr);
 
 	RID env_rid = storage->environment_allocate();
 	storage->environment_initialize(env_rid);
@@ -185,6 +282,26 @@ TEST_CASE("[PostProcessing] RendererEnvironmentStorage GT/Uchimura TonemapParame
 	RendererEnvironmentStorage::TonemapParameters hdr_params = storage->environment_get_tonemap_parameters(env_rid, false, 4.0f);
 	CHECK(hdr_params.gt_p == doctest::Approx(4.0f));
 	CHECK(hdr_params.gt_s1 > sdr_params.gt_s1);
+
+	// Verify environment_set_* storage round-trips and clamping.
+	storage->environment_set_tonemap_advanced(env_rid, true, true, true);
+	CHECK(storage->environment_get_tonemap_use_tpdf_dithering(env_rid));
+	CHECK(storage->environment_get_tonemap_use_ictcp_highlight_mapping(env_rid));
+	CHECK(storage->environment_get_auto_exposure_use_multi_reference(env_rid));
+
+	storage->environment_set_glow_karis(env_rid, true, 0.5f);
+	CHECK(storage->environment_get_glow_use_karis_dual_filter(env_rid));
+	CHECK(storage->environment_get_glow_karis_scatter(env_rid) == doctest::Approx(0.08f));
+
+	storage->environment_set_motion_blur(env_rid, true, 0.75f, -0.5f, 12);
+	CHECK(storage->environment_get_motion_blur_enabled(env_rid));
+	CHECK(storage->environment_get_motion_blur_intensity(env_rid) == doctest::Approx(0.75f));
+	CHECK(storage->environment_get_motion_blur_shutter_bias(env_rid) == doctest::Approx(-0.5f));
+	CHECK(storage->environment_get_motion_blur_samples(env_rid) == 13);
+
+	storage->environment_set_chromatic_aberration(env_rid, true, 2.5f);
+	CHECK(storage->environment_get_chromatic_aberration_enabled(env_rid));
+	CHECK(storage->environment_get_chromatic_aberration_strength(env_rid) == doctest::Approx(2.5f));
 
 	storage->environment_free(env_rid);
 }
@@ -280,6 +397,69 @@ TEST_CASE("[PostProcessing] Shader mathematical invariants (Khronos PBR Neutral,
 	float t_lead_mid = (0.5f - 0.5f) - (0.5f);
 	CHECK(t_trail_mid == doctest::Approx(0.5f));
 	CHECK(t_lead_mid == doctest::Approx(-0.5f));
+
+	// 7. Khronos PBR Neutral HDR peak invariance: SDR (2, 0.5, 0.2) / 1.0 == HDR (8, 2, 0.8) / 4.0.
+	Vector3 sdr_k = ref_khronos_pbr_neutral(Vector3(2.0f, 0.5f, 0.2f), 1.0f);
+	Vector3 hdr_k = ref_khronos_pbr_neutral(Vector3(8.0f, 2.0f, 0.8f), 4.0f) / 4.0f;
+	CHECK(sdr_k.x == doctest::Approx(hdr_k.x).epsilon(1e-5f));
+	CHECK(sdr_k.y == doctest::Approx(hdr_k.y).epsilon(1e-5f));
+	CHECK(sdr_k.z == doctest::Approx(hdr_k.z).epsilon(1e-5f));
+
+	// 8. TPDF PCG dither produces a true triangular distribution on [-1, 1] (mean ~ 0, variance ~ 1/6, many distinct values).
+	std::unordered_set<int32_t> unique_bins;
+	double sum = 0.0;
+	double sum_sq = 0.0;
+	constexpr int N_FRAMES = 8;
+	constexpr int N_SIDE = 32;
+	constexpr int N_TOTAL = N_FRAMES * N_SIDE * N_SIDE;
+	for (uint32_t f = 0; f < N_FRAMES; f++) {
+		for (uint32_t y = 0; y < N_SIDE; y++) {
+			for (uint32_t x = 0; x < N_SIDE; x++) {
+				float d = ref_tpdf_dither_sample(x, y, f);
+				CHECK(d >= -1.0f);
+				CHECK(d <= 1.0f);
+				sum += d;
+				sum_sq += double(d) * double(d);
+				unique_bins.insert(int32_t(std::floor(d * 10000.0f)));
+			}
+		}
+	}
+	double mean = sum / N_TOTAL;
+	double var = sum_sq / N_TOTAL - mean * mean;
+	CHECK(unique_bins.size() > 5000);
+	CHECK(std::abs(mean) < 0.02);
+	CHECK(var == doctest::Approx(1.0 / 6.0).epsilon(0.02));
+
+	// 9. ICtCp true Rec.709->Rec.2020->LMS round-trip and highlight mapping invariants.
+	Vector3 test_rgb(0.5f, 0.2f, 0.1f);
+	Vector3 rt_rgb = ref_ictcp_to_rec709(ref_rec709_to_ictcp(test_rgb));
+	CHECK(rt_rgb.x == doctest::Approx(test_rgb.x).epsilon(1e-3f));
+	CHECK(rt_rgb.y == doctest::Approx(test_rgb.y).epsilon(1e-3f));
+	CHECK(rt_rgb.z == doctest::Approx(test_rgb.z).epsilon(1e-3f));
+
+	// SDR midtones must not be desaturated by ICtCp highlight mapping.
+	Vector3 sdr_mapped = ref_apply_ictcp_highlight_mapping(test_rgb, test_rgb, 1.0f);
+	CHECK(sdr_mapped.x == doctest::Approx(test_rgb.x).epsilon(1e-3f));
+	CHECK(sdr_mapped.y == doctest::Approx(test_rgb.y).epsilon(1e-3f));
+	CHECK(sdr_mapped.z == doctest::Approx(test_rgb.z).epsilon(1e-3f));
+
+	// Bright HDR pure red (10, 0, 0) under GT/Uchimura (tm = [1, 0, 0]) must roll off toward white without darkening peak red.
+	Vector3 gt_red_mapped = ref_apply_ictcp_highlight_mapping(Vector3(10.0f, 0.0f, 0.0f), Vector3(1.0f, 0.0f, 0.0f), 1.0f);
+	CHECK(gt_red_mapped.x > 0.95f);
+	CHECK(gt_red_mapped.y > 0.3f);
+
+	// 10. Chromatic aberration edge displacement equals `strength` pixels regardless of resolution.
+	auto ca_shift_px = [](Vector2 uv, float strength, Vector2 res) -> Vector2 {
+		Vector2 centered = uv - Vector2(0.5f, 0.5f);
+		float dist2 = centered.dot(centered);
+		Vector2 pixel_size(1.0f / res.x, 1.0f / res.y);
+		Vector2 shift_uv = centered * (2.0f * (0.5f + 2.0f * dist2) * strength) * pixel_size;
+		return Vector2(shift_uv.x * res.x, shift_uv.y * res.y);
+	};
+	CHECK(ca_shift_px(Vector2(0.5f, 0.5f), 2.0f, Vector2(1920, 1080)).length() == doctest::Approx(0.0f));
+	CHECK(ca_shift_px(Vector2(1.0f, 0.5f), 1.0f, Vector2(1920, 1080)).x == doctest::Approx(1.0f));
+	CHECK(ca_shift_px(Vector2(1.0f, 0.5f), 1.0f, Vector2(3840, 2160)).x == doctest::Approx(1.0f));
+	CHECK(ca_shift_px(Vector2(0.5f, 1.0f), 2.5f, Vector2(3840, 2160)).y == doctest::Approx(2.5f));
 }
 
 #ifdef MODULE_GLSLANG_ENABLED
@@ -306,9 +486,7 @@ static String resolve_glsl_includes(const String &p_dir, const String &p_code, i
 }
 
 static void check_glsl_shader_compiles(const String &p_path, const String &p_defines = "") {
-	if (!FileAccess::exists(p_path)) {
-		return;
-	}
+	REQUIRE_MESSAGE(FileAccess::exists(p_path), "Shader file not found: ", p_path);
 	String raw = FileAccess::get_file_as_string(p_path);
 	String base_dir = p_path.get_base_dir();
 
@@ -384,6 +562,7 @@ TEST_CASE("[PostProcessing] SPIR-V compilation of all post-processing GLSL shade
 	check_glsl_shader_compiles(dir.path_join("tonemap_mobile.glsl"), "#define USE_MULTIVIEW");
 	check_glsl_shader_compiles(dir.path_join("tonemap_mobile.glsl"), "#define SUBPASS\n#define USE_MULTIVIEW");
 	check_glsl_shader_compiles(dir.path_join("fxaa.glsl"));
+	check_glsl_shader_compiles(dir.path_join("fxaa.glsl"), "#define USE_MULTIVIEW");
 	check_glsl_shader_compiles(dir.path_join("chromatic_aberration.glsl"));
 	check_glsl_shader_compiles(dir.path_join("chromatic_aberration.glsl"), "#define USE_MULTIVIEW");
 	check_glsl_shader_compiles(dir.path_join("karis_bloom.glsl"), "#define MODE_DOWNSAMPLE_FIRST");
@@ -401,6 +580,7 @@ TEST_CASE("[PostProcessing] SPIR-V compilation of all post-processing GLSL shade
 	check_glsl_shader_compiles(dir.path_join("smaa_blending.glsl"));
 	check_glsl_shader_compiles(dir.path_join("luminance_reduce.glsl"), "#define READ_TEXTURE");
 	check_glsl_shader_compiles(dir.path_join("luminance_reduce.glsl"));
+	check_glsl_shader_compiles(dir.path_join("luminance_reduce.glsl"), "#define WRITE_LUMINANCE");
 	check_glsl_shader_compiles(dir.path_join("luminance_reduce.glsl"), "#define READ_TEXTURE\n#define WRITE_LUMINANCE");
 	check_glsl_shader_compiles(dir.path_join("luminance_reduce_raster.glsl"), "#define FIRST_PASS");
 	check_glsl_shader_compiles(dir.path_join("luminance_reduce_raster.glsl"));

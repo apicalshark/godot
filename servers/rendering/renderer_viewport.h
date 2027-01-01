@@ -63,6 +63,7 @@ public:
 		bool fsr_enabled = false;
 		uint32_t jitter_phase_count = 0;
 		bool use_smaa_jitter = false;
+		uint32_t smaa_jitter_phase = 0;
 		RSE::ViewportUpdateMode update_mode = RSE::VIEWPORT_UPDATE_WHEN_VISIBLE;
 		RID render_target;
 		RID render_target_texture;

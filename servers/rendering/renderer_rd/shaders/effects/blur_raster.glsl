@@ -280,7 +280,7 @@ void main() {
 #ifdef MODE_KARIS_DOWNSAMPLE_FIRST
 	float scale = blur.glow_exposure * blur.luminance_multiplier;
 #ifdef USE_AUTO_EXPOSURE
-	scale /= max(texelFetch(source_auto_exposure, ivec2(0, 0), 0).r * blur.luminance_multiplier / blur.glow_auto_exposure_scale, 1e-5);
+	scale /= max(texelFetch(source_auto_exposure, ivec2(0, 0), 0).r * blur.luminance_multiplier / max(blur.glow_auto_exposure_scale, 1e-5), 1e-5);
 #endif
 	group0 = karis_cap_hue_preserving(group0 * scale, blur.glow_luminance_cap);
 	group1 = karis_cap_hue_preserving(group1 * scale, blur.glow_luminance_cap);

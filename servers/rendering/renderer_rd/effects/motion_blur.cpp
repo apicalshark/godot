@@ -182,7 +182,11 @@ bool MotionBlur::process(Ref<RenderSceneBuffersRD> p_render_buffers, const Setti
 			pc.intensity = p_settings.intensity;
 			pc.shutter_bias = CLAMP(p_settings.shutter_bias, -0.5f, 0.5f);
 			pc.max_velocity_px = max_velocity_px;
-			pc.samples = CLAMP(p_settings.samples, 4, 32);
+			int clamped_samples = CLAMP(p_settings.samples, 5, 31);
+			if ((clamped_samples & 1) == 0) {
+				clamped_samples = MIN(clamped_samples + 1, 31);
+			}
+			pc.samples = clamped_samples;
 			pc.z_near = p_settings.z_near;
 			pc.z_far = p_settings.z_far;
 			pc.frame_index = p_settings.frame_index;

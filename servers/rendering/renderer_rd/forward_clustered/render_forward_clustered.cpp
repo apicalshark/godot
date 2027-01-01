@@ -1863,7 +1863,7 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 	RSE::ViewportScreenSpaceAA ssaa_mode = rb->get_screen_space_aa();
 	bool using_smaa_s2x_or_4x = ssaa_mode == RSE::VIEWPORT_SCREEN_SPACE_AA_SMAA_S2X || ssaa_mode == RSE::VIEWPORT_SCREEN_SPACE_AA_SMAA_4X;
 	bool using_taa = rb->get_use_taa() && !using_smaa_s2x_or_4x;
-	bool using_motion_blur = !is_reflection_probe && p_render_data->environment.is_valid() && environment_get_motion_blur_enabled(p_render_data->environment);
+	bool using_motion_blur = !is_reflection_probe && p_render_data->environment.is_valid() && environment_get_motion_blur_enabled(p_render_data->environment) && environment_get_motion_blur_intensity(p_render_data->environment) > 0.001f;
 	bool using_smaa_4x = !is_reflection_probe && ssaa_mode == RSE::VIEWPORT_SCREEN_SPACE_AA_SMAA_4X && rb->get_view_count() == 1;
 
 	enum {

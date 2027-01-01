@@ -593,12 +593,10 @@ void RendererSceneRenderRD::_render_buffers_post_process_and_tonemap(const Rende
 			Color amb = environment_get_ambient_light(p_render_data->environment).srgb_to_linear();
 			float amb_luma = amb.r * 0.2126f + amb.g * 0.7152f + amb.b * 0.0722f;
 			photometry.light_probe_luminance = MAX(amb_luma * environment_get_ambient_light_energy(p_render_data->environment), 0.01f);
-			float bg_energy = environment_get_bg_energy_multiplier(p_render_data->environment);
-			photometry.sky_dome_luminance = MAX(bg_energy * 0.5f, 0.01f);
-			photometry.sunlight_illuminance = MAX(bg_energy, 0.01f);
+
+			float max_dir_energy = 0.0f;
 			if (p_render_data->lights && p_render_data->lights->size() > 0) {
 				RendererRD::LightStorage *light_storage = RendererRD::LightStorage::get_singleton();
-				float max_dir_energy = 0.0f;
 				for (uint32_t li = 0; li < p_render_data->lights->size(); li++) {
 					RID light_base = light_storage->light_instance_get_base_light((*p_render_data->lights)[li]);
 					if (light_storage->light_get_type(light_base) == RSE::LIGHT_DIRECTIONAL) {
@@ -608,11 +606,20 @@ void RendererSceneRenderRD::_render_buffers_post_process_and_tonemap(const Rende
 						max_dir_energy = MAX(max_dir_energy, dir_illum);
 					}
 				}
-				if (max_dir_energy > 0.0f) {
-					photometry.sunlight_illuminance = max_dir_energy;
-				}
 			}
-			photometry.sky_visibility = CLAMP(environment_get_ambient_sky_contribution(p_render_data->environment), 0.0f, 1.0f);
+
+			// Only weight outdoor sky/sun references when a sky background or directional sunlight is actually present;
+			// otherwise keep indoor/dark scenes anchored to local ambient/light-probe luminance.
+			bool has_sky_bg = environment_get_background(p_render_data->environment) == RSE::ENV_BG_SKY;
+			float bg_energy = environment_get_bg_energy_multiplier(p_render_data->environment);
+			if (has_sky_bg) {
+				photometry.sky_dome_luminance = MAX(bg_energy * 0.5f, 0.01f);
+				photometry.sky_visibility = CLAMP(environment_get_ambient_sky_contribution(p_render_data->environment), 0.0f, 1.0f);
+			} else {
+				photometry.sky_dome_luminance = photometry.light_probe_luminance;
+				photometry.sky_visibility = (max_dir_energy > 0.0f) ? CLAMP(environment_get_ambient_sky_contribution(p_render_data->environment) * 0.25f, 0.0f, 1.0f) : 0.0f;
+			}
+			photometry.sunlight_illuminance = (max_dir_energy > 0.0f) ? max_dir_energy : photometry.sky_dome_luminance;
 		}
 
 		luminance->luminance_reduction(rb->get_internal_texture(0), rb->get_internal_size(), luminance_buffers, auto_exposure_min_sensitivity, auto_exposure_max_sensitivity, step, set_immediate, photometry);
@@ -977,10 +984,12 @@ void RendererSceneRenderRD::_render_buffers_post_process_and_tonemap(const Rende
 		}
 		bool smaa_deband = rb->get_use_debanding() && !using_hdr && !use_chromatic_aberration;
 		uint32_t smaa_jitter_phase = uint32_t(p_render_data->scene_data->taa_frame_count) & 1u;
+		uint64_t engine_frame = RSG::rasterizer->get_frame_number();
 
 		RID dest_fb;
+		RID smaa_dest_texture;
 		if (using_scaling_pass || use_chromatic_aberration) {
-			rb->create_texture(SNAME("SMAA"), SNAME("destination"), rb->get_base_data_format(), RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_STORAGE_BIT | RD::TEXTURE_USAGE_COLOR_ATTACHMENT_BIT, RD::TEXTURE_SAMPLES_1, Size2i(), 0, 1, true, true);
+			smaa_dest_texture = rb->create_texture(SNAME("SMAA"), SNAME("destination"), rb->get_base_data_format(), RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_STORAGE_BIT | RD::TEXTURE_USAGE_COLOR_ATTACHMENT_BIT, RD::TEXTURE_SAMPLES_1, color_size, 0, 1, true, true);
 		}
 		if (rb->get_view_count() > 1) {
 			for (uint32_t v = 0; v < rb->get_view_count(); v++) {
@@ -994,14 +1003,13 @@ void RendererSceneRenderRD::_render_buffers_post_process_and_tonemap(const Rende
 				}
 				dest_fb = FramebufferCacheRD::get_singleton()->get_cache(dest_texture);
 
-				smaa->process(rb, source_texture, dest_fb, smaa_deband, smaa_quality, frame_index, use_tpdf_dithering, smaa_jitter_phase);
+				smaa->process(rb, source_texture, dest_fb, smaa_deband, smaa_quality, frame_index, use_tpdf_dithering, smaa_jitter_phase, engine_frame);
 			}
 		} else {
 			RID source_texture = rb->get_texture(SNAME("Tonemapper"), SNAME("destination"));
 
 			if (using_scaling_pass || use_chromatic_aberration) {
-				RID dest_texture = rb->create_texture(SNAME("SMAA"), SNAME("destination"), rb->get_base_data_format(), RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_STORAGE_BIT | RD::TEXTURE_USAGE_COLOR_ATTACHMENT_BIT, RD::TEXTURE_SAMPLES_1, Size2i(), 0, 1, true, true);
-				dest_fb = FramebufferCacheRD::get_singleton()->get_cache(dest_texture);
+				dest_fb = FramebufferCacheRD::get_singleton()->get_cache(smaa_dest_texture);
 			} else {
 				if (dest_is_msaa_2d) {
 					dest_fb = FramebufferCacheRD::get_singleton()->get_cache(texture_storage->render_target_get_rd_texture_msaa(render_target));
@@ -1011,7 +1019,7 @@ void RendererSceneRenderRD::_render_buffers_post_process_and_tonemap(const Rende
 				}
 			}
 
-			smaa->process(rb, source_texture, dest_fb, smaa_deband, smaa_quality, frame_index, use_tpdf_dithering, smaa_jitter_phase);
+			smaa->process(rb, source_texture, dest_fb, smaa_deband, smaa_quality, frame_index, use_tpdf_dithering, smaa_jitter_phase, engine_frame);
 		}
 
 		RD::get_singleton()->draw_command_end_label();

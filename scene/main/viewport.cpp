@@ -3872,7 +3872,7 @@ void Viewport::set_screen_space_aa(ScreenSpaceAA p_screen_space_aa) {
 	}
 	screen_space_aa = p_screen_space_aa;
 	if ((screen_space_aa == SCREEN_SPACE_AA_SMAA_S2X || screen_space_aa == SCREEN_SPACE_AA_SMAA_4X) && use_taa) {
-		WARN_PRINT("SMAA S2x/4x cannot be stacked with EMA TAA; disabling use_taa.");
+		WARN_PRINT_ONCE_ED("SMAA S2x/4x cannot be stacked with EMA TAA; disabling use_taa.");
 		use_taa = false;
 		RS::get_singleton()->viewport_set_use_taa(viewport, false);
 	}
@@ -3887,7 +3887,7 @@ Viewport::ScreenSpaceAA Viewport::get_screen_space_aa() const {
 void Viewport::set_use_taa(bool p_use_taa) {
 	ERR_MAIN_THREAD_GUARD;
 	if (p_use_taa && (screen_space_aa == SCREEN_SPACE_AA_SMAA_S2X || screen_space_aa == SCREEN_SPACE_AA_SMAA_4X)) {
-		WARN_PRINT("EMA TAA cannot be stacked with SMAA S2x/4x; ignoring use_taa.");
+		WARN_PRINT_ONCE_ED("EMA TAA cannot be stacked with SMAA S2x/4x; ignoring use_taa.");
 		p_use_taa = false;
 	}
 	if (use_taa == p_use_taa) {

@@ -296,7 +296,6 @@ void Environment::_update_tonemap_advanced() {
 void Environment::set_glow_use_karis_dual_filter(bool p_enable) {
 	glow_use_karis_dual_filter = p_enable;
 	_update_glow_karis();
-	notify_property_list_changed();
 }
 
 bool Environment::is_glow_using_karis_dual_filter() const {

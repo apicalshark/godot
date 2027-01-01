@@ -340,9 +340,6 @@ RendererEnvironmentStorage::TonemapParameters RendererEnvironmentStorage::enviro
 		tonemap_parameters.awp_toe_a = awp_toe_a;
 		tonemap_parameters.awp_slope = awp_slope;
 		tonemap_parameters.awp_w = awp_w;
-	} else if (env->tone_mapper == RSE::ENV_TONE_MAPPER_KHRONOS_PBR_NEUTRAL) {
-		// Khronos PBR Neutral uses exact piecewise constants in shader scaled by output_max_value.
-		tonemap_parameters.tonemapper_params[0] = MAX(p_output_max_value, 1.0f);
 	} else if (env->tone_mapper == RSE::ENV_TONE_MAPPER_GT_UCHIMURA) {
 		// GT / Uchimura (2017/2018) parametric tone curve:
 		// P = peak display brightness, a = 1.0 (contrast), m = 0.22 (linear start), l = 0.4 (linear length), c = 1.33 (black tightness).

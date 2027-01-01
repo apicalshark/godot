@@ -300,6 +300,7 @@ void RendererViewport::_configure_3d_render_buffers(Viewport *p_viewport) {
 			p_viewport->internal_size = Size2(render_width, render_height);
 			p_viewport->jitter_phase_count = jitter_phase_count;
 			p_viewport->use_smaa_jitter = use_smaa_jitter;
+			p_viewport->smaa_jitter_phase = 0;
 
 			// At resolution scales lower than 1.0, use negative texture mipmap bias
 			// to compensate for the loss of sharpness.
@@ -344,7 +345,11 @@ void RendererViewport::_draw_3d(Viewport *p_viewport) {
 	}
 
 	float screen_mesh_lod_threshold = p_viewport->mesh_lod_threshold / float(p_viewport->size.width);
-	RSG::scene->render_camera(p_viewport->render_buffers, p_viewport->camera, p_viewport->scenario, p_viewport->self, p_viewport->internal_size, p_viewport->jitter_phase_count, screen_mesh_lod_threshold, p_viewport->shadow_atlas, p_viewport->window_output_max_value, &p_viewport->render_info, p_viewport->use_smaa_jitter);
+	int32_t smaa_jitter_phase = p_viewport->use_smaa_jitter ? int32_t(p_viewport->smaa_jitter_phase & 1u) : -1;
+	RSG::scene->render_camera(p_viewport->render_buffers, p_viewport->camera, p_viewport->scenario, p_viewport->self, p_viewport->internal_size, p_viewport->jitter_phase_count, screen_mesh_lod_threshold, p_viewport->shadow_atlas, p_viewport->window_output_max_value, &p_viewport->render_info, smaa_jitter_phase);
+	if (p_viewport->use_smaa_jitter) {
+		p_viewport->smaa_jitter_phase ^= 1u;
+	}
 
 	RENDER_TIMESTAMP("< Render 3D Scene");
 #endif // _3D_DISABLED
@@ -1148,8 +1153,13 @@ void RendererViewport::viewport_set_size(RID p_viewport, int p_width, int p_heig
 void RendererViewport::_viewport_set_size(Viewport *p_viewport, int p_width, int p_height, uint32_t p_view_count) {
 	Size2i new_size(p_width, p_height);
 	if (p_viewport->size != new_size || p_viewport->view_count != p_view_count) {
+		bool motion_vectors_before = _viewport_requires_motion_vectors(p_viewport);
 		p_viewport->size = new_size;
 		p_viewport->view_count = p_view_count;
+		bool motion_vectors_after = _viewport_requires_motion_vectors(p_viewport);
+		if (motion_vectors_before != motion_vectors_after) {
+			num_viewports_with_motion_vectors += motion_vectors_after ? 1 : -1;
+		}
 
 		RSG::texture_storage->render_target_set_size(p_viewport->render_target, p_width, p_height, p_view_count);
 		_configure_3d_render_buffers(p_viewport);
@@ -1160,7 +1170,7 @@ void RendererViewport::_viewport_set_size(Viewport *p_viewport, int p_width, int
 
 bool RendererViewport::_viewport_requires_motion_vectors(Viewport *p_viewport) {
 	return p_viewport->use_taa ||
-			p_viewport->screen_space_aa == RSE::VIEWPORT_SCREEN_SPACE_AA_SMAA_4X ||
+			(p_viewport->screen_space_aa == RSE::VIEWPORT_SCREEN_SPACE_AA_SMAA_4X && p_viewport->view_count == 1) ||
 			RSE::scaling_3d_mode_type(p_viewport->scaling_3d_mode) == RSE::VIEWPORT_SCALING_3D_TYPE_TEMPORAL ||
 			p_viewport->debug_draw == RSE::VIEWPORT_DEBUG_DRAW_MOTION_VECTORS || p_viewport->force_motion_vectors;
 }

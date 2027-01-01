@@ -43,8 +43,10 @@ float linearize_depth(float d) {
 }
 
 // Soft depth comparison: returns 1 when za is strictly closer than zb (smaller linear depth).
+// Extent scales proportionally with depth so silhouettes stay sharp both near and far.
 float soft_depth_compare(float za, float zb) {
-	return clamp(1.0 - (za - zb) / SOFT_Z_EXTENT, 0.0, 1.0);
+	float soft_z = max(SOFT_Z_EXTENT * min(za, zb), 0.01);
+	return clamp(1.0 - (za - zb) / soft_z, 0.0, 1.0);
 }
 
 float cone(float dist_px, float speed_px) {
@@ -52,7 +54,22 @@ float cone(float dist_px, float speed_px) {
 }
 
 float cylinder(float dist_px, float speed_px) {
+	if (speed_px <= 1e-4) {
+		return 0.0;
+	}
 	return 1.0 - smoothstep(0.95 * speed_px, 1.05 * speed_px, dist_px);
+}
+
+vec3 sanitize_color(vec3 c) {
+	c = mix(c, vec3(0.0), isnan(c));
+	c = mix(c, mix(vec3(0.0), vec3(65504.0), greaterThan(c, vec3(0.0))), isinf(c));
+	return clamp(c, vec3(0.0), vec3(65504.0));
+}
+
+vec2 sanitize_velocity(vec2 v) {
+	v = mix(v, vec2(0.0), isnan(v));
+	v = mix(v, vec2(0.0), isinf(v));
+	return v;
 }
 
 // Jimenez (2014) Interleaved Gradient Noise with golden-ratio temporal offset (blue-noise-like).
@@ -73,9 +90,10 @@ void main() {
 	vec2 uv = (vec2(px) + vec2(0.5)) * inv_size;
 
 	vec4 center_color = texelFetch(source_color, px, 0);
+	center_color.rgb = sanitize_color(center_color.rgb);
 
 	ivec2 tile_pos = clamp(px / max(params.tile_k, 1), ivec2(0), params.tile_size - ivec2(1));
-	vec2 v_n = texelFetch(source_neighbor_max, tile_pos, 0).rg;
+	vec2 v_n = sanitize_velocity(texelFetch(source_neighbor_max, tile_pos, 0).rg);
 	float speed_n = length(v_n);
 
 	// Fast early-exit for static tiles.
@@ -85,7 +103,7 @@ void main() {
 	}
 
 	float z_x = linearize_depth(texelFetch(source_depth, px, 0).r);
-	vec2 v_x = texelFetch(source_velocity, px, 0).rg * full_size_f * params.intensity;
+	vec2 v_x = sanitize_velocity(texelFetch(source_velocity, px, 0).rg) * full_size_f * params.intensity;
 	float speed_x = min(length(v_x), params.max_velocity_px);
 
 	// Center pixel weight (McGuire 2012).
@@ -93,7 +111,7 @@ void main() {
 	vec3 color_sum = center_color.rgb * weight_sum;
 
 	float jitter = spatiotemporal_blue_noise(vec2(px), params.frame_index);
-	int sample_count = clamp(params.samples, 4, 32);
+	int sample_count = clamp(params.samples, 5, 31) | 1;
 	float inv_samples = 1.0 / float(sample_count);
 
 	for (int i = 0; i < sample_count; i++) {
@@ -107,9 +125,9 @@ void main() {
 		vec2 sample_uv = clamp(uv + offset_px * inv_size, vec2(0.0), vec2(1.0));
 		ivec2 sample_px = clamp(ivec2(sample_uv * full_size_f), ivec2(0), params.full_size - ivec2(1));
 
-		vec3 c_y = textureLod(source_color, sample_uv, 0.0).rgb;
+		vec3 c_y = sanitize_color(textureLod(source_color, sample_uv, 0.0).rgb);
 		float z_y = linearize_depth(texelFetch(source_depth, sample_px, 0).r);
-		vec2 v_y = texelFetch(source_velocity, sample_px, 0).rg * full_size_f * params.intensity;
+		vec2 v_y = sanitize_velocity(texelFetch(source_velocity, sample_px, 0).rg) * full_size_f * params.intensity;
 		float speed_y = min(length(v_y), params.max_velocity_px);
 
 		// Foreground / background soft depth classification (prevents background bleeding over foreground silhouettes).
@@ -125,5 +143,6 @@ void main() {
 	}
 
 	vec3 result = color_sum / max(weight_sum, 1e-5);
+	// Preserve center_color.a unchanged (e.g., when transparent_bg is enabled).
 	imageStore(dest_color, px, vec4(result, center_color.a));
 }

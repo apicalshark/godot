@@ -1,14 +1,16 @@
 // Shared Triangular Probability Density Function (TPDF) dithering helper (+/- 1 LSB, zero mean).
-// Uses Jimenez (2014) Interleaved Gradient Noise with golden-ratio temporal offset.
-float interleaved_gradient_noise(vec2 pos) {
-	const vec3 magic = vec3(0.06711056, 0.00583715, 52.9829189);
-	return fract(magic.z * fract(dot(pos, magic.xy)));
+// Uses independent PCG-hashed uniform samples r0, r1 in [0, 1) so (r0 - r1) follows a true TPDF on [-1, 1].
+uint tpdf_pcg_hash(uint v) {
+	uint state = v * 747796405u + 2891336453u;
+	uint word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
+	return (word >> 22u) ^ word;
 }
 
 vec3 tpdf_dither(vec2 frag_coord, float bit_alignment_divisor, uint frame_index) {
-	vec2 temporal = vec2(float(frame_index & 63u) * 5.588238, float(frame_index & 63u) * 7.131943);
-	vec2 p = frag_coord + temporal;
-	float r0 = interleaved_gradient_noise(p);
-	float r1 = interleaved_gradient_noise(p + vec2(47.0, 17.0));
+	uvec2 px = uvec2(max(frag_coord, vec2(0.0)));
+	uint h0 = tpdf_pcg_hash(px.x ^ tpdf_pcg_hash(px.y ^ tpdf_pcg_hash(frame_index)));
+	uint h1 = tpdf_pcg_hash(h0 ^ 0x9e3779b9u);
+	float r0 = float(h0 & 0x00ffffffu) * (1.0 / 16777216.0);
+	float r1 = float(h1 & 0x00ffffffu) * (1.0 / 16777216.0);
 	return vec3(r0 - r1) / bit_alignment_divisor;
 }

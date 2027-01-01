@@ -102,7 +102,7 @@ public:
 	~MotionBlur();
 
 	// Runs three-pass McGuire (2012) tile-based motion blur (TileMax -> NeighborMax -> Gather).
-	// Returns true if motion blur ran and wrote to p_dest_color, or false if it degraded gracefully (e.g. missing velocity buffer on Mobile).
+	// Returns true if motion blur ran and updated the internal color buffer, or false if it degraded gracefully (e.g. missing velocity buffer on Mobile).
 	bool process(Ref<RenderSceneBuffersRD> p_render_buffers, const Settings &p_settings);
 };
 

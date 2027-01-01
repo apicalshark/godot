@@ -101,10 +101,16 @@ void main() {
 			float speed_diff = abs(length(v_curr) - length(v_prev));
 			float weight = 0.5 * max(0.0, 1.0 - params.velocity_sensitivity * speed_diff);
 
-			// Edge-isolated / responsive AA weighting: edge pixels receive full temporal weight (up to 50% blend),
+			// Edge-isolated / responsive AA weighting with 5-tap cross dilation of SMAA's left/top edge mask
+			// so both sides of horizontal and vertical edges receive symmetric full temporal weight (up to 50% blend),
 			// while non-edge interior pixels retain a 0.25x weight multiplier (up to 12.5% blend) to suppress
 			// residual subpixel shimmer from the 2-frame diagonal jitter without noticeably softening interior textures.
-			vec2 edges = textureLod(edge_mask, uv_interp, 0.0).rg;
+			vec2 e0 = textureLod(edge_mask, uv_interp, 0.0).rg;
+			vec2 e1 = textureLod(edge_mask, uv_interp + vec2(params.inv_size.x, 0.0), 0.0).rg;
+			vec2 e2 = textureLod(edge_mask, uv_interp - vec2(params.inv_size.x, 0.0), 0.0).rg;
+			vec2 e3 = textureLod(edge_mask, uv_interp + vec2(0.0, params.inv_size.y), 0.0).rg;
+			vec2 e4 = textureLod(edge_mask, uv_interp - vec2(0.0, params.inv_size.y), 0.0).rg;
+			vec2 edges = max(e0, max(max(e1, e2), max(e3, e4)));
 			float edge_strength = max(edges.r, edges.g);
 			weight *= mix(0.25, 1.0, step(0.01, edge_strength));
 

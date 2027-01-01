@@ -132,7 +132,7 @@ public:
 	~SMAA();
 
 	void allocate_render_targets(Ref<RenderSceneBuffersRD> p_render_buffers, bool p_allocate_temporal = false);
-	void process(Ref<RenderSceneBuffersRD> p_render_buffers, RID p_source_color, RID p_dst_framebuffer, bool p_use_debanding, QualityMode p_mode = QUALITY_1X, uint32_t p_frame_index = 0, bool p_use_tpdf_dithering = false, uint32_t p_jitter_phase = 0);
+	void process(Ref<RenderSceneBuffersRD> p_render_buffers, RID p_source_color, RID p_dst_framebuffer, bool p_use_debanding, QualityMode p_mode = QUALITY_1X, uint32_t p_frame_index = 0, bool p_use_tpdf_dithering = false, uint32_t p_jitter_phase = 0, uint64_t p_engine_frame = UINT64_MAX);
 };
 
 } // namespace RendererRD

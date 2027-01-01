@@ -65,9 +65,11 @@ vec3 screen_space_dither(vec2 frag_coord, float bit_alignment_divisor) {
 
 void main() {
 	// Post-AA radial chromatic aberration: shifts R outward and B inward from screen center.
+	// Scaled by params.pixel_size so `strength` equals the exact displacement in pixels at screen edges
+	// (|centered| = 0.5, dist2 = 0.25 -> 2.0 * centered * (0.5 + 2.0 * dist2) has magnitude 1.0 at edges).
 	vec2 centered = uv_interp - vec2(0.5);
 	float dist2 = dot(centered, centered);
-	vec2 shift = centered * (params.strength * 0.015 * (0.5 + dist2));
+	vec2 shift = centered * (2.0 * (0.5 + 2.0 * dist2) * params.strength) * params.pixel_size;
 
 	vec4 center = SAMPLE_COLOR(uv_interp);
 	float r = SAMPLE_COLOR(uv_interp + shift).r;

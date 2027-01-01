@@ -1589,7 +1589,7 @@
 			<param index="2" name="use_ictcp_highlight_mapping" type="bool" />
 			<param index="3" name="auto_exposure_multi_reference" type="bool" />
 			<description>
-				Configures advanced tonemapping and exposure options (TPDF dithering, [code]ICtCp[/code] luma-chroma highlight display mapping, and 5-reference photometric auto-exposure) for the specified environment RID.
+				Configures advanced tonemapping and exposure options (TPDF dithering, [code]ICtCp[/code] luma-chroma highlight display mapping, and multi-reference photometric auto-exposure) for the specified environment RID.
 			</description>
 		</method>
 		<method name="environment_set_volumetric_fog">
@@ -5585,10 +5585,10 @@
 			Use subpixel morphological antialiasing. SMAA may produce clearer results than FXAA, but at a slightly higher performance cost.
 		</constant>
 		<constant name="VIEWPORT_SCREEN_SPACE_AA_SMAA_S2X" value="3" enum="ViewportScreenSpaceAA">
-			Use spatial SMAA with 2x MSAA subsample detection indices. Mutually exclusive with temporal antialiasing (TAA).
+			Use single-sample spatial SMAA (centered [code](0, 0, 0, 0)[/code] subsample indices on resolved buffers) with mutual exclusion against temporal antialiasing (TAA). Serves as the non-jittered spatial fallback for [constant VIEWPORT_SCREEN_SPACE_AA_SMAA_4X].
 		</constant>
 		<constant name="VIEWPORT_SCREEN_SPACE_AA_SMAA_4X" value="4" enum="ViewportScreenSpaceAA">
-			Use temporal SMAA 4x with synchronized 2-frame diagonal subpixel jitter and finite 2-frame velocity-weighted resolve. Mutually exclusive with TAA; automatically degrades to [constant VIEWPORT_SCREEN_SPACE_AA_SMAA_S2X] when motion vectors are unavailable or in XR multiview stereo.
+			Use finite 2-frame temporal SMAA (architecturally [code]SMAA T2x[/code] on resolved single-sample buffers) with synchronized 2-frame diagonal subpixel jitter and finite 2-frame velocity-weighted resolve. Mutually exclusive with TAA; automatically degrades to non-jittered spatial SMAA ([constant VIEWPORT_SCREEN_SPACE_AA_SMAA_S2X]) when motion vectors are unavailable, in XR multiview stereo, or when temporal 3D scaling (FSR2 / MetalFX Temporal) is active.
 		</constant>
 		<constant name="VIEWPORT_SCREEN_SPACE_AA_MAX" value="5" enum="ViewportScreenSpaceAA">
 			Represents the size of the [enum ViewportScreenSpaceAA] enum.

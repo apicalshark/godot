@@ -283,7 +283,7 @@ public:
 		bool use_tpdf_dithering = false;
 		bool use_ictcp_highlight_mapping = false;
 		bool use_karis_bloom = false;
-		float karis_scatter = 0.04f;
+		float karis_scatter = 0.05f;
 		uint32_t frame_index = 0;
 	};
 
