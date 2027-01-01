@@ -31,6 +31,7 @@
 #include "smaa.h"
 
 #include "core/config/project_settings.h"
+#include "core/os/os.h"
 #include "servers/rendering/renderer_rd/effects/copy_effects.h"
 #include "servers/rendering/renderer_rd/effects/smaa_area_tex.gen.h"
 #include "servers/rendering/renderer_rd/effects/smaa_search_tex.gen.h"
@@ -171,9 +172,10 @@ void SMAA::allocate_render_targets(Ref<RenderSceneBuffersRD> p_render_buffers, b
 
 	if (p_allocate_temporal) {
 		uint32_t spatial_usage = RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_COLOR_ATTACHMENT_BIT;
+		RD::DataFormat spatial_format = p_render_buffers->get_base_data_format();
 		Size2i vel_size = p_render_buffers->get_internal_size();
-		p_render_buffers->create_texture(RB_SCOPE_SMAA, RB_SPATIAL_0, RD::DATA_FORMAT_R8G8B8A8_UNORM, spatial_usage, RD::TEXTURE_SAMPLES_1, full_size, 1, 1, true, true);
-		p_render_buffers->create_texture(RB_SCOPE_SMAA, RB_SPATIAL_1, RD::DATA_FORMAT_R8G8B8A8_UNORM, spatial_usage, RD::TEXTURE_SAMPLES_1, full_size, 1, 1, true, true);
+		p_render_buffers->create_texture(RB_SCOPE_SMAA, RB_SPATIAL_0, spatial_format, spatial_usage, RD::TEXTURE_SAMPLES_1, full_size, 1, 1, true, true);
+		p_render_buffers->create_texture(RB_SCOPE_SMAA, RB_SPATIAL_1, spatial_format, spatial_usage, RD::TEXTURE_SAMPLES_1, full_size, 1, 1, true, true);
 		// Allocate prev_velocity at internal_size matching velocity_buffer, with COLOR_ATTACHMENT_BIT so it can be copied
 		// via raster copy_to_fb_rect on both Forward+ and Mobile without Vulkan storage-image format mismatches.
 		p_render_buffers->create_texture(RB_SCOPE_SMAA, RB_PREV_VELOCITY, RD::DATA_FORMAT_R16G16_SFLOAT, RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_COLOR_ATTACHMENT_BIT, RD::TEXTURE_SAMPLES_1, vel_size, 1, 1, true, true);
@@ -194,9 +196,9 @@ void SMAA::process(Ref<RenderSceneBuffersRD> p_render_buffers, RID p_source_colo
 	RSE::ViewportScaling3DType scaling_type = RSE::scaling_3d_mode_type(p_render_buffers->get_scaling_3d_mode());
 	bool use_upscaled_texture = p_render_buffers->has_upscaled_texture() && scaling_type == RSE::VIEWPORT_SCALING_3D_TYPE_TEMPORAL;
 
-	// Multiview XR stereo, temporal 3D scaling (FSR2 / MetalFX Temporal), and missing velocity guard:
-	// SMAA 4x falls back to non-jittered spatial SMAA so it never stacks on top of a temporal upscaler's Halton jitter.
-	bool use_temporal = (p_mode == QUALITY_4X) && (p_render_buffers->get_view_count() == 1) && (scaling_type != RSE::VIEWPORT_SCALING_3D_TYPE_TEMPORAL) && p_render_buffers->has_velocity_buffer(false);
+	// Multiview XR stereo, temporal 3D scaling (FSR2 / MetalFX Temporal), non-Forward+ backend, and missing velocity guard:
+	// SMAA 4x falls back to non-jittered spatial SMAA matching RendererViewport::viewport_supports_smaa_temporal().
+	bool use_temporal = (p_mode == QUALITY_4X) && (OS::get_singleton()->get_current_rendering_method() == "forward_plus") && (p_render_buffers->get_view_count() == 1) && (scaling_type != RSE::VIEWPORT_SCALING_3D_TYPE_TEMPORAL) && p_render_buffers->has_velocity_buffer(false);
 	Size2i size = use_upscaled_texture ? p_render_buffers->get_target_size() : p_render_buffers->get_internal_size();
 	Size2 inv_size = Size2(1.0f / (float)size.x, 1.0f / (float)size.y);
 

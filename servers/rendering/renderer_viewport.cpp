@@ -291,8 +291,8 @@ void RendererViewport::_configure_3d_render_buffers(Viewport *p_viewport) {
 			} else if (use_taa) {
 				// Default jitter count for TAA.
 				jitter_phase_count = 16;
-			} else if (p_viewport->screen_space_aa == RSE::VIEWPORT_SCREEN_SPACE_AA_SMAA_4X && p_viewport->view_count == 1) {
-				// Synchronized 2-frame diagonal subpixel jitter for SMAA 4x.
+			} else if (viewport_supports_smaa_temporal(OS::get_singleton()->get_current_rendering_method(), p_viewport->screen_space_aa, scaling_3d_mode, use_taa, p_viewport->view_count)) {
+				// Synchronized 2-frame diagonal subpixel jitter for SMAA 4x (Forward+ only, where velocity buffers are generated).
 				jitter_phase_count = 2;
 				use_smaa_jitter = true;
 			}
@@ -1168,9 +1168,17 @@ void RendererViewport::_viewport_set_size(Viewport *p_viewport, int p_width, int
 	}
 }
 
+bool RendererViewport::viewport_supports_smaa_temporal(const String &p_rendering_method, RSE::ViewportScreenSpaceAA p_aa, RSE::ViewportScaling3DMode p_scaling_mode, bool p_use_taa, uint32_t p_view_count) {
+	return p_rendering_method == "forward_plus" &&
+			p_aa == RSE::VIEWPORT_SCREEN_SPACE_AA_SMAA_4X &&
+			p_view_count == 1 &&
+			!p_use_taa &&
+			RSE::scaling_3d_mode_type(p_scaling_mode) != RSE::VIEWPORT_SCALING_3D_TYPE_TEMPORAL;
+}
+
 bool RendererViewport::_viewport_requires_motion_vectors(Viewport *p_viewport) {
 	return p_viewport->use_taa ||
-			(p_viewport->screen_space_aa == RSE::VIEWPORT_SCREEN_SPACE_AA_SMAA_4X && p_viewport->view_count == 1) ||
+			(p_viewport->screen_space_aa == RSE::VIEWPORT_SCREEN_SPACE_AA_SMAA_4X && p_viewport->view_count == 1 && OS::get_singleton()->get_current_rendering_method() == "forward_plus") ||
 			RSE::scaling_3d_mode_type(p_viewport->scaling_3d_mode) == RSE::VIEWPORT_SCALING_3D_TYPE_TEMPORAL ||
 			p_viewport->debug_draw == RSE::VIEWPORT_DEBUG_DRAW_MOTION_VECTORS || p_viewport->force_motion_vectors;
 }

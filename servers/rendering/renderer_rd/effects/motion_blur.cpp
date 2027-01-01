@@ -115,7 +115,8 @@ bool MotionBlur::process(Ref<RenderSceneBuffersRD> p_render_buffers, const Setti
 	RID gather_s = gather_shader.version_get_shader(gather_version, 0);
 	ERR_FAIL_COND_V(tile_max_s.is_null() || neighbor_max_s.is_null() || gather_s.is_null(), false);
 
-	const float max_velocity_px = float(TILE_K) * 2.0f;
+	// Clamp max velocity to single-tile NeighborMax reach (TILE_K = 16 px) to prevent clipping at tile boundaries.
+	const float max_velocity_px = float(TILE_K);
 
 	RD::get_singleton()->draw_command_begin_label("Tile Motion Blur (McGuire 2012)");
 

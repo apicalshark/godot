@@ -259,6 +259,8 @@ public:
 
 	bool viewport_is_environment_disabled(Viewport *viewport);
 
+	static bool viewport_supports_smaa_temporal(const String &p_rendering_method, RSE::ViewportScreenSpaceAA p_aa, RSE::ViewportScaling3DMode p_scaling_mode, bool p_use_taa, uint32_t p_view_count);
+
 	void viewport_attach_camera(RID p_viewport, RID p_camera);
 	void viewport_set_scenario(RID p_viewport, RID p_scenario);
 	void viewport_attach_canvas(RID p_viewport, RID p_canvas);

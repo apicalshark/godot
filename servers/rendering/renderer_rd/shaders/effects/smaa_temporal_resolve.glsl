@@ -94,7 +94,7 @@ void main() {
 					y_max = max(y_max, n);
 				}
 			}
-			vec3 prev_clamped = clamp(ycocg_to_rgb(clamp(rgb_to_ycocg(prev), y_min, y_max)), vec3(0.0), vec3(1.0));
+			vec3 prev_clamped = max(ycocg_to_rgb(clamp(rgb_to_ycocg(prev), y_min, y_max)), vec3(0.0));
 
 			// Jimenez (2012) finite 2-frame velocity-weighted resolve:
 			// w = 0.5 * max(0, 1 - K * | ||v_c|| - ||v_p|| | ), K = 30.

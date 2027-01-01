@@ -41,9 +41,12 @@ TEST_FORCE_LINK(test_post_processing)
 #include "scene/main/viewport.h"
 #include "scene/resources/environment.h"
 #include "servers/rendering/renderer_rd/effects/luminance.h"
+#include "servers/rendering/renderer_rd/effects/motion_blur.h"
+#include "servers/rendering/renderer_viewport.h"
 #include "servers/rendering/storage/environment_storage.h"
 
 #include <cmath>
+#include <limits>
 #include <unordered_set>
 
 namespace TestPostProcessing {
@@ -52,24 +55,24 @@ static Vector3 ref_khronos_pbr_neutral(const Vector3 &p_color, float p_output_ma
 	constexpr float start_compression = 0.8f - 0.04f;
 	constexpr float desaturation = 0.15f;
 
-	float peak_scale = MAX(p_output_max_value, 1.0f);
-	Vector3 c = p_color / peak_scale;
-
+	Vector3 c = p_color;
 	float x = MIN(c.x, MIN(c.y, c.z));
 	float offset = x < 0.08f ? x - 6.25f * x * x : 0.04f;
 	c -= Vector3(offset, offset, offset);
 
+	float peak_scale = MAX(p_output_max_value, 1.0f);
+	float ks = start_compression * peak_scale;
 	float peak = MAX(c.x, MAX(c.y, c.z));
-	if (peak < start_compression) {
-		return c * peak_scale;
+	if (peak < ks) {
+		return c;
 	}
 
-	const float d = 1.0f - start_compression;
-	float new_peak = 1.0f - d * d / (peak + d - start_compression);
+	float d = peak_scale - ks;
+	float new_peak = peak_scale - d * d / (peak + d - ks);
 	c *= new_peak / peak;
 
-	float g = 1.0f - 1.0f / (desaturation * (peak - new_peak) + 1.0f);
-	return c.lerp(Vector3(new_peak, new_peak, new_peak), g) * peak_scale;
+	float g = 1.0f - 1.0f / (desaturation * (peak - new_peak) / peak_scale + 1.0f);
+	return c.lerp(Vector3(new_peak, new_peak, new_peak), g);
 }
 
 static float ref_gt_uchimura_scalar(float p_x, float p_P, float p_s0, float p_s1, float p_cp) {
@@ -162,7 +165,8 @@ static Vector3 ref_apply_ictcp_highlight_mapping(const Vector3 &color_in, const 
 	float max_tm = MAX(ctm.x, MAX(ctm.y, ctm.z));
 
 	float hdr_excess = MAX(max_in - p, 0.0f) / p;
-	float i_shoulder = Math::smoothstep(0.85f * i_max, i_max, ic_tm.x);
+	float hdr_gate = Math::smoothstep(0.0f, 0.5f, hdr_excess);
+	float i_shoulder = Math::smoothstep(0.85f * i_max, i_max, ic_tm.x) * hdr_gate;
 	float desat_t = MAX(hdr_excess / (hdr_excess + 4.0f), i_shoulder * 0.35f);
 
 	Vector2 ch_in(ic_in.y, ic_in.z);
@@ -306,7 +310,7 @@ TEST_CASE("[PostProcessing] RendererEnvironmentStorage GT/Uchimura and post-proc
 	storage->environment_free(env_rid);
 }
 
-TEST_CASE("[PostProcessing] 5-reference photometric auto-exposure weighting") {
+TEST_CASE("[PostProcessing] Multi-reference photometric auto-exposure weighting") {
 	RendererRD::Luminance::MultiReferencePhotometry p;
 	p.enabled = true;
 	p.light_probe_luminance = 0.2f;
@@ -398,12 +402,19 @@ TEST_CASE("[PostProcessing] Shader mathematical invariants (Khronos PBR Neutral,
 	CHECK(t_trail_mid == doctest::Approx(0.5f));
 	CHECK(t_lead_mid == doctest::Approx(-0.5f));
 
-	// 7. Khronos PBR Neutral HDR peak invariance: SDR (2, 0.5, 0.2) / 1.0 == HDR (8, 2, 0.8) / 4.0.
-	Vector3 sdr_k = ref_khronos_pbr_neutral(Vector3(2.0f, 0.5f, 0.2f), 1.0f);
-	Vector3 hdr_k = ref_khronos_pbr_neutral(Vector3(8.0f, 2.0f, 0.8f), 4.0f) / 4.0f;
-	CHECK(sdr_k.x == doctest::Approx(hdr_k.x).epsilon(1e-5f));
-	CHECK(sdr_k.y == doctest::Approx(hdr_k.y).epsilon(1e-5f));
-	CHECK(sdr_k.z == doctest::Approx(hdr_k.z).epsilon(1e-5f));
+	// 7. Khronos PBR Neutral HDR paper-white preservation: shadows & midtones must match SDR identically
+	// at output_max_value = 4.0, while highlights compress smoothly toward 4.0.
+	for (float v : { 0.04f, 0.08f, 0.10f, 0.50f, 0.76f }) {
+		Vector3 sdr_v = ref_khronos_pbr_neutral(Vector3(v, v, v), 1.0f);
+		Vector3 hdr_v = ref_khronos_pbr_neutral(Vector3(v, v, v), 4.0f);
+		CHECK(hdr_v.x == doctest::Approx(sdr_v.x).epsilon(1e-5f));
+		CHECK(hdr_v.y == doctest::Approx(sdr_v.y).epsilon(1e-5f));
+		CHECK(hdr_v.z == doctest::Approx(sdr_v.z).epsilon(1e-5f));
+	}
+	Vector3 hdr_hi = ref_khronos_pbr_neutral(Vector3(80.0f, 16.0f, 4.0f), 4.0f);
+	CHECK(hdr_hi.x <= 4.0f);
+	CHECK(hdr_hi.x > 3.6f);
+	CHECK((hdr_hi.x / hdr_hi.z) < 1.5f);
 
 	// 8. TPDF PCG dither produces a true triangular distribution on [-1, 1] (mean ~ 0, variance ~ 1/6, many distinct values).
 	std::unordered_set<int32_t> unique_bins;
@@ -437,11 +448,13 @@ TEST_CASE("[PostProcessing] Shader mathematical invariants (Khronos PBR Neutral,
 	CHECK(rt_rgb.y == doctest::Approx(test_rgb.y).epsilon(1e-3f));
 	CHECK(rt_rgb.z == doctest::Approx(test_rgb.z).epsilon(1e-3f));
 
-	// SDR midtones must not be desaturated by ICtCp highlight mapping.
-	Vector3 sdr_mapped = ref_apply_ictcp_highlight_mapping(test_rgb, test_rgb, 1.0f);
-	CHECK(sdr_mapped.x == doctest::Approx(test_rgb.x).epsilon(1e-3f));
-	CHECK(sdr_mapped.y == doctest::Approx(test_rgb.y).epsilon(1e-3f));
-	CHECK(sdr_mapped.z == doctest::Approx(test_rgb.z).epsilon(1e-3f));
+	// In-gamut SDR midtones and bright saturated colors must not be desaturated by ICtCp highlight mapping.
+	for (const Vector3 &sdr_col : { test_rgb, Vector3(0.0f, 1.0f, 0.0f), Vector3(1.0f, 1.0f, 0.0f), Vector3(0.8f, 0.8f, 0.2f) }) {
+		Vector3 sdr_mapped = ref_apply_ictcp_highlight_mapping(sdr_col, sdr_col, 1.0f);
+		CHECK(sdr_mapped.x == doctest::Approx(sdr_col.x).epsilon(1e-3f));
+		CHECK(sdr_mapped.y == doctest::Approx(sdr_col.y).epsilon(1e-3f));
+		CHECK(sdr_mapped.z == doctest::Approx(sdr_col.z).epsilon(1e-3f));
+	}
 
 	// Bright HDR pure red (10, 0, 0) under GT/Uchimura (tm = [1, 0, 0]) must roll off toward white without darkening peak red.
 	Vector3 gt_red_mapped = ref_apply_ictcp_highlight_mapping(Vector3(10.0f, 0.0f, 0.0f), Vector3(1.0f, 0.0f, 0.0f), 1.0f);
@@ -460,6 +473,60 @@ TEST_CASE("[PostProcessing] Shader mathematical invariants (Khronos PBR Neutral,
 	CHECK(ca_shift_px(Vector2(1.0f, 0.5f), 1.0f, Vector2(1920, 1080)).x == doctest::Approx(1.0f));
 	CHECK(ca_shift_px(Vector2(1.0f, 0.5f), 1.0f, Vector2(3840, 2160)).x == doctest::Approx(1.0f));
 	CHECK(ca_shift_px(Vector2(0.5f, 1.0f), 2.5f, Vector2(3840, 2160)).y == doctest::Approx(2.5f));
+
+	// 11. SMAA 4x fallback jitter suppression: temporal jitter is enabled ONLY on Forward+ with
+	// SMAA_4X, mono view_count == 1, no TAA, and non-temporal 3D scaling.
+	CHECK(RendererViewport::viewport_supports_smaa_temporal("forward_plus", RSE::VIEWPORT_SCREEN_SPACE_AA_SMAA_4X, RSE::VIEWPORT_SCALING_3D_MODE_OFF, false, 1));
+	CHECK(RendererViewport::viewport_supports_smaa_temporal("forward_plus", RSE::VIEWPORT_SCREEN_SPACE_AA_SMAA_4X, RSE::VIEWPORT_SCALING_3D_MODE_FSR, false, 1));
+	CHECK_FALSE(RendererViewport::viewport_supports_smaa_temporal("mobile", RSE::VIEWPORT_SCREEN_SPACE_AA_SMAA_4X, RSE::VIEWPORT_SCALING_3D_MODE_OFF, false, 1));
+	CHECK_FALSE(RendererViewport::viewport_supports_smaa_temporal("gl_compatibility", RSE::VIEWPORT_SCREEN_SPACE_AA_SMAA_4X, RSE::VIEWPORT_SCALING_3D_MODE_OFF, false, 1));
+	CHECK_FALSE(RendererViewport::viewport_supports_smaa_temporal("forward_plus", RSE::VIEWPORT_SCREEN_SPACE_AA_SMAA_4X, RSE::VIEWPORT_SCALING_3D_MODE_OFF, false, 2));
+	CHECK_FALSE(RendererViewport::viewport_supports_smaa_temporal("forward_plus", RSE::VIEWPORT_SCREEN_SPACE_AA_SMAA_4X, RSE::VIEWPORT_SCALING_3D_MODE_FSR2, false, 1));
+	CHECK_FALSE(RendererViewport::viewport_supports_smaa_temporal("forward_plus", RSE::VIEWPORT_SCREEN_SPACE_AA_SMAA_4X, RSE::VIEWPORT_SCALING_3D_MODE_OFF, true, 1));
+	CHECK_FALSE(RendererViewport::viewport_supports_smaa_temporal("forward_plus", RSE::VIEWPORT_SCREEN_SPACE_AA_SMAA_S2X, RSE::VIEWPORT_SCALING_3D_MODE_OFF, false, 1));
+	CHECK_FALSE(RendererViewport::viewport_supports_smaa_temporal("forward_plus", RSE::VIEWPORT_SCREEN_SPACE_AA_SMAA, RSE::VIEWPORT_SCALING_3D_MODE_OFF, false, 1));
+
+	// 12. Motion blur tile_max NaN/Inf velocity sanitization and single-tile TILE_K reach clamping.
+	auto ref_tile_max = [](const Vector<Vector2> &p_vels_uv, Vector2 p_full_size, float p_intensity, float p_max_vel_px) -> Vector2 {
+		auto sanitize = [](Vector2 v) -> Vector2 {
+			return Vector2(
+					(std::isnan(v.x) || std::isinf(v.x)) ? 0.0f : v.x,
+					(std::isnan(v.y) || std::isinf(v.y)) ? 0.0f : v.y);
+		};
+		Vector2 max_vel(0.0f, 0.0f);
+		float max_len2 = 0.0f;
+		for (const Vector2 &raw : p_vels_uv) {
+			Vector2 v_uv = sanitize(raw);
+			Vector2 v_px = sanitize(v_uv * p_full_size * p_intensity);
+			float len2 = v_px.dot(v_px);
+			if (!std::isnan(len2) && !std::isinf(len2) && len2 > max_len2) {
+				max_len2 = len2;
+				max_vel = v_px;
+			}
+		}
+		float len = std::sqrt(max_len2);
+		if (len > p_max_vel_px && !std::isinf(len)) {
+			max_vel *= p_max_vel_px / len;
+		}
+		return max_vel;
+	};
+	const float inf = std::numeric_limits<float>::infinity();
+	const float nan = std::numeric_limits<float>::quiet_NaN();
+	Vector<Vector2> tile_samples = {
+		Vector2(inf, 0.0f),
+		Vector2(-inf, nan),
+		Vector2(1e30f, 1e30f),
+		Vector2(0.005f, 0.0f), // 9.6 px at 1920
+	};
+	Vector2 tile_res = ref_tile_max(tile_samples, Vector2(1920.0f, 1080.0f), 1.0f, float(RendererRD::MotionBlur::TILE_K));
+	CHECK(!std::isnan(tile_res.x));
+	CHECK(!std::isnan(tile_res.y));
+	CHECK(tile_res.x == doctest::Approx(9.6f));
+	CHECK(tile_res.y == doctest::Approx(0.0f));
+
+	Vector<Vector2> fast_samples = { Vector2(0.05f, 0.0f) }; // 96 px -> clamped to TILE_K = 16 px
+	Vector2 clamped_res = ref_tile_max(fast_samples, Vector2(1920.0f, 1080.0f), 1.0f, float(RendererRD::MotionBlur::TILE_K));
+	CHECK(clamped_res.length() == doctest::Approx(float(RendererRD::MotionBlur::TILE_K)));
 }
 
 #ifdef MODULE_GLSLANG_ENABLED

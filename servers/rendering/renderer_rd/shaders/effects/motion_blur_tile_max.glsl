@@ -20,6 +20,10 @@ layout(push_constant, std430) uniform Params {
 }
 params;
 
+vec2 sanitize_velocity(vec2 v) {
+	return mix(v, vec2(0.0), bvec2(isnan(v.x) || isinf(v.x), isnan(v.y) || isinf(v.y)));
+}
+
 void main() {
 	ivec2 tile_pos = ivec2(gl_GlobalInvocationID.xy);
 	if (any(greaterThanEqual(tile_pos, params.tile_size))) {
@@ -35,10 +39,10 @@ void main() {
 	vec2 full_size_f = vec2(params.full_size);
 	for (int y = start_px.y; y < end_px.y; y++) {
 		for (int x = start_px.x; x < end_px.x; x++) {
-			vec2 v_uv = texelFetch(source_velocity, ivec2(x, y), 0).rg;
-			vec2 v_px = v_uv * full_size_f * params.intensity;
+			vec2 v_uv = sanitize_velocity(texelFetch(source_velocity, ivec2(x, y), 0).rg);
+			vec2 v_px = sanitize_velocity(v_uv * full_size_f * params.intensity);
 			float len2 = dot(v_px, v_px);
-			if (len2 > max_len2) {
+			if (!isnan(len2) && !isinf(len2) && len2 > max_len2) {
 				max_len2 = len2;
 				max_vel = v_px;
 			}
@@ -46,7 +50,7 @@ void main() {
 	}
 
 	float len = sqrt(max_len2);
-	if (len > params.max_velocity_px) {
+	if (len > params.max_velocity_px && !isinf(len)) {
 		max_vel *= params.max_velocity_px / len;
 	}
 

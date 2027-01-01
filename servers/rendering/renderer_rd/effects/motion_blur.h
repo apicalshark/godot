@@ -40,8 +40,6 @@ namespace RendererRD {
 
 class MotionBlur {
 private:
-	static constexpr int TILE_K = 16;
-
 	struct TileMaxPushConstant {
 		int32_t full_size[2];
 		int32_t tile_size[2];
@@ -88,6 +86,8 @@ private:
 	PipelineDeferredRD gather_pipeline;
 
 public:
+	static constexpr int TILE_K = 16;
+
 	struct Settings {
 		float intensity = 0.5f;
 		float shutter_bias = 0.0f;

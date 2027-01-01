@@ -1,30 +1,31 @@
 // Shared modern tonemappers (Khronos PBR Neutral, GT / Uchimura) and perceptual ICtCp highlight display mapping.
 // Included by both tonemap.glsl and tonemap_mobile.glsl; expects `params.output_max_value` and `params.tonemapper_params`.
 
-// Khronos PBR Neutral tone mapper with peak-invariant HDR scaling.
+// Khronos PBR Neutral tone mapper with paper-white-preserving HDR peak scaling.
 // Reference: https://github.com/KhronosGroup/ToneMapping/tree/main/PBR_Neutral
 vec3 tonemap_khronos_pbr_neutral(vec3 color) {
 	const float start_compression = 0.8 - 0.04;
 	const float desaturation = 0.15;
 
-	float peak_scale = max(params.output_max_value, 1.0);
-	vec3 c = color / peak_scale;
-
-	float x = min(c.r, min(c.g, c.b));
+	// Keep the Fresnel toe offset fixed in paper-white units so SDR shadows and midtones
+	// are identical between SDR (output_max_value = 1.0) and HDR displays.
+	float x = min(color.r, min(color.g, color.b));
 	float offset = x < 0.08 ? x - 6.25 * x * x : 0.04;
-	c -= offset;
+	color -= offset;
 
-	float peak = max(c.r, max(c.g, c.b));
-	if (peak < start_compression) {
-		return c * peak_scale;
+	float peak_scale = max(params.output_max_value, 1.0);
+	float ks = start_compression * peak_scale;
+	float peak = max(color.r, max(color.g, color.b));
+	if (peak < ks) {
+		return color;
 	}
 
-	const float d = 1.0 - start_compression;
-	float new_peak = 1.0 - d * d / (peak + d - start_compression);
-	c *= new_peak / peak;
+	float d = peak_scale - ks;
+	float new_peak = peak_scale - d * d / (peak + d - ks);
+	color *= new_peak / peak;
 
-	float g = 1.0 - 1.0 / (desaturation * (peak - new_peak) + 1.0);
-	return mix(c, vec3(new_peak), g) * peak_scale;
+	float g = 1.0 - 1.0 / (desaturation * (peak - new_peak) / peak_scale + 1.0);
+	return mix(color, vec3(new_peak), g);
 }
 
 // GT / Uchimura (2017/2018) parametric tone curve.
@@ -127,9 +128,11 @@ vec3 apply_ictcp_highlight_mapping(vec3 color_in, vec3 color_tonemapped) {
 	float max_in = max(cin.r, max(cin.g, cin.b));
 	float max_tm = max(ctm.r, max(ctm.g, ctm.b));
 
-	// Shoulder-only desaturation: 0.0 for in-gamut SDR midtones, smoothly ramping for HDR highlights above peak.
+	// HDR-excess-gated shoulder desaturation: strictly 0.0 for all in-gamut SDR colors (max_in <= peak),
+	// smoothly ramping for HDR highlights above display peak.
 	float hdr_excess = max(max_in - peak, 0.0) / peak;
-	float i_shoulder = smoothstep(0.85 * i_max, i_max, ictcp_tm.x);
+	float hdr_gate = smoothstep(0.0, 0.5, hdr_excess);
+	float i_shoulder = smoothstep(0.85 * i_max, i_max, ictcp_tm.x) * hdr_gate;
 	float desat_t = max(hdr_excess / (hdr_excess + 4.0), i_shoulder * 0.35);
 
 	vec2 chroma_in = ictcp_in.yz;
