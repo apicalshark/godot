@@ -1682,13 +1682,16 @@ void light_compute(vec3 N, vec3 L, vec3 V, float A, vec3 light_color, bool is_di
 #if defined(LIGHT_CLEARCOAT_USED)
 	// Clearcoat ignores normal_map, use vertex normal instead
 	float ccNdotL = clamp(A + dot(vertex_normal, L), 0.0, 1.0);
+	float ccNdotV = max(dot(vertex_normal, V), 1e-4);
 	float ccNdotH = clamp(A + dot(vertex_normal, H), 0.0, 1.0);
 	float cLdotH5 = SchlickFresnel(cLdotH);
 
 	float Dr = D_GGX(ccNdotH, mix(0.001, 0.1, clearcoat_roughness));
 	float Gr = V_Kelemen(cLdotH);
 	float Fr = mix(0.04, 1.0, cLdotH5) * clearcoat;
-	cc_attenuation = 1.0 - Fr;
+	float F_i = mix(0.04, 1.0, SchlickFresnel(ccNdotL)) * clearcoat;
+	float F_o = mix(0.04, 1.0, SchlickFresnel(ccNdotV)) * clearcoat;
+	cc_attenuation = (1.0 - F_i) * (1.0 - F_o);
 	float clearcoat_specular_brdf_NL = Dr * Gr * Fr * ccNdotL;
 
 	specular_light += clearcoat_specular_brdf_NL * light_color * attenuation * specular_amount;
@@ -1937,7 +1940,9 @@ void light_process_area(uint idx, vec3 vertex, vec3 eye_vec, vec3 normal, vec3 f
 	vec2 cc_fresnel = vec2(0.0);
 	ltc_evaluate_specular(vertex_normal, eye_vec, sqrt(mix(0.001, 0.1, float(clearcoat_roughness))), points, ltc_lut1, ltc_lut2, cc_specular_ltc, cc_fresnel);
 	float Fr = (0.04 * max(cc_fresnel.x, 0.0) + (1.0 - 0.04) * max(cc_fresnel.y, 0.0)) * clearcoat;
-	cc_attenuation = 1.0 - Fr;
+	float ccNdotV = max(dot(vertex_normal, eye_vec), 1e-4);
+	float F_o = mix(0.04, 1.0, SchlickFresnel(ccNdotV)) * clearcoat;
+	cc_attenuation = (1.0 - clamp(Fr, 0.0, 1.0)) * (1.0 - F_o);
 	specular_light += cc_specular_ltc * Fr * light_color * light_attenuation_ltc * specular_amount;
 #endif // LIGHT_CLEARCOAT_USED
 

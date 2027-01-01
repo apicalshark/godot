@@ -2342,14 +2342,14 @@ void fragment_shader(in SceneData scene_data) {
 
 #ifdef LIGHT_CLEARCOAT_USED
 		float geo_NdotV = max(dot(geo_normal, view), 0.0001); // We want to use geometric normal, not normal_map
-		// The clearcoat layer assumes an IOR of 1.5 (4% reflectance).
-		// Attenuate underlying diffuse/specular by clearcoat fresnel (ONLY fresnel, hence we don't just invert the BRDF below).
+		// The clearcoat layer assumes an IOR of 1.5 (4% reflectance, ~0.0918 hemispherical reflectance).
+		// Attenuate underlying diffuse/specular by entry and exit clearcoat fresnel (ONLY fresnel, hence we don't just invert the BRDF below).
 		float NdotV5 = SchlickFresnel(geo_NdotV);
 		float F = mix(0.04, 1.0, NdotV5) * clearcoat;
 		float cc_attenuation = 1.0 - F;
 
-		ambient_light *= cc_attenuation;
-		indirect_specular_light *= cc_attenuation;
+		ambient_light *= cc_attenuation * (1.0 - 0.0918 * clearcoat);
+		indirect_specular_light *= cc_attenuation * cc_attenuation;
 
 		// Clearcoat Layer
 		// We don't need DFG for clearcoat, so we can use the fresnel directly.
