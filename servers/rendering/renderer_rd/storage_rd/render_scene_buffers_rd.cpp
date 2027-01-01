@@ -119,7 +119,7 @@ void RenderSceneBuffersRD::update_samplers() {
 		// scaled by fxaa_subpixel_quality (previously hardcoded at 0.75 with a -0.25 LOD bias).
 		// If both TAA and FXAA are enabled, combine their negative LOD biases together.
 		float fxaa_subpixel_quality = CLAMP(float(GLOBAL_GET("rendering/anti_aliasing/quality/fxaa_subpixel_quality")), 0.0f, 1.0f);
-		computed_mipmap_bias -= 0.25f * (fxaa_subpixel_quality / 0.75f);
+		computed_mipmap_bias -= 0.25f * MIN(fxaa_subpixel_quality / 0.75f, 1.0f);
 	}
 
 	RendererRD::MaterialStorage *material_storage = RendererRD::MaterialStorage::get_singleton();

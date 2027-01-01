@@ -770,8 +770,13 @@ void RendererSceneRenderRD::_render_buffers_post_process_and_tonemap(const Rende
 		if (using_scaling_pass || use_smaa || use_fxaa) {
 			// If we use a spatial upscaler to upscale or FXAA / SMAA to antialias we need to write our result into an intermediate buffer.
 			// Note that this is cached so we only create the texture the first time.
-			dest_fb_format = rb->get_base_data_format();
-			RID dest_texture = rb->create_texture(SNAME("Tonemapper"), SNAME("destination"), dest_fb_format, RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_STORAGE_BIT | RD::TEXTURE_USAGE_COLOR_ATTACHMENT_BIT, RD::TEXTURE_SAMPLES_1, color_size, 0, 1, true, true);
+			// For SDR FXAA without debanding, use a 32bpp R8G8B8A8_UNORM intermediate (clamped sRGB) to halve bandwidth on Forward+
+			// while keeping a separate cached texture name so toggling debanding at runtime never reuses a mismatched format.
+			bool use_sdr_fxaa_intermediate = use_fxaa && !using_hdr && !rb->get_use_debanding();
+			dest_fb_format = use_sdr_fxaa_intermediate ? RD::DATA_FORMAT_R8G8B8A8_UNORM : rb->get_base_data_format();
+			uint32_t dest_usage_bits = use_sdr_fxaa_intermediate ? (RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_COLOR_ATTACHMENT_BIT) : (RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_STORAGE_BIT | RD::TEXTURE_USAGE_COLOR_ATTACHMENT_BIT);
+			StringName dest_texture_name = use_sdr_fxaa_intermediate ? SNAME("destination_sdr") : SNAME("destination");
+			RID dest_texture = rb->create_texture(SNAME("Tonemapper"), dest_texture_name, dest_fb_format, dest_usage_bits, RD::TEXTURE_SAMPLES_1, color_size, 0, 1, true, true);
 			dest_fb = FramebufferCacheRD::get_singleton()->get_cache_multiview(rb->get_view_count(), dest_texture);
 			tonemap.dest_texture_size = color_size;
 		} else {
@@ -820,11 +825,14 @@ void RendererSceneRenderRD::_render_buffers_post_process_and_tonemap(const Rende
 		RD::get_singleton()->draw_command_begin_label("FXAA");
 
 		bool using_hdr = texture_storage->render_target_is_using_hdr(render_target);
-		RID source_texture = rb->get_texture(SNAME("Tonemapper"), SNAME("destination"));
+		bool use_sdr_fxaa_intermediate = !using_hdr && !rb->get_use_debanding();
+		RID source_texture = rb->get_texture(SNAME("Tonemapper"), use_sdr_fxaa_intermediate ? SNAME("destination_sdr") : SNAME("destination"));
 
 		RID dest_fb;
 		if (using_scaling_pass) {
-			RID dest_texture = rb->create_texture(SNAME("FXAA"), SNAME("destination"), rb->get_base_data_format(), RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_STORAGE_BIT | RD::TEXTURE_USAGE_COLOR_ATTACHMENT_BIT, RD::TEXTURE_SAMPLES_1, color_size, 0, 1, true, true);
+			// MetalFX expects get_base_data_format(), while bilinear/nearest SDR scaling can use 32bpp R8G8B8A8_UNORM.
+			RD::DataFormat fxaa_dest_format = (!using_hdr && !spatial_upscaler) ? RD::DATA_FORMAT_R8G8B8A8_UNORM : rb->get_base_data_format();
+			RID dest_texture = rb->create_texture(SNAME("FXAA"), SNAME("destination"), fxaa_dest_format, RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_COLOR_ATTACHMENT_BIT, RD::TEXTURE_SAMPLES_1, color_size, 0, 1, true, true);
 			dest_fb = FramebufferCacheRD::get_singleton()->get_cache_multiview(rb->get_view_count(), dest_texture);
 		} else {
 			if (dest_is_msaa_2d) {

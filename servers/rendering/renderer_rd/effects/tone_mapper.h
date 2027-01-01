@@ -102,13 +102,14 @@ private:
 
 	enum FXAAMode {
 		FXAA_MODE_NORMAL,
+		FXAA_MODE_HDR,
 		FXAA_MODE_MULTIVIEW,
+		FXAA_MODE_HDR_MULTIVIEW,
 		FXAA_MODE_MAX,
 	};
 
 	enum FXAAFlags {
 		FXAA_FLAG_USE_8_BIT_DEBANDING = (1 << 0),
-		FXAA_FLAG_USING_HDR = (1 << 1),
 	};
 
 	struct FXAAPushConstant {

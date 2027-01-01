@@ -2899,6 +2899,7 @@
 		</member>
 		<member name="rendering/anti_aliasing/quality/fxaa_subpixel_quality" type="float" setter="" getter="" default="0.35">
 			Controls the strength of subpixel aliasing removal when using FXAA. Higher values reduce subpixel shimmer further at the cost of blurring fine interior texture detail, while lower values preserve texture sharpness.
+			[b]Note:[/b] FXAA is only supported in the Forward+ and Mobile rendering methods, not Compatibility.
 			[b]Note:[/b] This property is only read when the project starts. There is currently no way to change this setting at run-time.
 		</member>
 		<member name="rendering/anti_aliasing/quality/msaa_2d" type="int" setter="" getter="" default="0">

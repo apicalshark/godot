@@ -48,7 +48,6 @@ layout(location = 0) in vec2 uv_interp;
 layout(set = 0, binding = 0) uniform SAMPLER_FORMAT source_color;
 
 #define FLAG_USE_8_BIT_DEBANDING (1 << 0)
-#define FLAG_USING_HDR (1 << 1)
 
 layout(push_constant, std430) uniform Params {
 	vec2 pixel_size;
@@ -61,11 +60,6 @@ layout(push_constant, std430) uniform Params {
 params;
 
 layout(location = 0) out vec4 frag_color;
-
-vec3 linear_to_srgb(vec3 color) {
-	const vec3 a = vec3(0.055f);
-	return mix((vec3(1.0f) + a) * pow(color.rgb, vec3(1.0f / 2.4f)) - a, 12.92f * color.rgb, lessThan(color.rgb, vec3(0.0031308f)));
-}
 
 // FXAA 3.11 compact, Ported from https://github.com/kosua20/Rendu/blob/master/resources/common/shaders/screens/fxaa.frag
 ///////////////////////////////////////////////////////////////////////////////////
@@ -131,19 +125,20 @@ vec3 linear_to_srgb(vec3 color) {
 //
 //----------------------------------------------------------------------------------
 
-float QUALITY(float q) {
+float QUALITY(int q) {
 	return (q < 5 ? 1.0 : (q > 5 ? (q < 10 ? 2.0 : (q < 11 ? 4.0 : 8.0)) : 1.5));
 }
 
 float rgb2luma(vec3 rgb) {
-	if (bool(params.flags & FLAG_USING_HDR)) {
-		// Map linear HDR samples into perceptual sRGB space for contrast checks while keeping output unclamped.
-		rgb = linear_to_srgb(clamp(rgb / params.output_max_value, vec3(0.0), vec3(1.0)));
-	} else {
-		// Input is already tonemapped sRGB; clamp to [0, 1] in case floating-point intermediates hold out-of-range values.
-		rgb = clamp(rgb, vec3(0.0), vec3(1.0));
-	}
+#ifdef USING_HDR
+	// Map linear HDR luminance into a normalized [0, 1] perceptual curve (gamma ~2.0 via sqrt)
+	// for edge contrast checks while keeping output RGB values unclamped.
+	return sqrt(clamp(dot(rgb, vec3(0.299, 0.587, 0.114)) / params.output_max_value, 0.0, 1.0));
+#else
+	// Input is already tonemapped sRGB; clamp to [0, 1] in case floating-point intermediates hold out-of-range values.
+	rgb = clamp(rgb, vec3(0.0), vec3(1.0));
 	return dot(rgb, vec3(0.299, 0.587, 0.114));
+#endif
 }
 
 vec3 do_fxaa(vec3 color, vec2 uv) {
@@ -291,6 +286,9 @@ vec3 do_fxaa(vec3 color, vec2 uv) {
 		finalUv.x += finalOffset * stepLength;
 	}
 
+	// Note: In USING_HDR mode, this final bilinear tap intentionally samples raw unclamped linear HDR
+	// values to preserve peak energy; extreme >output_max_value peaks (e.g. under Linear tonemapping)
+	// can still bleed into adjacent edge pixels.
 	return SAMPLE_COLOR(finalUv);
 }
 

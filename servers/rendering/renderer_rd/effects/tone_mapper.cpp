@@ -109,12 +109,15 @@ ToneMapper::ToneMapper(bool p_use_mobile_version) {
 		// Initialize post-tonemap FXAA (shared between Forward+ and Mobile).
 		Vector<String> fxaa_modes;
 		fxaa_modes.push_back("\n");
+		fxaa_modes.push_back("\n#define USING_HDR\n");
 		fxaa_modes.push_back("\n#define USE_MULTIVIEW\n");
+		fxaa_modes.push_back("\n#define USE_MULTIVIEW\n#define USING_HDR\n");
 
 		fxaa_data.shader.initialize(fxaa_modes);
 
 		if (!RendererCompositorRD::get_singleton()->is_xr_enabled()) {
 			fxaa_data.shader.set_variant_enabled(FXAA_MODE_MULTIVIEW, false);
+			fxaa_data.shader.set_variant_enabled(FXAA_MODE_HDR_MULTIVIEW, false);
 		}
 
 		fxaa_data.shader_version = fxaa_data.shader.version_create();
@@ -436,9 +439,11 @@ void ToneMapper::fxaa(RID p_source_color, RID p_dst_framebuffer, const FXAASetti
 	fxaa_data.push_constant.output_max_value = MAX(p_settings.max_value, 1.0f);
 
 	fxaa_data.push_constant.flags |= (p_settings.use_debanding && !p_settings.using_hdr) ? FXAA_FLAG_USE_8_BIT_DEBANDING : 0;
-	fxaa_data.push_constant.flags |= p_settings.using_hdr ? FXAA_FLAG_USING_HDR : 0;
 
-	int mode = p_settings.view_count > 1 ? FXAA_MODE_MULTIVIEW : FXAA_MODE_NORMAL;
+	int mode = p_settings.using_hdr ? FXAA_MODE_HDR : FXAA_MODE_NORMAL;
+	if (p_settings.view_count > 1) {
+		mode += 2;
+	}
 
 	RID default_sampler = material_storage->sampler_rd_get_default(RSE::CANVAS_ITEM_TEXTURE_FILTER_LINEAR, RSE::CANVAS_ITEM_TEXTURE_REPEAT_DISABLED);
 	RD::Uniform u_source_color(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 0, Vector<RID>({ default_sampler, p_source_color }));
@@ -446,7 +451,7 @@ void ToneMapper::fxaa(RID p_source_color, RID p_dst_framebuffer, const FXAASetti
 	RID shader = fxaa_data.shader.version_get_shader(fxaa_data.shader_version, mode);
 	ERR_FAIL_COND(shader.is_null());
 
-	RD::DrawListID draw_list = RD::get_singleton()->draw_list_begin(p_dst_framebuffer);
+	RD::DrawListID draw_list = RD::get_singleton()->draw_list_begin(p_dst_framebuffer, RD::DRAW_IGNORE_COLOR_0);
 	RD::get_singleton()->draw_list_bind_render_pipeline(draw_list, fxaa_data.pipelines[mode].get_render_pipeline(RD::INVALID_ID, RD::get_singleton()->framebuffer_get_format(p_dst_framebuffer), false, RD::get_singleton()->draw_list_get_current_pass()));
 	RD::get_singleton()->draw_list_bind_uniform_set(draw_list, uniform_set_cache->get_cache(shader, 0, u_source_color), 0);
 	RD::get_singleton()->draw_list_set_push_constant(draw_list, &fxaa_data.push_constant, sizeof(FXAAPushConstant));
