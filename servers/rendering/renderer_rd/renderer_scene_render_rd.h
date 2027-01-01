@@ -148,6 +148,7 @@ private:
 	RSE::DecalFilter decals_filter = RSE::DECAL_FILTER_LINEAR_MIPMAPS;
 	RSE::LightProjectorFilter light_projectors_filter = RSE::LIGHT_PROJECTOR_FILTER_LINEAR_MIPMAPS;
 	bool material_use_debanding = false;
+	float fxaa_subpixel_quality = 0.35f;
 
 	/* RENDER BUFFERS */
 

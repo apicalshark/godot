@@ -104,6 +104,32 @@ ToneMapper::ToneMapper(bool p_use_mobile_version) {
 			}
 		}
 	}
+
+	{
+		// Initialize post-tonemap FXAA (shared between Forward+ and Mobile).
+		Vector<String> fxaa_modes;
+		fxaa_modes.push_back("\n");
+		fxaa_modes.push_back("\n#define USING_HDR\n");
+		fxaa_modes.push_back("\n#define USE_MULTIVIEW\n");
+		fxaa_modes.push_back("\n#define USE_MULTIVIEW\n#define USING_HDR\n");
+
+		fxaa_data.shader.initialize(fxaa_modes);
+
+		if (!RendererCompositorRD::get_singleton()->is_xr_enabled()) {
+			fxaa_data.shader.set_variant_enabled(FXAA_MODE_MULTIVIEW, false);
+			fxaa_data.shader.set_variant_enabled(FXAA_MODE_HDR_MULTIVIEW, false);
+		}
+
+		fxaa_data.shader_version = fxaa_data.shader.version_create();
+
+		for (int i = 0; i < FXAA_MODE_MAX; i++) {
+			if (fxaa_data.shader.is_variant_enabled(i)) {
+				fxaa_data.pipelines[i].setup(fxaa_data.shader.version_get_shader(fxaa_data.shader_version, i), RD::RENDER_PRIMITIVE_TRIANGLES, RD::PipelineRasterizationState(), RD::PipelineMultisampleState(), RD::PipelineDepthStencilState(), RD::PipelineColorBlendState::create_disabled(), 0);
+			} else {
+				fxaa_data.pipelines[i].clear();
+			}
+		}
+	}
 }
 
 ToneMapper::~ToneMapper() {
@@ -112,6 +138,7 @@ ToneMapper::~ToneMapper() {
 	} else {
 		tonemap.shader.version_free(tonemap.shader_version);
 	}
+	fxaa_data.shader.version_free(fxaa_data.shader_version);
 }
 
 void ToneMapper::tonemapper(RID p_source_color, RID p_dst_framebuffer, const TonemapSettings &p_settings) {
@@ -161,7 +188,6 @@ void ToneMapper::tonemapper(RID p_source_color, RID p_dst_framebuffer, const Ton
 
 	tonemap.push_constant.flags |= p_settings.use_color_correction ? TONEMAP_FLAG_USE_COLOR_CORRECTION : 0;
 
-	tonemap.push_constant.flags |= p_settings.use_fxaa ? TONEMAP_FLAG_USE_FXAA : 0;
 	if (p_settings.debanding_mode == TonemapSettings::DEBANDING_MODE_8_BIT) {
 		tonemap.push_constant.flags |= TONEMAP_FLAG_USE_8_BIT_DEBANDING;
 	}
@@ -255,7 +281,6 @@ void ToneMapper::tonemapper_mobile(RID p_source_color, RID p_dst_framebuffer, co
 	spec_constant |= p_settings.use_glow ? TONEMAP_MOBILE_FLAG_USE_GLOW : 0;
 	spec_constant |= p_settings.glow_map_strength > 0.01 ? TONEMAP_MOBILE_FLAG_USE_GLOW_MAP : 0;
 	spec_constant |= p_settings.use_color_correction ? TONEMAP_MOBILE_FLAG_USE_COLOR_CORRECTION : 0;
-	spec_constant |= p_settings.use_fxaa ? TONEMAP_MOBILE_FLAG_USE_FXAA : 0;
 	spec_constant |= p_settings.debanding_mode == TonemapSettings::DEBANDING_MODE_8_BIT ? TONEMAP_MOBILE_FLAG_USE_8_BIT_DEBANDING : 0;
 	spec_constant |= p_settings.debanding_mode == TonemapSettings::DEBANDING_MODE_10_BIT ? TONEMAP_MOBILE_FLAG_USE_10_BIT_DEBANDING : 0;
 	spec_constant |= p_settings.convert_to_srgb ? TONEMAP_MOBILE_FLAG_CONVERT_TO_SRGB : 0;
@@ -346,7 +371,6 @@ void ToneMapper::tonemapper_subpass(RD::DrawListID p_subpass_draw_list, RID p_so
 	//spec_constant |= p_settings.use_glow ? TONEMAP_MOBILE_FLAG_USE_GLOW : 0;
 	//spec_constant |= p_settings.glow_map_strength > 0.01 ? TONEMAP_MOBILE_FLAG_USE_GLOW_MAP : 0;
 	spec_constant |= p_settings.use_color_correction ? TONEMAP_MOBILE_FLAG_USE_COLOR_CORRECTION : 0;
-	//spec_constant |= p_settings.use_fxaa ? TONEMAP_MOBILE_FLAG_USE_FXAA : 0;
 	spec_constant |= p_settings.debanding_mode == TonemapSettings::DEBANDING_MODE_8_BIT ? TONEMAP_MOBILE_FLAG_USE_8_BIT_DEBANDING : 0;
 	spec_constant |= p_settings.convert_to_srgb ? TONEMAP_MOBILE_FLAG_CONVERT_TO_SRGB : 0;
 	spec_constant |= p_settings.tonemap_mode == RSE::ENV_TONE_MAPPER_LINEAR ? TONEMAP_MOBILE_FLAG_TONEMAPPER_LINEAR : 0;
@@ -399,4 +423,38 @@ void ToneMapper::tonemapper_subpass(RD::DrawListID p_subpass_draw_list, RID p_so
 	RD::get_singleton()->draw_list_bind_uniform_set(p_subpass_draw_list, uniform_set_cache->get_cache(shader, 0, u_source_color, u_glow_texture, u_glow_map, u_color_correction_texture), 0);
 	RD::get_singleton()->draw_list_set_push_constant(p_subpass_draw_list, &tonemap_mobile.push_constant, sizeof(TonemapPushConstantMobile));
 	RD::get_singleton()->draw_list_draw(p_subpass_draw_list, false, 1u, 3u);
+}
+
+void ToneMapper::fxaa(RID p_source_color, RID p_dst_framebuffer, const FXAASettings &p_settings) {
+	UniformSetCacheRD *uniform_set_cache = UniformSetCacheRD::get_singleton();
+	ERR_FAIL_NULL(uniform_set_cache);
+	MaterialStorage *material_storage = MaterialStorage::get_singleton();
+	ERR_FAIL_NULL(material_storage);
+
+	memset(&fxaa_data.push_constant, 0, sizeof(FXAAPushConstant));
+
+	fxaa_data.push_constant.pixel_size[0] = 1.0f / p_settings.texture_size.x;
+	fxaa_data.push_constant.pixel_size[1] = 1.0f / p_settings.texture_size.y;
+	fxaa_data.push_constant.subpixel_quality = CLAMP(p_settings.subpixel_quality, 0.0f, 1.0f);
+	fxaa_data.push_constant.output_max_value = MAX(p_settings.max_value, 1.0f);
+
+	fxaa_data.push_constant.flags |= (p_settings.use_debanding && !p_settings.using_hdr) ? FXAA_FLAG_USE_8_BIT_DEBANDING : 0;
+
+	int mode = p_settings.using_hdr ? FXAA_MODE_HDR : FXAA_MODE_NORMAL;
+	if (p_settings.view_count > 1) {
+		mode += 2;
+	}
+
+	RID default_sampler = material_storage->sampler_rd_get_default(RSE::CANVAS_ITEM_TEXTURE_FILTER_LINEAR, RSE::CANVAS_ITEM_TEXTURE_REPEAT_DISABLED);
+	RD::Uniform u_source_color(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 0, Vector<RID>({ default_sampler, p_source_color }));
+
+	RID shader = fxaa_data.shader.version_get_shader(fxaa_data.shader_version, mode);
+	ERR_FAIL_COND(shader.is_null());
+
+	RD::DrawListID draw_list = RD::get_singleton()->draw_list_begin(p_dst_framebuffer, RD::DRAW_IGNORE_COLOR_0);
+	RD::get_singleton()->draw_list_bind_render_pipeline(draw_list, fxaa_data.pipelines[mode].get_render_pipeline(RD::INVALID_ID, RD::get_singleton()->framebuffer_get_format(p_dst_framebuffer), false, RD::get_singleton()->draw_list_get_current_pass()));
+	RD::get_singleton()->draw_list_bind_uniform_set(draw_list, uniform_set_cache->get_cache(shader, 0, u_source_color), 0);
+	RD::get_singleton()->draw_list_set_push_constant(draw_list, &fxaa_data.push_constant, sizeof(FXAAPushConstant));
+	RD::get_singleton()->draw_list_draw(draw_list, false, 1u, 3u);
+	RD::get_singleton()->draw_list_end();
 }
