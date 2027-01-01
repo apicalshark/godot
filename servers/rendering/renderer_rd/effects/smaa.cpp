@@ -171,13 +171,16 @@ void SMAA::allocate_render_targets(Ref<RenderSceneBuffersRD> p_render_buffers, b
 
 	if (p_allocate_temporal) {
 		uint32_t spatial_usage = RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_COLOR_ATTACHMENT_BIT;
+		Size2i vel_size = p_render_buffers->get_internal_size();
 		p_render_buffers->create_texture(RB_SCOPE_SMAA, RB_SPATIAL_0, RD::DATA_FORMAT_R8G8B8A8_UNORM, spatial_usage, RD::TEXTURE_SAMPLES_1, full_size, 1, 1, true, true);
 		p_render_buffers->create_texture(RB_SCOPE_SMAA, RB_SPATIAL_1, RD::DATA_FORMAT_R8G8B8A8_UNORM, spatial_usage, RD::TEXTURE_SAMPLES_1, full_size, 1, 1, true, true);
-		p_render_buffers->create_texture(RB_SCOPE_SMAA, RB_PREV_VELOCITY, RD::DATA_FORMAT_R16G16_SFLOAT, RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_STORAGE_BIT, RD::TEXTURE_SAMPLES_1, full_size, 1, 1, true, true);
+		// Allocate prev_velocity at internal_size matching velocity_buffer, with COLOR_ATTACHMENT_BIT so it can be copied
+		// via raster copy_to_fb_rect on both Forward+ and Mobile without Vulkan storage-image format mismatches.
+		p_render_buffers->create_texture(RB_SCOPE_SMAA, RB_PREV_VELOCITY, RD::DATA_FORMAT_R16G16_SFLOAT, RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_COLOR_ATTACHMENT_BIT, RD::TEXTURE_SAMPLES_1, vel_size, 1, 1, true, true);
 	}
 }
 
-void SMAA::process(Ref<RenderSceneBuffersRD> p_render_buffers, RID p_source_color, RID p_dst_framebuffer, bool p_use_debanding, QualityMode p_mode, uint32_t p_frame_index, bool p_use_tpdf_dithering) {
+void SMAA::process(Ref<RenderSceneBuffersRD> p_render_buffers, RID p_source_color, RID p_dst_framebuffer, bool p_use_debanding, QualityMode p_mode, uint32_t p_frame_index, bool p_use_tpdf_dithering, uint32_t p_jitter_phase) {
 	UniformSetCacheRD *uniform_set_cache = UniformSetCacheRD::get_singleton();
 	ERR_FAIL_NULL(uniform_set_cache);
 	MaterialStorage *material_storage = MaterialStorage::get_singleton();
@@ -188,9 +191,8 @@ void SMAA::process(Ref<RenderSceneBuffersRD> p_render_buffers, RID p_source_colo
 	memset(&smaa.blend_push_constant, 0, sizeof(SMAABlendPushConstant));
 	memset(&smaa.temporal_push_constant, 0, sizeof(SMAATemporalPushConstant));
 
-	// Multiview XR stereo guard & missing velocity graceful fallback: SMAA 4x falls back to S2x.
+	// Multiview XR stereo guard & missing velocity graceful fallback: SMAA 4x falls back to non-jittered spatial SMAA.
 	bool use_temporal = (p_mode == QUALITY_4X) && (p_render_buffers->get_view_count() == 1) && p_render_buffers->has_velocity_buffer(false);
-	QualityMode effective_mode = (p_mode == QUALITY_4X && !use_temporal) ? QUALITY_S2X : p_mode;
 
 	RSE::ViewportScaling3DType scaling_type = RSE::scaling_3d_mode_type(p_render_buffers->get_scaling_3d_mode());
 	bool use_upscaled_texture = p_render_buffers->has_upscaled_texture() && scaling_type == RSE::VIEWPORT_SCALING_3D_TYPE_TEMPORAL;
@@ -207,14 +209,12 @@ void SMAA::process(Ref<RenderSceneBuffersRD> p_render_buffers, RID p_source_colo
 	smaa.weight_push_constant.size[1] = size.y;
 
 	// Subsample indices per Jimenez et al. (2012):
-	// 1x: (0,0,0,0), S2x: (1,1,1,0), 4x: alternates (1,1,1,0) and (2,2,2,0) in sync with 2-frame diagonal jitter.
-	if (effective_mode == QUALITY_S2X) {
-		smaa.weight_push_constant.subsample_indices[0] = 1.0f;
-		smaa.weight_push_constant.subsample_indices[1] = 1.0f;
-		smaa.weight_push_constant.subsample_indices[2] = 1.0f;
-		smaa.weight_push_constant.subsample_indices[3] = 0.0f;
-	} else if (effective_mode == QUALITY_4X) {
-		float idx = ((p_frame_index & 1u) == 0u) ? 1.0f : 2.0f;
+	// Non-jittered single-sample passes (1x, S2x, or 4x fallback) use centered (0,0,0,0) so the area-texture
+	// lookup matches the un-jittered pixel center. When 2-frame diagonal jitter + temporal resolve is active (4x/T2x),
+	// alternate (1,1,1,0) and (2,2,2,0) strictly in sync with the camera projection jitter phase.
+	uint32_t jitter_bit = p_jitter_phase & 1u;
+	if (use_temporal) {
+		float idx = (jitter_bit == 0u) ? 1.0f : 2.0f;
 		smaa.weight_push_constant.subsample_indices[0] = idx;
 		smaa.weight_push_constant.subsample_indices[1] = idx;
 		smaa.weight_push_constant.subsample_indices[2] = idx;
@@ -310,7 +310,8 @@ void SMAA::process(Ref<RenderSceneBuffersRD> p_render_buffers, RID p_source_colo
 	RID prev_spatial_tex;
 	RID spatial_dst_fb = p_dst_framebuffer;
 	if (use_temporal) {
-		bool even_frame = (p_frame_index & 1u) == 0u;
+		// Tag spatial history ping-pong strictly by jitter phase so phase-0 and phase-1 outputs always pair cleanly.
+		bool even_frame = (jitter_bit == 0u);
 		curr_spatial_tex = p_render_buffers->get_texture(RB_SCOPE_SMAA, even_frame ? RB_SPATIAL_0 : RB_SPATIAL_1);
 		prev_spatial_tex = p_render_buffers->get_texture(RB_SCOPE_SMAA, even_frame ? RB_SPATIAL_1 : RB_SPATIAL_0);
 		spatial_dst_fb = FramebufferCacheRD::get_singleton()->get_cache(curr_spatial_tex);
@@ -357,10 +358,13 @@ void SMAA::process(Ref<RenderSceneBuffersRD> p_render_buffers, RID p_source_colo
 		RD::get_singleton()->draw_list_draw(draw_list, false, 1u, 3u);
 		RD::get_singleton()->draw_list_end();
 
-		// Store current velocity for next frame's finite 2-frame velocity comparison.
+		// Store current velocity for next frame's finite 2-frame velocity comparison using a format-compatible
+		// nearest raster copy at internal_size (works on both Forward+ and Mobile with R16G16_SFLOAT).
 		CopyEffects *copy_effects = CopyEffects::get_singleton();
 		if (copy_effects) {
-			copy_effects->copy_to_rect(curr_velocity_tex, prev_velocity_tex, Rect2i(0, 0, size.x, size.y));
+			Size2i vel_size = p_render_buffers->get_internal_size();
+			RID prev_velocity_fb = FramebufferCacheRD::get_singleton()->get_cache(prev_velocity_tex);
+			copy_effects->copy_to_fb_rect(curr_velocity_tex, prev_velocity_fb, Rect2i(0, 0, vel_size.x, vel_size.y), false, false, false, false, RID(), false, false, false, false, Rect2(), 1.0f, false);
 		}
 	}
 }

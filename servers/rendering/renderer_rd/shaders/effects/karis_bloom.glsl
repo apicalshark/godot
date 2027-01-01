@@ -9,6 +9,8 @@ layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 layout(set = 0, binding = 0) uniform sampler2D source_color;
 #ifdef MODE_UPSAMPLE
 layout(set = 1, binding = 0) uniform sampler2D higher_mip_color;
+#elif defined(USE_AUTO_EXPOSURE)
+layout(set = 1, binding = 0) uniform sampler2D source_auto_exposure;
 #endif
 layout(rgba16f, set = 2, binding = 0) uniform restrict writeonly image2D dest_color;
 
@@ -22,7 +24,8 @@ layout(push_constant, std430) uniform Params {
 
 	float exposure;
 	float luminance_multiplier;
-	uint pad[2];
+	float auto_exposure_scale;
+	float upsample_weight;
 }
 params;
 
@@ -31,10 +34,20 @@ float karis_weight(vec3 color) {
 	return 1.0 / (1.0 + luma);
 }
 
+vec3 cap_hdr_hue_preserving(vec3 color, float cap) {
+	float max_comp = max(color.r, max(color.g, color.b));
+	if (max_comp > cap && max_comp > 1e-5) {
+		color *= cap / max_comp;
+	}
+	return color;
+}
+
 vec3 sample_src(vec2 uv) {
 	vec3 c = textureLod(source_color, uv, 0.0).rgb;
-	// Guard against NaN/Inf in HDR source buffer.
-	return max(min(c, vec3(65504.0)), vec3(0.0));
+	// Explicitly sanitize NaN/Inf in HDR source buffer (portable across Vulkan drivers).
+	c = mix(c, vec3(0.0), isnan(c));
+	c = mix(c, vec3(65504.0), isinf(c));
+	return clamp(c, vec3(0.0), vec3(65504.0));
 }
 
 void main() {
@@ -73,13 +86,16 @@ void main() {
 	vec3 group4 = (g + h + l + m) * 0.25;
 
 #ifdef MODE_DOWNSAMPLE_FIRST
-	// Apply exposure & luminance multiplier before Karis weighting so firefly clamp matches display luminance.
+	// Apply exposure, auto-exposure, and luminance multiplier before Karis weighting so firefly clamp matches display luminance.
 	float scale = params.exposure * params.luminance_multiplier;
-	group0 = min(group0 * scale, vec3(params.luminance_cap));
-	group1 = min(group1 * scale, vec3(params.luminance_cap));
-	group2 = min(group2 * scale, vec3(params.luminance_cap));
-	group3 = min(group3 * scale, vec3(params.luminance_cap));
-	group4 = min(group4 * scale, vec3(params.luminance_cap));
+#ifdef USE_AUTO_EXPOSURE
+	scale /= max(texelFetch(source_auto_exposure, ivec2(0, 0), 0).r * params.luminance_multiplier / params.auto_exposure_scale, 1e-5);
+#endif
+	group0 = cap_hdr_hue_preserving(group0 * scale, params.luminance_cap);
+	group1 = cap_hdr_hue_preserving(group1 * scale, params.luminance_cap);
+	group2 = cap_hdr_hue_preserving(group2 * scale, params.luminance_cap);
+	group3 = cap_hdr_hue_preserving(group3 * scale, params.luminance_cap);
+	group4 = cap_hdr_hue_preserving(group4 * scale, params.luminance_cap);
 
 	// Partial Karis luminance weighting w_i = 1 / (1 + luma(b_i)) to suppress single-pixel HDR fireflies.
 	float w0 = 0.5 * karis_weight(group0);
@@ -116,7 +132,8 @@ void main() {
 			c4 * (4.0 / 16.0);
 
 	vec3 higher = textureLod(higher_mip_color, uv, 0.0).rgb;
-	vec3 result = higher + tent;
+	// Energy-preserving running average across pyramid levels so uniform radiance L stays 1.0 * L.
+	vec3 result = mix(higher, tent, clamp(params.upsample_weight, 0.0, 1.0));
 
 	imageStore(dest_color, pos, vec4(result, 1.0));
 #endif // MODE_UPSAMPLE

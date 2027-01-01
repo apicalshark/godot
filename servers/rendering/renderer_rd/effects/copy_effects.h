@@ -73,6 +73,7 @@ private:
 		BLUR_MODE_SET_COLOR,
 
 		BLUR_MODE_KARIS_DOWNSAMPLE_FIRST,
+		BLUR_MODE_KARIS_DOWNSAMPLE_FIRST_AUTO_EXPOSURE,
 		BLUR_MODE_KARIS_DOWNSAMPLE,
 		BLUR_MODE_KARIS_UPSAMPLE,
 
@@ -87,7 +88,8 @@ private:
 		float dest_pixel_size[2];
 		float source_pixel_size[2];
 
-		float pad[2];
+		float glow_auto_exposure_scale;
+		float pad;
 		uint32_t flags;
 		float level;
 
@@ -363,6 +365,7 @@ private:
 	// Karis dual-filter bloom (compute)
 	enum KarisBloomMode {
 		KARIS_BLOOM_DOWNSAMPLE_FIRST,
+		KARIS_BLOOM_DOWNSAMPLE_FIRST_AUTO_EXPOSURE,
 		KARIS_BLOOM_DOWNSAMPLE,
 		KARIS_BLOOM_UPSAMPLE,
 		KARIS_BLOOM_MAX,
@@ -378,7 +381,8 @@ private:
 
 		float exposure;
 		float luminance_multiplier;
-		uint32_t pad[2];
+		float auto_exposure_scale;
+		float upsample_weight;
 	};
 
 	struct KarisBloom {
@@ -413,10 +417,10 @@ public:
 	void gaussian_glow_downsample_raster(RID p_source_rd_texture, RID p_dest_texture, float p_luminance_multiplier, const Size2i &p_size, float p_strength = 1.0, bool p_first_pass = false, float p_luminance_cap = 16.0, float p_exposure = 1.0, float p_bloom = 0.0, float p_hdr_bleed_threshold = 1.0, float p_hdr_bleed_scale = 1.0);
 	void gaussian_glow_upsample_raster(RID p_source_rd_texture, RID p_dest_texture, RID p_blend_texture, float p_luminance_multiplier, const Size2i &p_source_size, const Size2i &p_dest_size, float p_level, float p_base_strength, bool p_use_debanding);
 
-	void karis_bloom_downsample(RID p_source_rd_texture, RID p_dest_texture, const Size2i &p_source_size, const Size2i &p_dest_size, bool p_first_pass, float p_luminance_cap = 12.0f, float p_exposure = 1.0f, float p_luminance_multiplier = 1.0f);
-	void karis_bloom_upsample(RID p_source_rd_texture, RID p_higher_mip_texture, RID p_dest_texture, const Size2i &p_source_size, const Size2i &p_dest_size, float p_filter_radius = 1.0f);
-	void karis_bloom_downsample_raster(RID p_source_rd_texture, RID p_dest_texture, const Size2i &p_source_size, const Size2i &p_dest_size, bool p_first_pass, float p_luminance_cap = 12.0f, float p_exposure = 1.0f, float p_luminance_multiplier = 1.0f);
-	void karis_bloom_upsample_raster(RID p_source_rd_texture, RID p_higher_mip_texture, RID p_dest_texture, const Size2i &p_source_size, const Size2i &p_dest_size, float p_filter_radius = 1.0f);
+	void karis_bloom_downsample(RID p_source_rd_texture, RID p_dest_texture, const Size2i &p_source_size, const Size2i &p_dest_size, bool p_first_pass, float p_luminance_cap = 12.0f, float p_exposure = 1.0f, float p_luminance_multiplier = 1.0f, RID p_auto_exposure = RID(), float p_auto_exposure_scale = 1.0f);
+	void karis_bloom_upsample(RID p_source_rd_texture, RID p_higher_mip_texture, RID p_dest_texture, const Size2i &p_source_size, const Size2i &p_dest_size, float p_filter_radius = 1.0f, float p_upsample_weight = 0.5f);
+	void karis_bloom_downsample_raster(RID p_source_rd_texture, RID p_dest_texture, const Size2i &p_source_size, const Size2i &p_dest_size, bool p_first_pass, float p_luminance_cap = 12.0f, float p_exposure = 1.0f, float p_luminance_multiplier = 1.0f, RID p_auto_exposure = RID(), float p_auto_exposure_scale = 1.0f);
+	void karis_bloom_upsample_raster(RID p_source_rd_texture, RID p_higher_mip_texture, RID p_dest_texture, const Size2i &p_source_size, const Size2i &p_dest_size, float p_filter_radius = 1.0f, float p_upsample_weight = 0.5f);
 
 	void make_mipmap(RID p_source_rd_texture, RID p_dest_texture, const Size2i &p_size);
 	void make_mipmap_raster(RID p_source_rd_texture, RID p_dest_texture, const Size2i &p_size);

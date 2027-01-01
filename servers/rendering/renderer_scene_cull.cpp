@@ -2715,7 +2715,7 @@ bool RendererSceneCull::_light_instance_update_shadow(Instance *p_instance, cons
 	return animated_material_found;
 }
 
-void RendererSceneCull::render_camera(const Ref<RenderSceneBuffers> &p_render_buffers, RID p_camera, RID p_scenario, RID p_viewport, Size2 p_viewport_size, uint32_t p_jitter_phase_count, float p_screen_mesh_lod_threshold, RID p_shadow_atlas, float p_window_output_max_value, RenderingServerTypes::RenderInfo *r_render_info) {
+void RendererSceneCull::render_camera(const Ref<RenderSceneBuffers> &p_render_buffers, RID p_camera, RID p_scenario, RID p_viewport, Size2 p_viewport_size, uint32_t p_jitter_phase_count, float p_screen_mesh_lod_threshold, RID p_shadow_atlas, float p_window_output_max_value, RenderingServerTypes::RenderInfo *r_render_info, bool p_use_smaa_jitter) {
 #ifndef _3D_DISABLED
 
 	Camera *camera = camera_owner.get_or_null(p_camera);
@@ -2723,8 +2723,8 @@ void RendererSceneCull::render_camera(const Ref<RenderSceneBuffers> &p_render_bu
 
 	Vector2 jitter;
 	float taa_frame_count = 0.0f;
-	if (p_jitter_phase_count == 2) {
-		// Synchronized 2-frame diagonal subpixel jitter for SMAA 4x: (-0.25, +0.25) and (+0.25, -0.25) pixels.
+	if (p_use_smaa_jitter) {
+		// Synchronized 2-frame diagonal subpixel jitter for SMAA 4x/T2x: (-0.25, +0.25) and (+0.25, -0.25) pixels.
 		uint32_t phase = RSG::rasterizer->get_frame_number() & 1u;
 		Vector2 pixel_offset = (phase == 0u) ? Vector2(-0.25f, 0.25f) : Vector2(0.25f, -0.25f);
 		jitter = (pixel_offset * 2.0f) / p_viewport_size;

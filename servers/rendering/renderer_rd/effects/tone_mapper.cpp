@@ -515,7 +515,7 @@ void ToneMapper::chromatic_aberration(RID p_source_color, RID p_dst_framebuffer,
 	memset(&ca_data.push_constant, 0, sizeof(ChromaticAberrationPushConstant));
 	ca_data.push_constant.pixel_size[0] = 1.0f / MAX(p_settings.texture_size.x, 1);
 	ca_data.push_constant.pixel_size[1] = 1.0f / MAX(p_settings.texture_size.y, 1);
-	ca_data.push_constant.strength = CLAMP(p_settings.strength, 0.0f, 1.0f);
+	ca_data.push_constant.strength = CLAMP(p_settings.strength, 0.0f, 4.0f);
 	if (p_settings.debanding_mode == TonemapSettings::DEBANDING_MODE_8_BIT) {
 		ca_data.push_constant.flags |= CA_FLAG_USE_8_BIT_DEBANDING;
 	} else if (p_settings.debanding_mode == TonemapSettings::DEBANDING_MODE_10_BIT) {

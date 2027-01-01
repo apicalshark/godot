@@ -70,6 +70,9 @@ private:
 		float z_far;
 		uint32_t frame_index;
 		uint32_t flags;
+
+		int32_t tile_k;
+		uint32_t pad[3];
 	};
 
 	MotionBlurTileMaxShaderRD tile_max_shader;
@@ -88,7 +91,7 @@ public:
 	struct Settings {
 		float intensity = 0.5f;
 		float shutter_bias = 0.0f;
-		int samples = 12;
+		int samples = 11;
 		float z_near = 0.05f;
 		float z_far = 4000.0f;
 		bool orthogonal = false;

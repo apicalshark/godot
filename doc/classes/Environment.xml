@@ -348,7 +348,7 @@
 			[b]Note:[/b] When using the Mobile renderer with [member Viewport.use_hdr_2d] disabled, [member tonemap_agx_white] is ignored and a white value of [code]2.0[/code] will always be used instead. Otherwise, [member tonemap_agx_white] will be dynamically adjusted at runtime by multiplying it by the parent window's [method Window.get_output_max_linear_value] when using [member Viewport.use_hdr_2d] to ensure good behavior with both SDR and HDR output.
 		</member>
 		<member name="tonemap_auto_exposure_multi_reference" type="bool" setter="set_auto_exposure_use_multi_reference" getter="is_auto_exposure_using_multi_reference" default="false">
-			If [code]true[/code], enables 5-reference photometric auto-exposure combining the frame buffer average with light probes, sky dome, sunlight illuminance, and sky visibility in log space to stabilize exposure during indoor/outdoor transitions.
+			If [code]true[/code], enables multi-reference photometric auto-exposure that blends the framebuffer luminance average with scene-level photometric estimates (ambient irradiance, sky/background energy, color-luminance-weighted directional sunlight illuminance, and ambient sky contribution, weighted at [code]0.45[/code] in log-luminance space) to stabilize exposure during indoor/outdoor transitions.
 		</member>
 		<member name="tonemap_exposure" type="float" setter="set_tonemap_exposure" getter="get_tonemap_exposure" default="1.0">
 			Adjusts the brightness of values before they are provided to the tonemapper. Higher [member tonemap_exposure] values result in a brighter image. See also [member tonemap_white].
@@ -358,7 +358,7 @@
 			The tonemapping mode to use. Tonemapping is the process that "converts" HDR values to be suitable for rendering on an LDR display. (Godot doesn't support rendering on HDR displays yet.)
 		</member>
 		<member name="tonemap_use_ictcp_highlight_mapping" type="bool" setter="set_tonemap_use_ictcp_highlight_mapping" getter="is_tonemap_using_ictcp_highlight_mapping" default="false">
-			If [code]true[/code], enables perceptual [code]ICtCp[/code] luma-chroma highlight display mapping (blending [code]l = 0.003[/code] chroma preservation) to prevent hue skew in bright saturated highlights.
+			If [code]true[/code], enables perceptual [code]ICtCp[/code] luma-chroma highlight display mapping (blending [code]l = 0.003[/code] headroom/compression desaturation with luminance-preserving gamut clipping) to prevent hue skew in bright saturated highlights. Automatically bypassed for [constant TONE_MAPPER_ACES] and [constant TONE_MAPPER_AGX], which already perform perceptual highlight desaturation.
 		</member>
 		<member name="tonemap_use_tpdf_dithering" type="bool" setter="set_tonemap_use_tpdf_dithering" getter="is_tonemap_using_tpdf_dithering" default="false">
 			If [code]true[/code], replaces uniform debanding with Triangular Probability Density Function (TPDF) dithering scaled for 8-bit or 10-bit output targets to eliminate gradient banding without introducing mean luminance bias.

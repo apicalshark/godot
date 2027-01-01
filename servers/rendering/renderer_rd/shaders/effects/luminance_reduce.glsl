@@ -82,7 +82,7 @@ void main() {
 			avg = exp2(mix(fb_log, ref_log, clamp(params.reference_blend, 0.0, 1.0)));
 		}
 		float prev_lum = texelFetch(prev_luminance, ivec2(0, 0), 0).r; //1 pixel previous exposure
-		avg = clamp(prev_lum + (avg - prev_lum) * params.exposure_adjust, params.min_luminance, params.max_luminance);
+		avg = clamp(prev_lum + (avg - prev_lum) * clamp(params.exposure_adjust, 0.0, 1.0), params.min_luminance, params.max_luminance);
 #endif
 		imageStore(dest_luminance, pos, vec4(avg));
 	}

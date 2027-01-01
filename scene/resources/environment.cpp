@@ -347,7 +347,11 @@ float Environment::get_motion_blur_shutter_bias() const {
 }
 
 void Environment::set_motion_blur_samples(int p_samples) {
-	motion_blur_samples = CLAMP(p_samples, 5, 31);
+	int clamped = CLAMP(p_samples, 5, 31);
+	if ((clamped & 1) == 0) {
+		clamped = MIN(clamped + 1, 31);
+	}
+	motion_blur_samples = clamped;
 	_update_motion_blur();
 }
 

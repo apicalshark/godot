@@ -352,9 +352,11 @@ vec3 apply_ictcp_highlight_mapping(vec3 color_in, vec3 color_tonemapped) {
 	vec3 ictcp_in = rec709_to_ictcp(max(color_in, vec3(0.0)));
 	vec3 ictcp_tm = rec709_to_ictcp(max(color_tonemapped, vec3(0.0)));
 
-	float i_max = pq_oetf_scalar(params.output_max_value * 0.01);
+	float peak = max(params.output_max_value, 1.0);
+	float i_max = pq_oetf_scalar(peak * 0.01);
 	float headroom = max(i_max - ictcp_tm.x, 0.0);
-	float desat_factor = headroom / (headroom + l);
+	float i_compression = max(ictcp_in.x - ictcp_tm.x, 0.0) / max(i_max, 1e-4);
+	float desat_factor = (headroom / (headroom + l)) * exp(-2.0 * i_compression);
 
 	vec2 chroma_in = ictcp_in.yz;
 	vec2 chroma_tm = ictcp_tm.yz;
@@ -362,7 +364,14 @@ vec3 apply_ictcp_highlight_mapping(vec3 color_in, vec3 color_tonemapped) {
 	float len_tm = length(chroma_tm);
 	vec2 chroma_out = (len_in > 1e-5) ? (chroma_in * (min(len_in, len_tm) / len_in) * desat_factor) : vec2(0.0);
 
-	return ictcp_to_rec709(vec3(ictcp_tm.x, chroma_out));
+	vec3 rgb = ictcp_to_rec709(vec3(ictcp_tm.x, chroma_out));
+	float max_c = max(rgb.r, max(rgb.g, rgb.b));
+	if (max_c > peak) {
+		float luma = clamp(dot(rgb, vec3(0.2126, 0.7152, 0.0722)), 0.0, peak);
+		float t = (peak - luma) / max(max_c - luma, 1e-5);
+		rgb = mix(vec3(luma), rgb, clamp(t, 0.0, 1.0));
+	}
+	return clamp(rgb, vec3(0.0), vec3(peak));
 }
 
 vec3 linear_to_srgb(vec3 color) {
@@ -399,7 +408,8 @@ vec3 apply_tonemapping(vec3 color) { // inputs are LINEAR
 		mapped = tonemap_agx(color);
 	}
 
-	if (use_ictcp_highlight_mapping) {
+	// ACES and AgX already perform perceptual highlight desaturation; skip ICtCp mapping for them to avoid double-desaturation.
+	if (use_ictcp_highlight_mapping && !tonemapper_aces && !tonemapper_agx) {
 		mapped = apply_ictcp_highlight_mapping(color, mapped);
 	}
 
@@ -489,18 +499,7 @@ vec3 screen_space_dither(vec2 frag_coord, float bit_alignment_diviser) {
 	return (dither.rgb - 0.5) / bit_alignment_diviser;
 }
 
-float interleaved_gradient_noise(vec2 pos) {
-	const vec3 magic = vec3(0.06711056, 0.00583715, 52.9829189);
-	return fract(magic.z * fract(dot(pos, magic.xy)));
-}
-
-vec3 tpdf_dither(vec2 frag_coord, float bit_alignment_divisor, uint frame_index) {
-	vec2 temporal = vec2(float(frame_index & 63u) * 5.588238, float(frame_index & 63u) * 7.131943);
-	vec2 p = frag_coord + temporal;
-	float r0 = interleaved_gradient_noise(p);
-	float r1 = interleaved_gradient_noise(p + vec2(47.0, 17.0));
-	return vec3(r0 - r1) / bit_alignment_divisor;
-}
+#include "tpdf_dither_inc.glsl"
 
 void main() {
 #ifdef SUBPASS

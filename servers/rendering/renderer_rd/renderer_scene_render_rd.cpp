@@ -602,7 +602,10 @@ void RendererSceneRenderRD::_render_buffers_post_process_and_tonemap(const Rende
 				for (uint32_t li = 0; li < p_render_data->lights->size(); li++) {
 					RID light_base = light_storage->light_instance_get_base_light((*p_render_data->lights)[li]);
 					if (light_storage->light_get_type(light_base) == RSE::LIGHT_DIRECTIONAL) {
-						max_dir_energy = MAX(max_dir_energy, light_storage->light_get_param(light_base, RSE::LIGHT_PARAM_ENERGY));
+						Color lcol = light_storage->light_get_color(light_base).srgb_to_linear();
+						float lcol_luma = lcol.r * 0.2126f + lcol.g * 0.7152f + lcol.b * 0.0722f;
+						float dir_illum = light_storage->light_get_param(light_base, RSE::LIGHT_PARAM_ENERGY) * lcol_luma;
+						max_dir_energy = MAX(max_dir_energy, dir_illum);
 					}
 				}
 				if (max_dir_energy > 0.0f) {
@@ -639,6 +642,10 @@ void RendererSceneRenderRD::_render_buffers_post_process_and_tonemap(const Rende
 			int karis_mips = MIN(6, mipmaps);
 			float glow_exp = environment_get_exposure(p_render_data->environment);
 			float glow_cap = environment_get_glow_hdr_luminance_cap(p_render_data->environment);
+			RID luminance_texture;
+			if (RSG::camera_attributes->camera_attributes_uses_auto_exposure(p_render_data->camera_attributes)) {
+				luminance_texture = luminance->get_current_luminance_buffer(rb);
+			}
 
 			RD::get_singleton()->draw_command_begin_label("Karis Dual-Filter Bloom");
 			for (uint32_t l = 0; l < rb->get_view_count(); l++) {
@@ -649,25 +656,27 @@ void RendererSceneRenderRD::_render_buffers_post_process_and_tonemap(const Rende
 					Size2i dst_size = rb->get_texture_slice_size(RB_SCOPE_BUFFERS, RB_TEX_BLUR_1, i);
 					RID dst = rb->get_texture_slice(RB_SCOPE_BUFFERS, RB_TEX_BLUR_1, l, i);
 					if (can_use_storage) {
-						copy_effects->karis_bloom_downsample(src, dst, src_size, dst_size, i == 0, glow_cap, glow_exp, luminance_multiplier);
+						copy_effects->karis_bloom_downsample(src, dst, src_size, dst_size, i == 0, glow_cap, glow_exp, luminance_multiplier, luminance_texture, auto_exposure_scale);
 					} else {
-						copy_effects->karis_bloom_downsample_raster(src, dst, src_size, dst_size, i == 0, glow_cap, glow_exp, luminance_multiplier);
+						copy_effects->karis_bloom_downsample_raster(src, dst, src_size, dst_size, i == 0, glow_cap, glow_exp, luminance_multiplier, luminance_texture, auto_exposure_scale);
 					}
 					src = dst;
 					src_size = dst_size;
 				}
 
-				// Progressive 5-mip 3x3 tent-filter upsample into RB_TEX_BLUR_0 mip (i + 1).
+				// Progressive energy-preserving 3x3 tent-filter upsample into RB_TEX_BLUR_0 mip (i + 1).
+				// Running-average weight k / (k + 1) guarantees uniform radiance L stays exact 1.0 * L across all mips.
 				for (int i = karis_mips - 2; i >= 0; i--) {
 					RID low_mip = (i == karis_mips - 2) ? rb->get_texture_slice(RB_SCOPE_BUFFERS, RB_TEX_BLUR_1, l, i + 1) : rb->get_texture_slice(RB_SCOPE_BUFFERS, RB_TEX_BLUR_0, l, i + 2);
 					Size2i low_size = rb->get_texture_slice_size(RB_SCOPE_BUFFERS, RB_TEX_BLUR_1, i + 1);
 					RID higher_mip = rb->get_texture_slice(RB_SCOPE_BUFFERS, RB_TEX_BLUR_1, l, i);
 					Size2i dst_size = rb->get_texture_slice_size(RB_SCOPE_BUFFERS, RB_TEX_BLUR_0, i + 1);
 					RID dst = rb->get_texture_slice(RB_SCOPE_BUFFERS, RB_TEX_BLUR_0, l, i + 1);
+					float upsample_weight = float(karis_mips - 1 - i) / float(karis_mips - i);
 					if (can_use_storage) {
-						copy_effects->karis_bloom_upsample(low_mip, higher_mip, dst, low_size, dst_size, 1.0f);
+						copy_effects->karis_bloom_upsample(low_mip, higher_mip, dst, low_size, dst_size, 1.0f, upsample_weight);
 					} else {
-						copy_effects->karis_bloom_upsample_raster(low_mip, higher_mip, dst, low_size, dst_size, 1.0f);
+						copy_effects->karis_bloom_upsample_raster(low_mip, higher_mip, dst, low_size, dst_size, 1.0f, upsample_weight);
 					}
 				}
 			}
@@ -967,6 +976,7 @@ void RendererSceneRenderRD::_render_buffers_post_process_and_tonemap(const Rende
 			smaa_quality = RendererRD::SMAA::QUALITY_4X;
 		}
 		bool smaa_deband = rb->get_use_debanding() && !using_hdr && !use_chromatic_aberration;
+		uint32_t smaa_jitter_phase = uint32_t(p_render_data->scene_data->taa_frame_count) & 1u;
 
 		RID dest_fb;
 		if (using_scaling_pass || use_chromatic_aberration) {
@@ -984,7 +994,7 @@ void RendererSceneRenderRD::_render_buffers_post_process_and_tonemap(const Rende
 				}
 				dest_fb = FramebufferCacheRD::get_singleton()->get_cache(dest_texture);
 
-				smaa->process(rb, source_texture, dest_fb, smaa_deband, smaa_quality, frame_index, use_tpdf_dithering);
+				smaa->process(rb, source_texture, dest_fb, smaa_deband, smaa_quality, frame_index, use_tpdf_dithering, smaa_jitter_phase);
 			}
 		} else {
 			RID source_texture = rb->get_texture(SNAME("Tonemapper"), SNAME("destination"));
@@ -1001,7 +1011,7 @@ void RendererSceneRenderRD::_render_buffers_post_process_and_tonemap(const Rende
 				}
 			}
 
-			smaa->process(rb, source_texture, dest_fb, smaa_deband, smaa_quality, frame_index, use_tpdf_dithering);
+			smaa->process(rb, source_texture, dest_fb, smaa_deband, smaa_quality, frame_index, use_tpdf_dithering, smaa_jitter_phase);
 		}
 
 		RD::get_singleton()->draw_command_end_label();

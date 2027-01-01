@@ -46,6 +46,8 @@ layout(set = 0, binding = 0) uniform sampler2D source_color;
 #if defined(MODE_GLOW_UPSAMPLE) || defined(MODE_KARIS_UPSAMPLE)
 // When upsampling this is original downsampled texture, not the blended upsampled texture.
 layout(set = 1, binding = 0) uniform sampler2D blend_color;
+#elif defined(MODE_KARIS_DOWNSAMPLE_FIRST) && defined(USE_AUTO_EXPOSURE)
+layout(set = 1, binding = 0) uniform sampler2D source_auto_exposure;
 #endif
 
 #ifdef MODE_GLOW_UPSAMPLE
@@ -66,6 +68,22 @@ vec3 screen_space_dither(vec2 frag_coord, float bit_alignment_diviser) {
 	// Subtract 0.5 to avoid slightly brightening the whole viewport.
 	// Use a dither strength of 100% rather than the 37.5% suggested by the original source.
 	return (dither.rgb - 0.5) / bit_alignment_diviser;
+}
+#endif
+
+#if defined(MODE_KARIS_DOWNSAMPLE_FIRST) || defined(MODE_KARIS_DOWNSAMPLE) || defined(MODE_KARIS_UPSAMPLE)
+vec3 karis_sanitize(vec3 c) {
+	c = mix(c, vec3(0.0), isnan(c));
+	c = mix(c, vec3(65504.0), isinf(c));
+	return clamp(c, vec3(0.0), vec3(65504.0));
+}
+
+vec3 karis_cap_hue_preserving(vec3 color, float cap) {
+	float max_comp = max(color.r, max(color.g, color.b));
+	if (max_comp > cap && max_comp > 1e-5) {
+		color *= cap / max_comp;
+	}
+	return color;
 }
 #endif
 
@@ -236,20 +254,22 @@ void main() {
 #endif
 
 #if defined(MODE_KARIS_DOWNSAMPLE_FIRST) || defined(MODE_KARIS_DOWNSAMPLE)
+#define KARIS_SAMPLE(m_uv) karis_sanitize(textureLod(source_color, (m_uv), 0.0).rgb)
 	vec2 s = blur.source_pixel_size;
-	vec3 a = max(textureLod(source_color, uv_interp + vec2(-2.0, -2.0) * s, 0.0).rgb, vec3(0.0));
-	vec3 b = max(textureLod(source_color, uv_interp + vec2(0.0, -2.0) * s, 0.0).rgb, vec3(0.0));
-	vec3 c = max(textureLod(source_color, uv_interp + vec2(2.0, -2.0) * s, 0.0).rgb, vec3(0.0));
-	vec3 d = max(textureLod(source_color, uv_interp + vec2(-1.0, -1.0) * s, 0.0).rgb, vec3(0.0));
-	vec3 e = max(textureLod(source_color, uv_interp + vec2(1.0, -1.0) * s, 0.0).rgb, vec3(0.0));
-	vec3 f = max(textureLod(source_color, uv_interp + vec2(-2.0, 0.0) * s, 0.0).rgb, vec3(0.0));
-	vec3 g = max(textureLod(source_color, uv_interp, 0.0).rgb, vec3(0.0));
-	vec3 h = max(textureLod(source_color, uv_interp + vec2(2.0, 0.0) * s, 0.0).rgb, vec3(0.0));
-	vec3 i = max(textureLod(source_color, uv_interp + vec2(-1.0, 1.0) * s, 0.0).rgb, vec3(0.0));
-	vec3 j = max(textureLod(source_color, uv_interp + vec2(1.0, 1.0) * s, 0.0).rgb, vec3(0.0));
-	vec3 k = max(textureLod(source_color, uv_interp + vec2(-2.0, 2.0) * s, 0.0).rgb, vec3(0.0));
-	vec3 l = max(textureLod(source_color, uv_interp + vec2(0.0, 2.0) * s, 0.0).rgb, vec3(0.0));
-	vec3 m = max(textureLod(source_color, uv_interp + vec2(2.0, 2.0) * s, 0.0).rgb, vec3(0.0));
+	vec3 a = KARIS_SAMPLE(uv_interp + vec2(-2.0, -2.0) * s);
+	vec3 b = KARIS_SAMPLE(uv_interp + vec2(0.0, -2.0) * s);
+	vec3 c = KARIS_SAMPLE(uv_interp + vec2(2.0, -2.0) * s);
+	vec3 d = KARIS_SAMPLE(uv_interp + vec2(-1.0, -1.0) * s);
+	vec3 e = KARIS_SAMPLE(uv_interp + vec2(1.0, -1.0) * s);
+	vec3 f = KARIS_SAMPLE(uv_interp + vec2(-2.0, 0.0) * s);
+	vec3 g = KARIS_SAMPLE(uv_interp);
+	vec3 h = KARIS_SAMPLE(uv_interp + vec2(2.0, 0.0) * s);
+	vec3 i = KARIS_SAMPLE(uv_interp + vec2(-1.0, 1.0) * s);
+	vec3 j = KARIS_SAMPLE(uv_interp + vec2(1.0, 1.0) * s);
+	vec3 k = KARIS_SAMPLE(uv_interp + vec2(-2.0, 2.0) * s);
+	vec3 l = KARIS_SAMPLE(uv_interp + vec2(0.0, 2.0) * s);
+	vec3 m = KARIS_SAMPLE(uv_interp + vec2(2.0, 2.0) * s);
+#undef KARIS_SAMPLE
 
 	vec3 group0 = (d + e + i + j) * 0.25;
 	vec3 group1 = (a + b + f + g) * 0.25;
@@ -259,11 +279,14 @@ void main() {
 
 #ifdef MODE_KARIS_DOWNSAMPLE_FIRST
 	float scale = blur.glow_exposure * blur.luminance_multiplier;
-	group0 = min(group0 * scale, vec3(blur.glow_luminance_cap));
-	group1 = min(group1 * scale, vec3(blur.glow_luminance_cap));
-	group2 = min(group2 * scale, vec3(blur.glow_luminance_cap));
-	group3 = min(group3 * scale, vec3(blur.glow_luminance_cap));
-	group4 = min(group4 * scale, vec3(blur.glow_luminance_cap));
+#ifdef USE_AUTO_EXPOSURE
+	scale /= max(texelFetch(source_auto_exposure, ivec2(0, 0), 0).r * blur.luminance_multiplier / blur.glow_auto_exposure_scale, 1e-5);
+#endif
+	group0 = karis_cap_hue_preserving(group0 * scale, blur.glow_luminance_cap);
+	group1 = karis_cap_hue_preserving(group1 * scale, blur.glow_luminance_cap);
+	group2 = karis_cap_hue_preserving(group2 * scale, blur.glow_luminance_cap);
+	group3 = karis_cap_hue_preserving(group3 * scale, blur.glow_luminance_cap);
+	group4 = karis_cap_hue_preserving(group4 * scale, blur.glow_luminance_cap);
 
 	float w0 = 0.5 / (1.0 + dot(group0, vec3(0.2126, 0.7152, 0.0722)));
 	float w1 = 0.125 / (1.0 + dot(group1, vec3(0.2126, 0.7152, 0.0722)));
@@ -281,20 +304,20 @@ void main() {
 
 #ifdef MODE_KARIS_UPSAMPLE
 	vec2 d = blur.source_pixel_size * max(blur.glow_strength, 0.5);
-	vec3 c0 = textureLod(source_color, uv_interp + vec2(-d.x, -d.y), 0.0).rgb;
-	vec3 c1 = textureLod(source_color, uv_interp + vec2(0.0, -d.y), 0.0).rgb;
-	vec3 c2 = textureLod(source_color, uv_interp + vec2(d.x, -d.y), 0.0).rgb;
-	vec3 c3 = textureLod(source_color, uv_interp + vec2(-d.x, 0.0), 0.0).rgb;
-	vec3 c4 = textureLod(source_color, uv_interp, 0.0).rgb;
-	vec3 c5 = textureLod(source_color, uv_interp + vec2(d.x, 0.0), 0.0).rgb;
-	vec3 c6 = textureLod(source_color, uv_interp + vec2(-d.x, d.y), 0.0).rgb;
-	vec3 c7 = textureLod(source_color, uv_interp + vec2(0.0, d.y), 0.0).rgb;
-	vec3 c8 = textureLod(source_color, uv_interp + vec2(d.x, d.y), 0.0).rgb;
+	vec3 c0 = karis_sanitize(textureLod(source_color, uv_interp + vec2(-d.x, -d.y), 0.0).rgb);
+	vec3 c1 = karis_sanitize(textureLod(source_color, uv_interp + vec2(0.0, -d.y), 0.0).rgb);
+	vec3 c2 = karis_sanitize(textureLod(source_color, uv_interp + vec2(d.x, -d.y), 0.0).rgb);
+	vec3 c3 = karis_sanitize(textureLod(source_color, uv_interp + vec2(-d.x, 0.0), 0.0).rgb);
+	vec3 c4 = karis_sanitize(textureLod(source_color, uv_interp, 0.0).rgb);
+	vec3 c5 = karis_sanitize(textureLod(source_color, uv_interp + vec2(d.x, 0.0), 0.0).rgb);
+	vec3 c6 = karis_sanitize(textureLod(source_color, uv_interp + vec2(-d.x, d.y), 0.0).rgb);
+	vec3 c7 = karis_sanitize(textureLod(source_color, uv_interp + vec2(0.0, d.y), 0.0).rgb);
+	vec3 c8 = karis_sanitize(textureLod(source_color, uv_interp + vec2(d.x, d.y), 0.0).rgb);
 
 	vec3 tent = (c0 + c2 + c6 + c8) * (1.0 / 16.0) +
 			(c1 + c3 + c5 + c7) * (2.0 / 16.0) +
 			c4 * (4.0 / 16.0);
 	vec3 higher = textureLod(blend_color, uv_interp, 0.0).rgb;
-	frag_color = vec4(higher + tent, 1.0);
+	frag_color = vec4(mix(higher, tent, clamp(blur.glow_level, 0.0, 1.0)), 1.0);
 #endif
 }

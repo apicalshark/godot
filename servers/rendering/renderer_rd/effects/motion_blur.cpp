@@ -36,10 +36,10 @@
 
 using namespace RendererRD;
 
-static const StringName RB_SCOPE_MOTION_BLUR("MotionBlur");
-static const StringName RB_TILE_MAX("tile_max");
-static const StringName RB_NEIGHBOR_MAX("neighbor_max");
-static const StringName RB_OUTPUT("output");
+#define RB_SCOPE_MOTION_BLUR SNAME("MotionBlur")
+#define RB_TILE_MAX SNAME("tile_max")
+#define RB_NEIGHBOR_MAX SNAME("neighbor_max")
+#define RB_OUTPUT SNAME("output")
 
 MotionBlur::MotionBlur() {
 	Vector<String> modes;
@@ -187,6 +187,7 @@ bool MotionBlur::process(Ref<RenderSceneBuffersRD> p_render_buffers, const Setti
 			pc.z_far = p_settings.z_far;
 			pc.frame_index = p_settings.frame_index;
 			pc.flags = p_settings.orthogonal ? 1u : 0u;
+			pc.tile_k = TILE_K;
 
 			RD::Uniform u_color(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 0, Vector<RID>({ linear_sampler, color_tex }));
 			RD::Uniform u_depth(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 1, Vector<RID>({ nearest_sampler, depth_tex }));

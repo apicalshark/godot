@@ -25,6 +25,9 @@ layout(push_constant, std430) uniform Params {
 	float z_far;
 	uint frame_index;
 	uint flags; // bit 0: orthogonal projection
+
+	int tile_k;
+	uint pad[3];
 }
 params;
 
@@ -71,7 +74,7 @@ void main() {
 
 	vec4 center_color = texelFetch(source_color, px, 0);
 
-	ivec2 tile_pos = clamp(px / 16, ivec2(0), params.tile_size - ivec2(1));
+	ivec2 tile_pos = clamp(px / max(params.tile_k, 1), ivec2(0), params.tile_size - ivec2(1));
 	vec2 v_n = texelFetch(source_neighbor_max, tile_pos, 0).rg;
 	float speed_n = length(v_n);
 
@@ -94,8 +97,10 @@ void main() {
 	float inv_samples = 1.0 / float(sample_count);
 
 	for (int i = 0; i < sample_count; i++) {
-		// Biased gather interval: [-0.5, +0.5] shifted by shutter_bias in [-0.5, +0.5].
-		float t = ((float(i) + jitter) * inv_samples - 0.5) + params.shutter_bias;
+		// Biased gather interval: [-0.5, +0.5] shifted by -shutter_bias because Godot's velocity points backward
+		// (prev_uv = uv + velocity). Thus shutter_bias = -0.5 (trailing) samples along +v_n (behind moving object),
+		// and shutter_bias = +0.5 (leading) samples along -v_n (ahead of moving object).
+		float t = ((float(i) + jitter) * inv_samples - 0.5) - params.shutter_bias;
 		vec2 offset_px = v_n * t;
 		float dist_px = length(offset_px);
 

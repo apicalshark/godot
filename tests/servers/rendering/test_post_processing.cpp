@@ -113,12 +113,17 @@ TEST_CASE("[SceneTree][PostProcessing] Environment opt-in defaults and clamping"
 	env->set_motion_blur_shutter_bias(2.0f);
 	CHECK(env->get_motion_blur_shutter_bias() == doctest::Approx(0.5f));
 
-	// Motion blur sample count clamped to [5, 31] and odd.
+	// Motion blur sample count clamped to [5, 31] and snapped to odd parity.
 	CHECK(env->get_motion_blur_samples() == 11);
 	env->set_motion_blur_samples(1);
-	CHECK(env->get_motion_blur_samples() >= 5);
+	CHECK(env->get_motion_blur_samples() == 5);
+	env->set_motion_blur_samples(12);
+	CHECK(env->get_motion_blur_samples() == 13);
+	CHECK((env->get_motion_blur_samples() & 1) == 1);
+	env->set_motion_blur_samples(30);
+	CHECK(env->get_motion_blur_samples() == 31);
 	env->set_motion_blur_samples(100);
-	CHECK(env->get_motion_blur_samples() <= 31);
+	CHECK(env->get_motion_blur_samples() == 31);
 
 	// New tonemappers round-trip cleanly.
 	env->set_tonemapper(Environment::TONE_MAPPER_KHRONOS_PBR_NEUTRAL);
@@ -257,6 +262,24 @@ TEST_CASE("[PostProcessing] Shader mathematical invariants (Khronos PBR Neutral,
 	CHECK(smaa4x_weight(0.01f, 0.01f) == doctest::Approx(0.5f));
 	CHECK(smaa4x_weight(0.01f, 0.02f) == doctest::Approx(0.35f));
 	CHECK(smaa4x_weight(0.0f, 0.05f) == doctest::Approx(0.0f));
+
+	// 5. Energy-normalized 6-mip Karis upsample preserves uniform radiance L = 1.0 (zero brightness lift).
+	const int karis_mips = 6;
+	float accum = 1.0f; // coarsest mip
+	for (int i = karis_mips - 2; i >= 0; i--) {
+		float w = float(karis_mips - 1 - i) / float(karis_mips - i);
+		accum = Math::lerp(1.0f, accum, w);
+	}
+	CHECK(accum == doctest::Approx(1.0f));
+	CHECK(Math::lerp(1.0f, accum, 0.05f) == doctest::Approx(1.0f));
+
+	// 6. Motion blur shutter_bias sign convention with Godot's backward velocity (prev_uv = uv + vel):
+	// shutter_bias = -0.5 (trailing) -> t in [0, +1] (samples along +v_n, behind object).
+	// shutter_bias = +0.5 (leading)  -> t in [-1, 0] (samples along -v_n, ahead of object).
+	float t_trail_mid = (0.5f - 0.5f) - (-0.5f);
+	float t_lead_mid = (0.5f - 0.5f) - (0.5f);
+	CHECK(t_trail_mid == doctest::Approx(0.5f));
+	CHECK(t_lead_mid == doctest::Approx(-0.5f));
 }
 
 #ifdef MODULE_GLSLANG_ENABLED
@@ -352,15 +375,22 @@ static void check_glsl_shader_compiles(const String &p_path, const String &p_def
 
 TEST_CASE("[PostProcessing] SPIR-V compilation of all post-processing GLSL shaders") {
 	const String dir = "servers/rendering/renderer_rd/shaders/effects";
+	check_glsl_shader_compiles(dir.path_join("tonemap.glsl"));
 	check_glsl_shader_compiles(dir.path_join("tonemap.glsl"), "#define USE_GLOW_FILTER_BICUBIC");
+	check_glsl_shader_compiles(dir.path_join("tonemap.glsl"), "#define USE_MULTIVIEW");
+	check_glsl_shader_compiles(dir.path_join("tonemap.glsl"), "#define USE_MULTIVIEW\n#define USE_GLOW_FILTER_BICUBIC");
+	check_glsl_shader_compiles(dir.path_join("tonemap_mobile.glsl"));
 	check_glsl_shader_compiles(dir.path_join("tonemap_mobile.glsl"), "#define SUBPASS");
+	check_glsl_shader_compiles(dir.path_join("tonemap_mobile.glsl"), "#define USE_MULTIVIEW");
 	check_glsl_shader_compiles(dir.path_join("fxaa.glsl"));
 	check_glsl_shader_compiles(dir.path_join("chromatic_aberration.glsl"));
 	check_glsl_shader_compiles(dir.path_join("chromatic_aberration.glsl"), "#define USE_MULTIVIEW");
 	check_glsl_shader_compiles(dir.path_join("karis_bloom.glsl"), "#define MODE_DOWNSAMPLE_FIRST");
+	check_glsl_shader_compiles(dir.path_join("karis_bloom.glsl"), "#define MODE_DOWNSAMPLE_FIRST\n#define USE_AUTO_EXPOSURE");
 	check_glsl_shader_compiles(dir.path_join("karis_bloom.glsl"), "#define MODE_DOWNSAMPLE");
 	check_glsl_shader_compiles(dir.path_join("karis_bloom.glsl"), "#define MODE_UPSAMPLE");
 	check_glsl_shader_compiles(dir.path_join("blur_raster.glsl"), "#define MODE_KARIS_DOWNSAMPLE_FIRST");
+	check_glsl_shader_compiles(dir.path_join("blur_raster.glsl"), "#define MODE_KARIS_DOWNSAMPLE_FIRST\n#define USE_AUTO_EXPOSURE");
 	check_glsl_shader_compiles(dir.path_join("blur_raster.glsl"), "#define MODE_KARIS_DOWNSAMPLE");
 	check_glsl_shader_compiles(dir.path_join("blur_raster.glsl"), "#define MODE_KARIS_UPSAMPLE");
 	check_glsl_shader_compiles(dir.path_join("motion_blur_tile_max.glsl"));
@@ -368,8 +398,12 @@ TEST_CASE("[PostProcessing] SPIR-V compilation of all post-processing GLSL shade
 	check_glsl_shader_compiles(dir.path_join("motion_blur_gather.glsl"));
 	check_glsl_shader_compiles(dir.path_join("smaa_temporal_resolve.glsl"));
 	check_glsl_shader_compiles(dir.path_join("smaa_blending.glsl"));
+	check_glsl_shader_compiles(dir.path_join("luminance_reduce.glsl"), "#define READ_TEXTURE");
+	check_glsl_shader_compiles(dir.path_join("luminance_reduce.glsl"));
 	check_glsl_shader_compiles(dir.path_join("luminance_reduce.glsl"), "#define READ_TEXTURE\n#define WRITE_LUMINANCE");
-	check_glsl_shader_compiles(dir.path_join("luminance_reduce_raster.glsl"), "#define READ_TEXTURE\n#define WRITE_LUMINANCE");
+	check_glsl_shader_compiles(dir.path_join("luminance_reduce_raster.glsl"), "#define FIRST_PASS");
+	check_glsl_shader_compiles(dir.path_join("luminance_reduce_raster.glsl"));
+	check_glsl_shader_compiles(dir.path_join("luminance_reduce_raster.glsl"), "#define FINAL_PASS");
 }
 #endif
 

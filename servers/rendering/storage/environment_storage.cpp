@@ -1024,7 +1024,11 @@ void RendererEnvironmentStorage::environment_set_motion_blur(RID p_env, bool p_e
 	env->motion_blur_enabled = p_enable;
 	env->motion_blur_intensity = CLAMP(p_intensity, 0.0f, 2.0f);
 	env->motion_blur_shutter_bias = CLAMP(p_shutter_bias, -0.5f, 0.5f);
-	env->motion_blur_samples = CLAMP(p_samples, 5, 31);
+	int clamped_samples = CLAMP(p_samples, 5, 31);
+	if ((clamped_samples & 1) == 0) {
+		clamped_samples = MIN(clamped_samples + 1, 31);
+	}
+	env->motion_blur_samples = clamped_samples;
 }
 
 bool RendererEnvironmentStorage::environment_get_motion_blur_enabled(RID p_env) const {
