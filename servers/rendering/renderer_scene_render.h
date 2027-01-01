@@ -144,6 +144,21 @@ public:
 	float environment_get_white(RID p_env, bool p_limit_agx_white, float p_output_max_value) const;
 	void environment_set_tonemap_agx_contrast(RID p_env, float p_agx_contrast);
 	float environment_get_tonemap_agx_contrast(RID p_env) const;
+	void environment_set_tonemap_advanced(RID p_env, bool p_use_tpdf_dithering, bool p_use_ictcp_highlight_mapping, bool p_auto_exposure_multi_reference);
+	bool environment_get_tonemap_use_tpdf_dithering(RID p_env) const;
+	bool environment_get_tonemap_use_ictcp_highlight_mapping(RID p_env) const;
+	bool environment_get_auto_exposure_use_multi_reference(RID p_env) const;
+	void environment_set_glow_karis(RID p_env, bool p_use_karis_dual_filter, float p_karis_scatter);
+	bool environment_get_glow_use_karis_dual_filter(RID p_env) const;
+	float environment_get_glow_karis_scatter(RID p_env) const;
+	void environment_set_motion_blur(RID p_env, bool p_enable, float p_intensity, float p_shutter_bias, int p_samples);
+	bool environment_get_motion_blur_enabled(RID p_env) const;
+	float environment_get_motion_blur_intensity(RID p_env) const;
+	float environment_get_motion_blur_shutter_bias(RID p_env) const;
+	int environment_get_motion_blur_samples(RID p_env) const;
+	void environment_set_chromatic_aberration(RID p_env, bool p_enable, float p_strength);
+	bool environment_get_chromatic_aberration_enabled(RID p_env) const;
+	float environment_get_chromatic_aberration_strength(RID p_env) const;
 	RendererEnvironmentStorage::TonemapParameters environment_get_tonemap_parameters(RID p_env, bool p_limit_agx_white, float p_output_max_value) const;
 
 	// Fog

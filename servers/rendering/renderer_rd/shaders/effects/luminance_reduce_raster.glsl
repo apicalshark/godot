@@ -63,6 +63,11 @@ void main() {
 #endif
 
 #ifdef FINAL_PASS
+	if (settings.reference_blend > 0.0) {
+		highp float fb_log = log2(max(luminance, 1e-4));
+		highp float ref_log = log2(max(settings.reference_luminance, 1e-4));
+		luminance = exp2(mix(fb_log, ref_log, clamp(settings.reference_blend, 0.0, 1.0)));
+	}
 	// Obtain our target luminance
 	luminance = clamp(luminance, settings.min_luminance, settings.max_luminance);
 

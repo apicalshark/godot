@@ -3871,6 +3871,11 @@ void Viewport::set_screen_space_aa(ScreenSpaceAA p_screen_space_aa) {
 		return;
 	}
 	screen_space_aa = p_screen_space_aa;
+	if ((screen_space_aa == SCREEN_SPACE_AA_SMAA_S2X || screen_space_aa == SCREEN_SPACE_AA_SMAA_4X) && use_taa) {
+		WARN_PRINT_ONCE_ED("SMAA S2x/4x cannot be stacked with EMA TAA; disabling use_taa.");
+		use_taa = false;
+		RS::get_singleton()->viewport_set_use_taa(viewport, false);
+	}
 	RS::get_singleton()->viewport_set_screen_space_aa(viewport, RSE::ViewportScreenSpaceAA(p_screen_space_aa));
 }
 
@@ -3881,6 +3886,10 @@ Viewport::ScreenSpaceAA Viewport::get_screen_space_aa() const {
 
 void Viewport::set_use_taa(bool p_use_taa) {
 	ERR_MAIN_THREAD_GUARD;
+	if (p_use_taa && (screen_space_aa == SCREEN_SPACE_AA_SMAA_S2X || screen_space_aa == SCREEN_SPACE_AA_SMAA_4X)) {
+		WARN_PRINT_ONCE_ED("EMA TAA cannot be stacked with SMAA S2x/4x; ignoring use_taa.");
+		p_use_taa = false;
+	}
 	if (use_taa == p_use_taa) {
 		return;
 	}
@@ -5410,7 +5419,7 @@ void Viewport::_bind_methods() {
 	ADD_GROUP("Rendering", "");
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "msaa_2d", PROPERTY_HINT_ENUM, String::utf8("Disabled (Fastest),2× (Average),4× (Slow),8× (Slowest)")), "set_msaa_2d", "get_msaa_2d");
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "msaa_3d", PROPERTY_HINT_ENUM, String::utf8("Disabled (Fastest),2× (Average),4× (Slow),8× (Slowest)")), "set_msaa_3d", "get_msaa_3d");
-	ADD_PROPERTY(PropertyInfo(Variant::INT, "screen_space_aa", PROPERTY_HINT_ENUM, "Disabled (Fastest),FXAA (Fast),SMAA (Average)"), "set_screen_space_aa", "get_screen_space_aa");
+	ADD_PROPERTY(PropertyInfo(Variant::INT, "screen_space_aa", PROPERTY_HINT_ENUM, "Disabled (Fastest),FXAA (Fast),SMAA (Average),SMAA S2x (High),SMAA 4x (Highest)"), "set_screen_space_aa", "get_screen_space_aa");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "use_taa"), "set_use_taa", "is_using_taa");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "use_debanding"), "set_use_debanding", "is_using_debanding");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "use_occlusion_culling"), "set_use_occlusion_culling", "is_using_occlusion_culling");
@@ -5504,6 +5513,8 @@ void Viewport::_bind_methods() {
 	BIND_ENUM_CONSTANT(SCREEN_SPACE_AA_DISABLED);
 	BIND_ENUM_CONSTANT(SCREEN_SPACE_AA_FXAA);
 	BIND_ENUM_CONSTANT(SCREEN_SPACE_AA_SMAA);
+	BIND_ENUM_CONSTANT(SCREEN_SPACE_AA_SMAA_S2X);
+	BIND_ENUM_CONSTANT(SCREEN_SPACE_AA_SMAA_4X);
 	BIND_ENUM_CONSTANT(SCREEN_SPACE_AA_MAX);
 
 	BIND_ENUM_CONSTANT(RENDER_INFO_OBJECTS_IN_FRAME);

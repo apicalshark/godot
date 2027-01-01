@@ -33,7 +33,9 @@ layout(push_constant, std430) uniform Params {
 	float max_luminance;
 	float min_luminance;
 	float exposure_adjust;
-	float pad[3];
+	float reference_luminance;
+	float reference_blend;
+	float pad;
 }
 params;
 
@@ -74,8 +76,13 @@ void main() {
 		//float avg = tmp_data[0] / float(BLOCK_SIZE*BLOCK_SIZE);
 		pos /= ivec2(BLOCK_SIZE);
 #ifdef WRITE_LUMINANCE
+		if (params.reference_blend > 0.0) {
+			float fb_log = log2(max(avg, 1e-4));
+			float ref_log = log2(max(params.reference_luminance, 1e-4));
+			avg = exp2(mix(fb_log, ref_log, clamp(params.reference_blend, 0.0, 1.0)));
+		}
 		float prev_lum = texelFetch(prev_luminance, ivec2(0, 0), 0).r; //1 pixel previous exposure
-		avg = clamp(prev_lum + (avg - prev_lum) * params.exposure_adjust, params.min_luminance, params.max_luminance);
+		avg = clamp(prev_lum + (avg - prev_lum) * clamp(params.exposure_adjust, 0.0, 1.0), params.min_luminance, params.max_luminance);
 #endif
 		imageStore(dest_luminance, pos, vec4(avg));
 	}

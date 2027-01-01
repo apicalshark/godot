@@ -48,6 +48,7 @@ layout(location = 0) in vec2 uv_interp;
 layout(set = 0, binding = 0) uniform SAMPLER_FORMAT source_color;
 
 #define FLAG_USE_8_BIT_DEBANDING (1 << 0)
+#define FLAG_USE_TPDF_DITHERING (1 << 1)
 
 layout(push_constant, std430) uniform Params {
 	vec2 pixel_size;
@@ -55,7 +56,8 @@ layout(push_constant, std430) uniform Params {
 	float output_max_value;
 
 	uint flags;
-	uint pad[3];
+	uint frame_index;
+	uint pad[2];
 }
 params;
 
@@ -308,6 +310,8 @@ vec3 screen_space_dither(vec2 frag_coord, float bit_alignment_diviser) {
 	return (dither.rgb - 0.5) / bit_alignment_diviser;
 }
 
+#include "tpdf_dither_inc.glsl"
+
 void main() {
 #ifdef USE_MULTIVIEW
 	vec4 color = textureLod(source_color, vec3(uv_interp, ViewIndex), 0.0f);
@@ -319,7 +323,11 @@ void main() {
 
 	if (bool(params.flags & FLAG_USE_8_BIT_DEBANDING)) {
 		// Divide by 255 to align to 8-bit quantization.
-		color.rgb += screen_space_dither(gl_FragCoord.xy, 255.0);
+		if (bool(params.flags & FLAG_USE_TPDF_DITHERING)) {
+			color.rgb += tpdf_dither(gl_FragCoord.xy, 255.0, params.frame_index);
+		} else {
+			color.rgb += screen_space_dither(gl_FragCoord.xy, 255.0);
+		}
 	}
 
 	frag_color = color;

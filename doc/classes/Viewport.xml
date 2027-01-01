@@ -629,7 +629,13 @@
 		<constant name="SCREEN_SPACE_AA_SMAA" value="2" enum="ScreenSpaceAA">
 			Use subpixel morphological antialiasing. SMAA may produce clearer results than FXAA, but at a slightly higher performance cost.
 		</constant>
-		<constant name="SCREEN_SPACE_AA_MAX" value="3" enum="ScreenSpaceAA">
+		<constant name="SCREEN_SPACE_AA_SMAA_S2X" value="3" enum="ScreenSpaceAA">
+			Use single-sample spatial SMAA (centered [code](0, 0, 0, 0)[/code] subsample indices on resolved buffers) with mutual exclusion against [member use_taa]. Serves as the non-jittered spatial fallback for [constant SCREEN_SPACE_AA_SMAA_4X].
+		</constant>
+		<constant name="SCREEN_SPACE_AA_SMAA_4X" value="4" enum="ScreenSpaceAA">
+			Use finite 2-frame temporal SMAA (architecturally [code]SMAA T2x[/code] on resolved single-sample buffers) combining synchronized 2-frame diagonal subpixel jitter with a non-recursive velocity-weighted resolve, 3×3 YCoCg neighborhood clamping, and dilated edge/responsive AA masking. Mutually exclusive with [member use_taa]; automatically degrades to non-jittered spatial SMAA ([constant SCREEN_SPACE_AA_SMAA_S2X]) when motion vectors are unavailable, in XR multiview stereo, or when temporal 3D scaling (FSR2 / MetalFX Temporal) is active.
+		</constant>
+		<constant name="SCREEN_SPACE_AA_MAX" value="5" enum="ScreenSpaceAA">
 			Represents the size of the [enum ScreenSpaceAA] enum.
 		</constant>
 		<constant name="RENDER_INFO_OBJECTS_IN_FRAME" value="0" enum="RenderInfo">

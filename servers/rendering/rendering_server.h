@@ -673,6 +673,10 @@ public:
 
 	virtual void environment_set_tonemap(RID p_env, RSE::EnvironmentToneMapper p_tone_mapper, float p_exposure, float p_white) = 0;
 	virtual void environment_set_tonemap_agx_contrast(RID p_env, float p_agx_contrast) = 0;
+	virtual void environment_set_tonemap_advanced(RID p_env, bool p_use_tpdf_dithering, bool p_use_ictcp_highlight_mapping, bool p_auto_exposure_multi_reference) = 0;
+	virtual void environment_set_glow_karis(RID p_env, bool p_use_karis_dual_filter, float p_karis_scatter) = 0;
+	virtual void environment_set_motion_blur(RID p_env, bool p_enable, float p_intensity, float p_shutter_bias, int p_samples) = 0;
+	virtual void environment_set_chromatic_aberration(RID p_env, bool p_enable, float p_strength) = 0;
 	virtual void environment_set_adjustment(RID p_env, bool p_enable, float p_brightness, float p_contrast, float p_saturation, bool p_use_1d_color_correction, RID p_color_correction) = 0;
 
 	virtual void environment_set_ssr(RID p_env, bool p_enable, int p_max_steps, float p_fade_in, float p_fade_out, float p_depth_tolerance) = 0;

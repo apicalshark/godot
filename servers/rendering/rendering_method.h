@@ -195,6 +195,10 @@ public:
 	// Tonemap
 	virtual void environment_set_tonemap(RID p_env, RSE::EnvironmentToneMapper p_tone_mapper, float p_exposure, float p_white) = 0;
 	virtual void environment_set_tonemap_agx_contrast(RID p_env, float p_agx_contrast) = 0;
+	virtual void environment_set_tonemap_advanced(RID p_env, bool p_use_tpdf_dithering, bool p_use_ictcp_highlight_mapping, bool p_auto_exposure_multi_reference) = 0;
+	virtual void environment_set_glow_karis(RID p_env, bool p_use_karis_dual_filter, float p_karis_scatter) = 0;
+	virtual void environment_set_motion_blur(RID p_env, bool p_enable, float p_intensity, float p_shutter_bias, int p_samples) = 0;
+	virtual void environment_set_chromatic_aberration(RID p_env, bool p_enable, float p_strength) = 0;
 
 	virtual RSE::EnvironmentToneMapper environment_get_tone_mapper(RID p_env) const = 0;
 	virtual float environment_get_exposure(RID p_env) const = 0;
@@ -355,7 +359,7 @@ public:
 
 	virtual void render_empty_scene(const Ref<RenderSceneBuffers> &p_render_buffers, RID p_scenario, RID p_shadow_atlas, float p_window_output_max_value) = 0;
 
-	virtual void render_camera(const Ref<RenderSceneBuffers> &p_render_buffers, RID p_camera, RID p_scenario, RID p_viewport, Size2 p_viewport_size, uint32_t p_jitter_phase_count, float p_mesh_lod_threshold, RID p_shadow_atlas, float p_window_output_max_value, RenderingServerTypes::RenderInfo *r_render_info = nullptr) = 0;
+	virtual void render_camera(const Ref<RenderSceneBuffers> &p_render_buffers, RID p_camera, RID p_scenario, RID p_viewport, Size2 p_viewport_size, uint32_t p_jitter_phase_count, float p_mesh_lod_threshold, RID p_shadow_atlas, float p_window_output_max_value, RenderingServerTypes::RenderInfo *r_render_info = nullptr, int32_t p_smaa_jitter_phase = -1) = 0;
 
 	virtual void update() = 0;
 	virtual void render_probes() = 0;

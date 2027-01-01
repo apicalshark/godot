@@ -33,6 +33,7 @@
 #include "servers/rendering/renderer_rd/pipeline_cache_rd.h"
 #include "servers/rendering/renderer_rd/shaders/effects/smaa_blending.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/effects/smaa_edge_detection.glsl.gen.h"
+#include "servers/rendering/renderer_rd/shaders/effects/smaa_temporal_resolve.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/effects/smaa_weight_calculation.glsl.gen.h"
 #include "servers/rendering/renderer_rd/storage_rd/render_scene_buffers_rd.h"
 
@@ -41,15 +42,26 @@
 #define RB_EDGES SNAME("edges")
 #define RB_BLEND SNAME("blend")
 #define RB_STENCIL SNAME("stencil")
+#define RB_SPATIAL_0 SNAME("spatial_0")
+#define RB_SPATIAL_1 SNAME("spatial_1")
+#define RB_PREV_VELOCITY SNAME("prev_velocity")
 
 namespace RendererRD {
 
 class SMAA {
+public:
+	enum QualityMode {
+		QUALITY_1X,
+		QUALITY_S2X,
+		QUALITY_4X,
+	};
+
 private:
 	enum SMAAMode {
 		SMAA_EDGE_DETECTION_COLOR,
 		SMAA_WEIGHT_FULL,
 		SMAA_BLENDING,
+		SMAA_TEMPORAL_RESOLVE,
 		SMAA_MAX,
 	};
 
@@ -69,12 +81,23 @@ private:
 	struct SMAABlendPushConstant {
 		float inv_size[2];
 		uint32_t use_debanding;
-		float pad;
+		uint32_t frame_index;
+	};
+
+	struct SMAATemporalPushConstant {
+		float inv_size[2];
+		float velocity_sensitivity;
+		uint32_t flags;
+
+		uint32_t frame_index;
+		uint32_t pad[3];
 	};
 
 	enum SMAABlendFlags {
 		SMAA_BLEND_FLAG_USE_8_BIT_DEBANDING = (1 << 0),
 		SMAA_BLEND_FLAG_USE_10_BIT_DEBANDING = (1 << 1),
+		SMAA_BLEND_FLAG_USE_TPDF_DITHERING = (1 << 2),
+		SMAA_BLEND_FLAG_FIRST_FRAME = (1 << 3),
 	};
 
 	struct SMAAEffect {
@@ -90,6 +113,10 @@ private:
 		SmaaBlendingShaderRD blend_shader;
 		RID blend_shader_version;
 
+		SMAATemporalPushConstant temporal_push_constant;
+		SmaaTemporalResolveShaderRD temporal_shader;
+		RID temporal_shader_version;
+
 		RID search_tex;
 		RID area_tex;
 
@@ -104,8 +131,8 @@ public:
 	SMAA();
 	~SMAA();
 
-	void allocate_render_targets(Ref<RenderSceneBuffersRD> p_render_buffers);
-	void process(Ref<RenderSceneBuffersRD> p_render_buffers, RID p_source_color, RID p_dst_framebuffer, bool p_use_debanding);
+	void allocate_render_targets(Ref<RenderSceneBuffersRD> p_render_buffers, bool p_allocate_temporal = false);
+	void process(Ref<RenderSceneBuffersRD> p_render_buffers, RID p_source_color, RID p_dst_framebuffer, bool p_use_debanding, QualityMode p_mode = QUALITY_1X, uint32_t p_frame_index = 0, bool p_use_tpdf_dithering = false, uint32_t p_jitter_phase = 0, uint64_t p_engine_frame = UINT64_MAX);
 };
 
 } // namespace RendererRD

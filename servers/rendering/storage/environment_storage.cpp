@@ -251,6 +251,8 @@ float RendererEnvironmentStorage::environment_get_white(RID p_env, bool p_limit_
 			// is maintained in the shoulder.
 			return agx_white * p_output_max_value;
 		}
+	} else if (env->tone_mapper == RSE::ENV_TONE_MAPPER_KHRONOS_PBR_NEUTRAL || env->tone_mapper == RSE::ENV_TONE_MAPPER_GT_UCHIMURA) {
+		return MAX(p_output_max_value, 1.0f);
 	} else { // Reinhard
 		// The Reinhard tonemapper is not designed to have a white parameter
 		// that is less than the output max value. This is especially important
@@ -338,9 +340,52 @@ RendererEnvironmentStorage::TonemapParameters RendererEnvironmentStorage::enviro
 		tonemap_parameters.awp_toe_a = awp_toe_a;
 		tonemap_parameters.awp_slope = awp_slope;
 		tonemap_parameters.awp_w = awp_w;
+	} else if (env->tone_mapper == RSE::ENV_TONE_MAPPER_GT_UCHIMURA) {
+		// GT / Uchimura (2017/2018) parametric tone curve:
+		// P = peak display brightness, a = 1.0 (contrast), m = 0.22 (linear start), l = 0.4 (linear length), c = 1.33 (black tightness).
+		const float P = MAX(p_output_max_value, 1.0f);
+		const float a = 1.0f;
+		const float m = 0.22f;
+		const float l = 0.4f;
+		const float l0 = ((P - m) * l) / a;
+		const float S0 = m + l0;
+		const float S1 = m + a * l0;
+		const float C2 = (a * P) / MAX(P - S1, 1e-4f);
+		const float CP = -C2 / P;
+
+		tonemap_parameters.gt_p = P;
+		tonemap_parameters.gt_s0 = S0;
+		tonemap_parameters.gt_s1 = S1;
+		tonemap_parameters.gt_cp = CP;
 	}
 
 	return tonemap_parameters;
+}
+
+void RendererEnvironmentStorage::environment_set_tonemap_advanced(RID p_env, bool p_use_tpdf_dithering, bool p_use_ictcp_highlight_mapping, bool p_auto_exposure_multi_reference) {
+	Environment *env = environment_owner.get_or_null(p_env);
+	ERR_FAIL_NULL(env);
+	env->tonemap_use_tpdf_dithering = p_use_tpdf_dithering;
+	env->tonemap_use_ictcp_highlight_mapping = p_use_ictcp_highlight_mapping;
+	env->auto_exposure_use_multi_reference = p_auto_exposure_multi_reference;
+}
+
+bool RendererEnvironmentStorage::environment_get_tonemap_use_tpdf_dithering(RID p_env) const {
+	Environment *env = environment_owner.get_or_null(p_env);
+	ERR_FAIL_NULL_V(env, false);
+	return env->tonemap_use_tpdf_dithering;
+}
+
+bool RendererEnvironmentStorage::environment_get_tonemap_use_ictcp_highlight_mapping(RID p_env) const {
+	Environment *env = environment_owner.get_or_null(p_env);
+	ERR_FAIL_NULL_V(env, false);
+	return env->tonemap_use_ictcp_highlight_mapping;
+}
+
+bool RendererEnvironmentStorage::environment_get_auto_exposure_use_multi_reference(RID p_env) const {
+	Environment *env = environment_owner.get_or_null(p_env);
+	ERR_FAIL_NULL_V(env, false);
+	return env->auto_exposure_use_multi_reference;
 }
 
 // Fog
@@ -944,4 +989,86 @@ RID RendererEnvironmentStorage::environment_get_color_correction(RID p_env) cons
 	Environment *env = environment_owner.get_or_null(p_env);
 	ERR_FAIL_NULL_V(env, RID());
 	return env->color_correction;
+}
+
+// Karis Dual-Filter Bloom
+
+void RendererEnvironmentStorage::environment_set_glow_karis(RID p_env, bool p_use_karis_dual_filter, float p_karis_scatter) {
+	Environment *env = environment_owner.get_or_null(p_env);
+	ERR_FAIL_NULL(env);
+	env->glow_use_karis_dual_filter = p_use_karis_dual_filter;
+	// Enforce normalized scatter mixing beta in [0.03, 0.08].
+	env->glow_karis_scatter = CLAMP(p_karis_scatter, 0.03f, 0.08f);
+}
+
+bool RendererEnvironmentStorage::environment_get_glow_use_karis_dual_filter(RID p_env) const {
+	Environment *env = environment_owner.get_or_null(p_env);
+	ERR_FAIL_NULL_V(env, false);
+	return env->glow_use_karis_dual_filter;
+}
+
+float RendererEnvironmentStorage::environment_get_glow_karis_scatter(RID p_env) const {
+	Environment *env = environment_owner.get_or_null(p_env);
+	ERR_FAIL_NULL_V(env, 0.05f);
+	return env->glow_karis_scatter;
+}
+
+// Motion Blur
+
+void RendererEnvironmentStorage::environment_set_motion_blur(RID p_env, bool p_enable, float p_intensity, float p_shutter_bias, int p_samples) {
+	Environment *env = environment_owner.get_or_null(p_env);
+	ERR_FAIL_NULL(env);
+	env->motion_blur_enabled = p_enable;
+	env->motion_blur_intensity = CLAMP(p_intensity, 0.0f, 2.0f);
+	env->motion_blur_shutter_bias = CLAMP(p_shutter_bias, -0.5f, 0.5f);
+	int clamped_samples = CLAMP(p_samples, 5, 31);
+	if ((clamped_samples & 1) == 0) {
+		clamped_samples = MIN(clamped_samples + 1, 31);
+	}
+	env->motion_blur_samples = clamped_samples;
+}
+
+bool RendererEnvironmentStorage::environment_get_motion_blur_enabled(RID p_env) const {
+	Environment *env = environment_owner.get_or_null(p_env);
+	ERR_FAIL_NULL_V(env, false);
+	return env->motion_blur_enabled;
+}
+
+float RendererEnvironmentStorage::environment_get_motion_blur_intensity(RID p_env) const {
+	Environment *env = environment_owner.get_or_null(p_env);
+	ERR_FAIL_NULL_V(env, 0.5f);
+	return env->motion_blur_intensity;
+}
+
+float RendererEnvironmentStorage::environment_get_motion_blur_shutter_bias(RID p_env) const {
+	Environment *env = environment_owner.get_or_null(p_env);
+	ERR_FAIL_NULL_V(env, 0.0f);
+	return env->motion_blur_shutter_bias;
+}
+
+int RendererEnvironmentStorage::environment_get_motion_blur_samples(RID p_env) const {
+	Environment *env = environment_owner.get_or_null(p_env);
+	ERR_FAIL_NULL_V(env, 11);
+	return env->motion_blur_samples;
+}
+
+// Post-AA Chromatic Aberration
+
+void RendererEnvironmentStorage::environment_set_chromatic_aberration(RID p_env, bool p_enable, float p_strength) {
+	Environment *env = environment_owner.get_or_null(p_env);
+	ERR_FAIL_NULL(env);
+	env->chromatic_aberration_enabled = p_enable;
+	env->chromatic_aberration_strength = CLAMP(p_strength, 0.0f, 4.0f);
+}
+
+bool RendererEnvironmentStorage::environment_get_chromatic_aberration_enabled(RID p_env) const {
+	Environment *env = environment_owner.get_or_null(p_env);
+	ERR_FAIL_NULL_V(env, false);
+	return env->chromatic_aberration_enabled;
+}
+
+float RendererEnvironmentStorage::environment_get_chromatic_aberration_strength(RID p_env) const {
+	Environment *env = environment_owner.get_or_null(p_env);
+	ERR_FAIL_NULL_V(env, 0.0f);
+	return env->chromatic_aberration_strength;
 }

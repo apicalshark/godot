@@ -61,6 +61,10 @@ layout(set = 3, binding = 0) uniform sampler3D source_color_correction;
 #define FLAG_USE_COLOR_CORRECTION (1 << 3)
 #define FLAG_USE_8_BIT_DEBANDING (1 << 4)
 #define FLAG_CONVERT_TO_SRGB (1 << 5)
+#define FLAG_USE_10_BIT_DEBANDING (1 << 6)
+#define FLAG_USE_TPDF_DITHERING (1 << 7)
+#define FLAG_USE_ICTCP_HIGHLIGHT_MAPPING (1 << 8)
+#define FLAG_USE_KARIS_BLOOM (1 << 9)
 
 layout(push_constant, std430) uniform Params {
 	vec3 bcs;
@@ -83,6 +87,10 @@ layout(push_constant, std430) uniform Params {
 	float luminance_multiplier;
 
 	vec4 tonemapper_params;
+
+	float karis_scatter;
+	uint frame_index;
+	float pad[2];
 }
 params;
 
@@ -226,6 +234,8 @@ vec3 tonemap_agx(vec3 color) {
 	return color;
 }
 
+#include "tonemap_shared_inc.glsl"
+
 vec3 linear_to_srgb(vec3 color) {
 	const vec3 a = vec3(0.055f);
 	return mix((vec3(1.0f) + a) * pow(color.rgb, vec3(1.0f / 2.4f)) - a, 12.92f * color.rgb, lessThan(color.rgb, vec3(0.0031308f)));
@@ -241,6 +251,8 @@ vec3 srgb_to_linear(vec3 color) {
 #define TONEMAPPER_FILMIC 2
 #define TONEMAPPER_ACES 3
 #define TONEMAPPER_AGX 4
+#define TONEMAPPER_KHRONOS_PBR_NEUTRAL 5
+#define TONEMAPPER_GT_UCHIMURA 6
 
 vec3 apply_tonemapping(vec3 color) { // inputs are LINEAR
 	if (params.tonemapper == TONEMAPPER_LINEAR) {
@@ -250,16 +262,28 @@ vec3 apply_tonemapping(vec3 color) { // inputs are LINEAR
 	// Ensure color values passed to tonemappers are positive.
 	// They can be negative in the case of negative lights, which leads to undesired behavior.
 	color = max(vec3(0.0), color);
+	vec3 mapped;
 
 	if (params.tonemapper == TONEMAPPER_REINHARD) {
-		return tonemap_reinhard(color);
+		mapped = tonemap_reinhard(color);
 	} else if (params.tonemapper == TONEMAPPER_FILMIC) {
-		return tonemap_filmic(color);
+		mapped = tonemap_filmic(color);
 	} else if (params.tonemapper == TONEMAPPER_ACES) {
-		return tonemap_aces(color);
+		mapped = tonemap_aces(color);
+	} else if (params.tonemapper == TONEMAPPER_KHRONOS_PBR_NEUTRAL) {
+		mapped = tonemap_khronos_pbr_neutral(color);
+	} else if (params.tonemapper == TONEMAPPER_GT_UCHIMURA) {
+		mapped = tonemap_gt_uchimura(color);
 	} else { // TONEMAPPER_AGX
-		return tonemap_agx(color);
+		mapped = tonemap_agx(color);
 	}
+
+	// ACES and AgX already perform perceptual highlight desaturation; skip ICtCp mapping for them to avoid double-desaturation.
+	if (bool(params.flags & FLAG_USE_ICTCP_HIGHLIGHT_MAPPING) && params.tonemapper != TONEMAPPER_ACES && params.tonemapper != TONEMAPPER_AGX) {
+		mapped = apply_ictcp_highlight_mapping(color, mapped);
+	}
+
+	return mapped;
 }
 
 #ifdef USE_GLOW_FILTER_BICUBIC
@@ -481,6 +505,8 @@ vec3 screen_space_dither(vec2 frag_coord, float bit_alignment_diviser) {
 	return (dither.rgb - 0.5) / bit_alignment_diviser;
 }
 
+#include "tpdf_dither_inc.glsl"
+
 void main() {
 #ifdef USE_MULTIVIEW
 	vec4 color = textureLod(source_color, vec3(uv_interp, ViewIndex), 0.0f);
@@ -500,16 +526,26 @@ void main() {
 	color.rgb *= exposure;
 
 	// Pre-tonemap glow.
-	if (bool(params.flags & FLAG_USE_GLOW) && params.glow_mode != GLOW_MODE_SOFTLIGHT) {
-		vec3 glow = gather_glow(source_glow, uv_interp) * params.glow_intensity;
-		if (params.glow_map_strength > 0.001) {
-			glow = mix(glow, texture(glow_map, uv_interp).rgb * glow, params.glow_map_strength);
-		}
+	if (bool(params.flags & FLAG_USE_GLOW)) {
+		if (bool(params.flags & FLAG_USE_KARIS_BLOOM)) {
+			// Energy-conserving Karis dual-filter bloom composite (normalized scatter fraction in [0.03, 0.08]).
+			vec3 glow = GLOW_TEXTURE_SAMPLE(source_glow, uv_interp, 0).rgb * params.luminance_multiplier;
+			if (params.glow_map_strength > 0.001) {
+				glow = mix(glow, texture(glow_map, uv_interp).rgb * glow, params.glow_map_strength);
+			}
+			float beta = clamp(params.karis_scatter, 0.03, 0.08);
+			color.rgb = mix(color.rgb, glow, beta);
+		} else if (params.glow_mode != GLOW_MODE_SOFTLIGHT) {
+			vec3 glow = gather_glow(source_glow, uv_interp) * params.glow_intensity;
+			if (params.glow_map_strength > 0.001) {
+				glow = mix(glow, texture(glow_map, uv_interp).rgb * glow, params.glow_map_strength);
+			}
 
-		if (params.glow_mode == GLOW_MODE_MIX) {
-			color.rgb = color.rgb * (1.0 - params.glow_intensity) + glow;
-		} else {
-			color.rgb = apply_glow(color.rgb, glow, params.white);
+			if (params.glow_mode == GLOW_MODE_MIX) {
+				color.rgb = color.rgb * (1.0 - params.glow_intensity) + glow;
+			} else {
+				color.rgb = apply_glow(color.rgb, glow, params.white);
+			}
 		}
 	}
 
@@ -519,7 +555,7 @@ void main() {
 
 	// Post-tonemap glow.
 
-	if (bool(params.flags & FLAG_USE_GLOW) && params.glow_mode == GLOW_MODE_SOFTLIGHT) {
+	if (bool(params.flags & FLAG_USE_GLOW) && !bool(params.flags & FLAG_USE_KARIS_BLOOM) && params.glow_mode == GLOW_MODE_SOFTLIGHT) {
 		// Apply soft light after tonemapping to mitigate the issue of discontinuity
 		// at 1.0 and higher. This makes the issue only appear with HDR output that
 		// can exceed a 1.0 output value.
@@ -577,7 +613,18 @@ void main() {
 
 	if (bool(params.flags & FLAG_USE_8_BIT_DEBANDING)) {
 		// Divide by 255 to align to 8-bit quantization.
-		color.rgb += screen_space_dither(gl_FragCoord.xy, 255.0);
+		if (bool(params.flags & FLAG_USE_TPDF_DITHERING)) {
+			color.rgb += tpdf_dither(gl_FragCoord.xy, 255.0, params.frame_index);
+		} else {
+			color.rgb += screen_space_dither(gl_FragCoord.xy, 255.0);
+		}
+	} else if (bool(params.flags & FLAG_USE_10_BIT_DEBANDING)) {
+		// Divide by 1023 to align to 10-bit quantization.
+		if (bool(params.flags & FLAG_USE_TPDF_DITHERING)) {
+			color.rgb += tpdf_dither(gl_FragCoord.xy, 1023.0, params.frame_index);
+		} else {
+			color.rgb += screen_space_dither(gl_FragCoord.xy, 1023.0);
+		}
 	}
 
 	frag_color = color;

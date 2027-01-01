@@ -77,6 +77,11 @@ layout(constant_id = 13) const bool glow_mode_screen = false;
 layout(constant_id = 14) const bool glow_mode_softlight = false;
 layout(constant_id = 15) const bool glow_mode_replace = false;
 layout(constant_id = 16) const bool glow_mode_mix = false;
+layout(constant_id = 17) const bool tonemapper_khronos_pbr_neutral = false;
+layout(constant_id = 18) const bool tonemapper_gt_uchimura = false;
+layout(constant_id = 19) const bool use_tpdf_dithering = false;
+layout(constant_id = 20) const bool use_ictcp_highlight_mapping = false;
+layout(constant_id = 21) const bool use_karis_bloom = false;
 
 layout(push_constant, std430) uniform Params {
 	vec3 bcs;
@@ -93,7 +98,9 @@ layout(push_constant, std430) uniform Params {
 	vec4 tonemapper_params;
 
 	float output_max_value;
-	float pad[3];
+	float karis_scatter;
+	uint frame_index;
+	float pad;
 }
 params;
 
@@ -237,6 +244,8 @@ vec3 tonemap_agx(vec3 color) {
 	return color;
 }
 
+#include "tonemap_shared_inc.glsl"
+
 vec3 linear_to_srgb(vec3 color) {
 	const vec3 a = vec3(0.055f);
 	return mix((vec3(1.0f) + a) * pow(color.rgb, vec3(1.0f / 2.4f)) - a, 12.92f * color.rgb, lessThan(color.rgb, vec3(0.0031308f)));
@@ -255,16 +264,28 @@ vec3 apply_tonemapping(vec3 color) { // inputs are LINEAR
 	// Ensure color values passed to tonemappers are positive.
 	// They can be negative in the case of negative lights, which leads to undesired behavior.
 	color = max(vec3(0.0), color);
+	vec3 mapped;
 
 	if (tonemapper_reinhard) {
-		return tonemap_reinhard(color);
+		mapped = tonemap_reinhard(color);
 	} else if (tonemapper_filmic) {
-		return tonemap_filmic(color);
+		mapped = tonemap_filmic(color);
 	} else if (tonemapper_aces) {
-		return tonemap_aces(color);
+		mapped = tonemap_aces(color);
+	} else if (tonemapper_khronos_pbr_neutral) {
+		mapped = tonemap_khronos_pbr_neutral(color);
+	} else if (tonemapper_gt_uchimura) {
+		mapped = tonemap_gt_uchimura(color);
 	} else { // tonemapper_agx
-		return tonemap_agx(color);
+		mapped = tonemap_agx(color);
 	}
+
+	// ACES and AgX already perform perceptual highlight desaturation; skip ICtCp mapping for them to avoid double-desaturation.
+	if (use_ictcp_highlight_mapping && !tonemapper_aces && !tonemapper_agx) {
+		mapped = apply_ictcp_highlight_mapping(color, mapped);
+	}
+
+	return mapped;
 }
 
 #ifdef USE_MULTIVIEW
@@ -350,6 +371,8 @@ vec3 screen_space_dither(vec2 frag_coord, float bit_alignment_diviser) {
 	return (dither.rgb - 0.5) / bit_alignment_diviser;
 }
 
+#include "tpdf_dither_inc.glsl"
+
 void main() {
 #ifdef SUBPASS
 	// SUBPASS and USE_MULTIVIEW can be combined but in that case we're already reading from the correct layer
@@ -372,16 +395,25 @@ void main() {
 
 #ifndef SUBPASS
 	// Pre-tonemap glow.
-	if (use_glow && !glow_mode_softlight) {
-		vec3 glow = gather_glow() * params.glow_intensity;
-		if (use_glow_map) {
-			glow = mix(glow, texture(glow_map, uv_interp).rgb * glow, params.glow_map_strength);
-		}
+	if (use_glow) {
+		if (use_karis_bloom) {
+			vec3 glow = gather_glow();
+			if (use_glow_map) {
+				glow = mix(glow, texture(glow_map, uv_interp).rgb * glow, params.glow_map_strength);
+			}
+			float beta = clamp(params.karis_scatter, 0.03, 0.08);
+			color.rgb = mix(color.rgb, glow, beta);
+		} else if (!glow_mode_softlight) {
+			vec3 glow = gather_glow() * params.glow_intensity;
+			if (use_glow_map) {
+				glow = mix(glow, texture(glow_map, uv_interp).rgb * glow, params.glow_map_strength);
+			}
 
-		if (glow_mode_mix) {
-			color.rgb = color.rgb * (1.0 - params.glow_intensity) + glow;
-		} else {
-			color.rgb = apply_glow(color.rgb, glow, params.white);
+			if (glow_mode_mix) {
+				color.rgb = color.rgb * (1.0 - params.glow_intensity) + glow;
+			} else {
+				color.rgb = apply_glow(color.rgb, glow, params.white);
+			}
 		}
 	}
 #endif
@@ -393,7 +425,7 @@ void main() {
 #ifndef SUBPASS
 	// Post-tonemap glow.
 
-	if (use_glow && glow_mode_softlight) {
+	if (use_glow && !use_karis_bloom && glow_mode_softlight) {
 		// Apply soft light after tonemapping to mitigate the issue of discontinuity
 		// at 1.0 and higher. This makes the issue only appear with HDR output that
 		// can exceed a 1.0 output value.
@@ -451,10 +483,18 @@ void main() {
 	// Otherwise, we're adding noise to an already-quantized image.
 	if (deband_8_bit) {
 		// Divide by 255 to align to 8-bit quantization.
-		color.rgb += screen_space_dither(gl_FragCoord.xy, 255.0);
+		if (use_tpdf_dithering) {
+			color.rgb += tpdf_dither(gl_FragCoord.xy, 255.0, params.frame_index);
+		} else {
+			color.rgb += screen_space_dither(gl_FragCoord.xy, 255.0);
+		}
 	} else if (deband_10_bit) {
 		// Divide by 1023 to align to 10-bit quantization.
-		color.rgb += screen_space_dither(gl_FragCoord.xy, 1023.0);
+		if (use_tpdf_dithering) {
+			color.rgb += tpdf_dither(gl_FragCoord.xy, 1023.0, params.frame_index);
+		} else {
+			color.rgb += screen_space_dither(gl_FragCoord.xy, 1023.0);
+		}
 	}
 
 	frag_color = color;

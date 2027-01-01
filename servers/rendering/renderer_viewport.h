@@ -62,6 +62,8 @@ public:
 		RSE::ViewportAnisotropicFiltering anisotropic_filtering_level = RSE::VIEWPORT_ANISOTROPY_4X;
 		bool fsr_enabled = false;
 		uint32_t jitter_phase_count = 0;
+		bool use_smaa_jitter = false;
+		uint32_t smaa_jitter_phase = 0;
 		RSE::ViewportUpdateMode update_mode = RSE::VIEWPORT_UPDATE_WHEN_VISIBLE;
 		RID render_target;
 		RID render_target_texture;
@@ -256,6 +258,8 @@ public:
 	void viewport_set_disable_3d(RID p_viewport, bool p_disable);
 
 	bool viewport_is_environment_disabled(Viewport *viewport);
+
+	static bool viewport_supports_smaa_temporal(const String &p_rendering_method, RSE::ViewportScreenSpaceAA p_aa, RSE::ViewportScaling3DMode p_scaling_mode, bool p_use_taa, uint32_t p_view_count);
 
 	void viewport_attach_camera(RID p_viewport, RID p_camera);
 	void viewport_set_scenario(RID p_viewport, RID p_scenario);

@@ -55,7 +55,9 @@ private:
 		float max_luminance;
 		float min_luminance;
 		float exposure_adjust;
-		float pad[3];
+		float reference_luminance;
+		float reference_blend;
+		float pad;
 	};
 
 	struct LuminanceReduce {
@@ -77,7 +79,9 @@ private:
 		float exposure_adjust;
 		float min_luminance;
 		float max_luminance;
-		uint32_t pad1;
+		float reference_luminance;
+		float reference_blend;
+		uint32_t pad[3];
 	};
 
 	struct LuminanceReduceFragment {
@@ -103,9 +107,27 @@ public:
 		void set_prefer_raster_effects(bool p_prefer_raster_effects);
 	};
 
+	struct MultiReferencePhotometry {
+		bool enabled = false;
+		float light_probe_luminance = 0.2f;
+		float sky_dome_luminance = 0.5f;
+		float sunlight_illuminance = 1.0f;
+		float sky_visibility = 1.0f;
+		float reference_blend = 0.45f;
+
+		MultiReferencePhotometry() {}
+
+		float compute_reference_luminance() const {
+			float vis = CLAMP(sky_visibility, 0.0f, 1.0f);
+			float outdoor_ref = (MAX(sky_dome_luminance, 0.0f) * 0.4f + MAX(sunlight_illuminance, 0.0f) * 0.6f) * vis;
+			float local_ref = MAX(light_probe_luminance, 0.0f) * (1.0f - 0.5f * vis);
+			return MAX(local_ref + outdoor_ref, 1e-4f);
+		}
+	};
+
 	Ref<LuminanceBuffers> get_luminance_buffers(Ref<RenderSceneBuffersRD> p_render_buffers);
 	RID get_current_luminance_buffer(Ref<RenderSceneBuffersRD> p_render_buffers);
-	void luminance_reduction(RID p_source_texture, const Size2i p_source_size, Ref<LuminanceBuffers> p_luminance_buffers, float p_min_luminance, float p_max_luminance, float p_adjust, bool p_set = false);
+	void luminance_reduction(RID p_source_texture, const Size2i p_source_size, Ref<LuminanceBuffers> p_luminance_buffers, float p_min_luminance, float p_max_luminance, float p_adjust, bool p_set = false, const MultiReferencePhotometry &p_photometry = MultiReferencePhotometry());
 
 	Luminance(bool p_prefer_raster_effects);
 	~Luminance();

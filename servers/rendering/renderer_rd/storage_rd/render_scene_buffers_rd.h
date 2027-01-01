@@ -98,6 +98,10 @@ private:
 	bool use_debanding = false;
 	RD::TextureSamples texture_samples = RD::TEXTURE_SAMPLES_1;
 
+	// SMAA 4x temporal history tracking (invalidated on configure/resize/cleanup or mode exit).
+	uint64_t smaa_last_temporal_frame = UINT64_MAX;
+	bool smaa_temporal_history_valid = false;
+
 	// Named Textures
 
 	struct NTKey {
@@ -364,6 +368,15 @@ public:
 				DEV_ASSERT(false && "Unknown sample count.");
 				return RSE::VIEWPORT_MSAA_DISABLED;
 		}
+	}
+
+	_FORCE_INLINE_ uint64_t get_smaa_last_temporal_frame() const { return smaa_last_temporal_frame; }
+	_FORCE_INLINE_ void set_smaa_last_temporal_frame(uint64_t p_frame) { smaa_last_temporal_frame = p_frame; }
+	_FORCE_INLINE_ bool is_smaa_temporal_history_valid() const { return smaa_temporal_history_valid; }
+	_FORCE_INLINE_ void set_smaa_temporal_history_valid(bool p_valid) { smaa_temporal_history_valid = p_valid; }
+	_FORCE_INLINE_ void invalidate_smaa_temporal_history() {
+		smaa_temporal_history_valid = false;
+		smaa_last_temporal_frame = UINT64_MAX;
 	}
 
 	static uint32_t get_color_usage_bits(bool p_resolve, bool p_msaa, bool p_storage);

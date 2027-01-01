@@ -5,6 +5,9 @@ layout(push_constant, std430) uniform PushConstant {
 	float exposure_adjust;
 	float min_luminance;
 	float max_luminance;
-	uint pad1;
+	float reference_luminance;
+
+	float reference_blend;
+	uint pad[3];
 }
 settings;

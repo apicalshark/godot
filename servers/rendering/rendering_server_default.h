@@ -883,6 +883,10 @@ public:
 
 	FUNC4(environment_set_tonemap, RID, RSE::EnvironmentToneMapper, float, float)
 	FUNC2(environment_set_tonemap_agx_contrast, RID, float)
+	FUNC4(environment_set_tonemap_advanced, RID, bool, bool, bool)
+	FUNC3(environment_set_glow_karis, RID, bool, float)
+	FUNC5(environment_set_motion_blur, RID, bool, float, float, int)
+	FUNC3(environment_set_chromatic_aberration, RID, bool, float)
 
 	FUNC7(environment_set_adjustment, RID, bool, float, float, float, bool, RID)
 

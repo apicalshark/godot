@@ -130,6 +130,29 @@ ToneMapper::ToneMapper(bool p_use_mobile_version) {
 			}
 		}
 	}
+
+	{
+		// Initialize post-AA chromatic aberration (shared between Forward+ and Mobile).
+		Vector<String> ca_modes;
+		ca_modes.push_back("\n");
+		ca_modes.push_back("\n#define USE_MULTIVIEW\n");
+
+		ca_data.shader.initialize(ca_modes);
+
+		if (!RendererCompositorRD::get_singleton()->is_xr_enabled()) {
+			ca_data.shader.set_variant_enabled(CA_MODE_MULTIVIEW, false);
+		}
+
+		ca_data.shader_version = ca_data.shader.version_create();
+
+		for (int i = 0; i < CA_MODE_MAX; i++) {
+			if (ca_data.shader.is_variant_enabled(i)) {
+				ca_data.pipelines[i].setup(ca_data.shader.version_get_shader(ca_data.shader_version, i), RD::RENDER_PRIMITIVE_TRIANGLES, RD::PipelineRasterizationState(), RD::PipelineMultisampleState(), RD::PipelineDepthStencilState(), RD::PipelineColorBlendState::create_disabled(), 0);
+			} else {
+				ca_data.pipelines[i].clear();
+			}
+		}
+	}
 }
 
 ToneMapper::~ToneMapper() {
@@ -139,6 +162,7 @@ ToneMapper::~ToneMapper() {
 		tonemap.shader.version_free(tonemap.shader_version);
 	}
 	fxaa_data.shader.version_free(fxaa_data.shader_version);
+	ca_data.shader.version_free(ca_data.shader_version);
 }
 
 void ToneMapper::tonemapper(RID p_source_color, RID p_dst_framebuffer, const TonemapSettings &p_settings) {
@@ -190,7 +214,14 @@ void ToneMapper::tonemapper(RID p_source_color, RID p_dst_framebuffer, const Ton
 
 	if (p_settings.debanding_mode == TonemapSettings::DEBANDING_MODE_8_BIT) {
 		tonemap.push_constant.flags |= TONEMAP_FLAG_USE_8_BIT_DEBANDING;
+	} else if (p_settings.debanding_mode == TonemapSettings::DEBANDING_MODE_10_BIT) {
+		tonemap.push_constant.flags |= TONEMAP_FLAG_USE_10_BIT_DEBANDING;
 	}
+	tonemap.push_constant.flags |= p_settings.use_tpdf_dithering ? TONEMAP_FLAG_USE_TPDF_DITHERING : 0;
+	tonemap.push_constant.flags |= p_settings.use_ictcp_highlight_mapping ? TONEMAP_FLAG_USE_ICTCP_HIGHLIGHT_MAPPING : 0;
+	tonemap.push_constant.flags |= p_settings.use_karis_bloom ? TONEMAP_FLAG_USE_KARIS_BLOOM : 0;
+	tonemap.push_constant.karis_scatter = CLAMP(p_settings.karis_scatter, 0.03f, 0.08f);
+	tonemap.push_constant.frame_index = p_settings.frame_index;
 	tonemap.push_constant.pixel_size[0] = 1.0 / p_settings.texture_size.x;
 	tonemap.push_constant.pixel_size[1] = 1.0 / p_settings.texture_size.y;
 
@@ -234,7 +265,7 @@ void ToneMapper::tonemapper(RID p_source_color, RID p_dst_framebuffer, const Ton
 	RID shader = tonemap.shader.version_get_shader(tonemap.shader_version, mode);
 	ERR_FAIL_COND(shader.is_null());
 
-	RD::DrawListID draw_list = RD::get_singleton()->draw_list_begin(p_dst_framebuffer);
+	RD::DrawListID draw_list = RD::get_singleton()->draw_list_begin(p_dst_framebuffer, RD::DRAW_IGNORE_COLOR_0);
 	RD::get_singleton()->draw_list_bind_render_pipeline(draw_list, tonemap.pipelines[mode].get_render_pipeline(RD::INVALID_ID, RD::get_singleton()->framebuffer_get_format(p_dst_framebuffer), false, RD::get_singleton()->draw_list_get_current_pass()));
 	RD::get_singleton()->draw_list_bind_uniform_set(draw_list, uniform_set_cache->get_cache(shader, 0, u_source_color), 0);
 	RD::get_singleton()->draw_list_bind_uniform_set(draw_list, uniform_set_cache->get_cache(shader, 1, u_exposure_texture), 1);
@@ -270,6 +301,8 @@ void ToneMapper::tonemapper_mobile(RID p_source_color, RID p_dst_framebuffer, co
 	tonemap_mobile.push_constant.white = p_settings.white;
 	tonemap_mobile.push_constant.luminance_multiplier = p_settings.luminance_multiplier;
 	tonemap_mobile.push_constant.output_max_value = MAX(p_settings.max_value, 1.0f);
+	tonemap_mobile.push_constant.karis_scatter = CLAMP(p_settings.karis_scatter, 0.03f, 0.08f);
+	tonemap_mobile.push_constant.frame_index = p_settings.frame_index;
 
 	tonemap_mobile.push_constant.tonemapper_params[0] = p_settings.tonemapper_params[0];
 	tonemap_mobile.push_constant.tonemapper_params[1] = p_settings.tonemapper_params[1];
@@ -289,6 +322,11 @@ void ToneMapper::tonemapper_mobile(RID p_source_color, RID p_dst_framebuffer, co
 	spec_constant |= p_settings.tonemap_mode == RSE::ENV_TONE_MAPPER_FILMIC ? TONEMAP_MOBILE_FLAG_TONEMAPPER_FILMIC : 0;
 	spec_constant |= p_settings.tonemap_mode == RSE::ENV_TONE_MAPPER_ACES ? TONEMAP_MOBILE_FLAG_TONEMAPPER_ACES : 0;
 	spec_constant |= p_settings.tonemap_mode == RSE::ENV_TONE_MAPPER_AGX ? TONEMAP_MOBILE_FLAG_TONEMAPPER_AGX : 0;
+	spec_constant |= p_settings.tonemap_mode == RSE::ENV_TONE_MAPPER_KHRONOS_PBR_NEUTRAL ? TONEMAP_MOBILE_FLAG_TONEMAPPER_KHRONOS_PBR_NEUTRAL : 0;
+	spec_constant |= p_settings.tonemap_mode == RSE::ENV_TONE_MAPPER_GT_UCHIMURA ? TONEMAP_MOBILE_FLAG_TONEMAPPER_GT_UCHIMURA : 0;
+	spec_constant |= p_settings.use_tpdf_dithering ? TONEMAP_MOBILE_FLAG_USE_TPDF_DITHERING : 0;
+	spec_constant |= p_settings.use_ictcp_highlight_mapping ? TONEMAP_MOBILE_FLAG_USE_ICTCP_HIGHLIGHT_MAPPING : 0;
+	spec_constant |= p_settings.use_karis_bloom ? TONEMAP_MOBILE_FLAG_USE_KARIS_BLOOM : 0;
 	spec_constant |= p_settings.glow_mode == RSE::ENV_GLOW_BLEND_MODE_ADDITIVE ? TONEMAP_MOBILE_FLAG_GLOW_MODE_ADD : 0;
 	spec_constant |= p_settings.glow_mode == RSE::ENV_GLOW_BLEND_MODE_SCREEN ? TONEMAP_MOBILE_FLAG_GLOW_MODE_SCREEN : 0;
 	spec_constant |= p_settings.glow_mode == RSE::ENV_GLOW_BLEND_MODE_SOFTLIGHT ? TONEMAP_MOBILE_FLAG_GLOW_MODE_SOFTLIGHT : 0;
@@ -329,7 +367,7 @@ void ToneMapper::tonemapper_mobile(RID p_source_color, RID p_dst_framebuffer, co
 	RID shader = tonemap_mobile.shader.version_get_shader(tonemap_mobile.shader_version, mode);
 	ERR_FAIL_COND(shader.is_null());
 
-	RD::DrawListID draw_list = RD::get_singleton()->draw_list_begin(p_dst_framebuffer);
+	RD::DrawListID draw_list = RD::get_singleton()->draw_list_begin(p_dst_framebuffer, RD::DRAW_IGNORE_COLOR_0);
 	RD::get_singleton()->draw_list_bind_render_pipeline(draw_list, tonemap_mobile.pipelines[mode].get_render_pipeline(RD::INVALID_ID, RD::get_singleton()->framebuffer_get_format(p_dst_framebuffer), false, RD::get_singleton()->draw_list_get_current_pass(), spec_constant));
 	RD::get_singleton()->draw_list_bind_uniform_set(draw_list, uniform_set_cache->get_cache(shader, 0, u_source_color, u_glow_texture, u_glow_map, u_color_correction_texture), 0);
 	RD::get_singleton()->draw_list_set_push_constant(draw_list, &tonemap_mobile.push_constant, sizeof(TonemapPushConstantMobile));
@@ -360,6 +398,8 @@ void ToneMapper::tonemapper_subpass(RD::DrawListID p_subpass_draw_list, RID p_so
 	tonemap_mobile.push_constant.white = p_settings.white;
 	tonemap_mobile.push_constant.luminance_multiplier = p_settings.luminance_multiplier;
 	tonemap_mobile.push_constant.output_max_value = MAX(p_settings.max_value, 1.0f);
+	tonemap_mobile.push_constant.karis_scatter = CLAMP(p_settings.karis_scatter, 0.03f, 0.08f);
+	tonemap_mobile.push_constant.frame_index = p_settings.frame_index;
 
 	tonemap_mobile.push_constant.tonemapper_params[0] = p_settings.tonemapper_params[0];
 	tonemap_mobile.push_constant.tonemapper_params[1] = p_settings.tonemapper_params[1];
@@ -372,12 +412,17 @@ void ToneMapper::tonemapper_subpass(RD::DrawListID p_subpass_draw_list, RID p_so
 	//spec_constant |= p_settings.glow_map_strength > 0.01 ? TONEMAP_MOBILE_FLAG_USE_GLOW_MAP : 0;
 	spec_constant |= p_settings.use_color_correction ? TONEMAP_MOBILE_FLAG_USE_COLOR_CORRECTION : 0;
 	spec_constant |= p_settings.debanding_mode == TonemapSettings::DEBANDING_MODE_8_BIT ? TONEMAP_MOBILE_FLAG_USE_8_BIT_DEBANDING : 0;
+	spec_constant |= p_settings.debanding_mode == TonemapSettings::DEBANDING_MODE_10_BIT ? TONEMAP_MOBILE_FLAG_USE_10_BIT_DEBANDING : 0;
 	spec_constant |= p_settings.convert_to_srgb ? TONEMAP_MOBILE_FLAG_CONVERT_TO_SRGB : 0;
 	spec_constant |= p_settings.tonemap_mode == RSE::ENV_TONE_MAPPER_LINEAR ? TONEMAP_MOBILE_FLAG_TONEMAPPER_LINEAR : 0;
 	spec_constant |= p_settings.tonemap_mode == RSE::ENV_TONE_MAPPER_REINHARD ? TONEMAP_MOBILE_FLAG_TONEMAPPER_REINHARD : 0;
 	spec_constant |= p_settings.tonemap_mode == RSE::ENV_TONE_MAPPER_FILMIC ? TONEMAP_MOBILE_FLAG_TONEMAPPER_FILMIC : 0;
 	spec_constant |= p_settings.tonemap_mode == RSE::ENV_TONE_MAPPER_ACES ? TONEMAP_MOBILE_FLAG_TONEMAPPER_ACES : 0;
 	spec_constant |= p_settings.tonemap_mode == RSE::ENV_TONE_MAPPER_AGX ? TONEMAP_MOBILE_FLAG_TONEMAPPER_AGX : 0;
+	spec_constant |= p_settings.tonemap_mode == RSE::ENV_TONE_MAPPER_KHRONOS_PBR_NEUTRAL ? TONEMAP_MOBILE_FLAG_TONEMAPPER_KHRONOS_PBR_NEUTRAL : 0;
+	spec_constant |= p_settings.tonemap_mode == RSE::ENV_TONE_MAPPER_GT_UCHIMURA ? TONEMAP_MOBILE_FLAG_TONEMAPPER_GT_UCHIMURA : 0;
+	spec_constant |= p_settings.use_tpdf_dithering ? TONEMAP_MOBILE_FLAG_USE_TPDF_DITHERING : 0;
+	spec_constant |= p_settings.use_ictcp_highlight_mapping ? TONEMAP_MOBILE_FLAG_USE_ICTCP_HIGHLIGHT_MAPPING : 0;
 	//spec_constant |= p_settings.glow_mode == RSE::ENV_GLOW_BLEND_MODE_ADDITIVE ? TONEMAP_MOBILE_FLAG_GLOW_MODE_ADD : 0;
 	//spec_constant |= p_settings.glow_mode == RSE::ENV_GLOW_BLEND_MODE_SCREEN ? TONEMAP_MOBILE_FLAG_GLOW_MODE_SCREEN : 0;
 	//spec_constant |= p_settings.glow_mode == RSE::ENV_GLOW_BLEND_MODE_SOFTLIGHT ? TONEMAP_MOBILE_FLAG_GLOW_MODE_SOFTLIGHT : 0;
@@ -439,6 +484,8 @@ void ToneMapper::fxaa(RID p_source_color, RID p_dst_framebuffer, const FXAASetti
 	fxaa_data.push_constant.output_max_value = MAX(p_settings.max_value, 1.0f);
 
 	fxaa_data.push_constant.flags |= (p_settings.use_debanding && !p_settings.using_hdr) ? FXAA_FLAG_USE_8_BIT_DEBANDING : 0;
+	fxaa_data.push_constant.flags |= p_settings.use_tpdf_dithering ? FXAA_FLAG_USE_TPDF_DITHERING : 0;
+	fxaa_data.push_constant.frame_index = p_settings.frame_index;
 
 	int mode = p_settings.using_hdr ? FXAA_MODE_HDR : FXAA_MODE_NORMAL;
 	if (p_settings.view_count > 1) {
@@ -455,6 +502,39 @@ void ToneMapper::fxaa(RID p_source_color, RID p_dst_framebuffer, const FXAASetti
 	RD::get_singleton()->draw_list_bind_render_pipeline(draw_list, fxaa_data.pipelines[mode].get_render_pipeline(RD::INVALID_ID, RD::get_singleton()->framebuffer_get_format(p_dst_framebuffer), false, RD::get_singleton()->draw_list_get_current_pass()));
 	RD::get_singleton()->draw_list_bind_uniform_set(draw_list, uniform_set_cache->get_cache(shader, 0, u_source_color), 0);
 	RD::get_singleton()->draw_list_set_push_constant(draw_list, &fxaa_data.push_constant, sizeof(FXAAPushConstant));
+	RD::get_singleton()->draw_list_draw(draw_list, false, 1u, 3u);
+	RD::get_singleton()->draw_list_end();
+}
+
+void ToneMapper::chromatic_aberration(RID p_source_color, RID p_dst_framebuffer, const ChromaticAberrationSettings &p_settings) {
+	UniformSetCacheRD *uniform_set_cache = UniformSetCacheRD::get_singleton();
+	ERR_FAIL_NULL(uniform_set_cache);
+	MaterialStorage *material_storage = MaterialStorage::get_singleton();
+	ERR_FAIL_NULL(material_storage);
+
+	memset(&ca_data.push_constant, 0, sizeof(ChromaticAberrationPushConstant));
+	ca_data.push_constant.pixel_size[0] = 1.0f / MAX(p_settings.texture_size.x, 1);
+	ca_data.push_constant.pixel_size[1] = 1.0f / MAX(p_settings.texture_size.y, 1);
+	ca_data.push_constant.strength = CLAMP(p_settings.strength, 0.0f, 4.0f);
+	if (p_settings.debanding_mode == TonemapSettings::DEBANDING_MODE_8_BIT) {
+		ca_data.push_constant.flags |= CA_FLAG_USE_8_BIT_DEBANDING;
+	} else if (p_settings.debanding_mode == TonemapSettings::DEBANDING_MODE_10_BIT) {
+		ca_data.push_constant.flags |= CA_FLAG_USE_10_BIT_DEBANDING;
+	}
+	ca_data.push_constant.flags |= p_settings.use_tpdf_dithering ? CA_FLAG_USE_TPDF_DITHERING : 0;
+	ca_data.push_constant.frame_index = p_settings.frame_index;
+
+	int mode = p_settings.view_count > 1 ? CA_MODE_MULTIVIEW : CA_MODE_NORMAL;
+	RID default_sampler = material_storage->sampler_rd_get_default(RSE::CANVAS_ITEM_TEXTURE_FILTER_LINEAR, RSE::CANVAS_ITEM_TEXTURE_REPEAT_DISABLED);
+	RD::Uniform u_source_color(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 0, Vector<RID>({ default_sampler, p_source_color }));
+
+	RID shader = ca_data.shader.version_get_shader(ca_data.shader_version, mode);
+	ERR_FAIL_COND(shader.is_null());
+
+	RD::DrawListID draw_list = RD::get_singleton()->draw_list_begin(p_dst_framebuffer, RD::DRAW_IGNORE_COLOR_0);
+	RD::get_singleton()->draw_list_bind_render_pipeline(draw_list, ca_data.pipelines[mode].get_render_pipeline(RD::INVALID_ID, RD::get_singleton()->framebuffer_get_format(p_dst_framebuffer), false, RD::get_singleton()->draw_list_get_current_pass()));
+	RD::get_singleton()->draw_list_bind_uniform_set(draw_list, uniform_set_cache->get_cache(shader, 0, u_source_color), 0);
+	RD::get_singleton()->draw_list_set_push_constant(draw_list, &ca_data.push_constant, sizeof(ChromaticAberrationPushConstant));
 	RD::get_singleton()->draw_list_draw(draw_list, false, 1u, 3u);
 	RD::get_singleton()->draw_list_end();
 }

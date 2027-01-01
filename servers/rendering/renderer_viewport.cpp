@@ -276,7 +276,14 @@ void RendererViewport::_configure_3d_render_buffers(Viewport *p_viewport) {
 					break;
 			}
 
+			bool use_smaa_s2x_or_4x = p_viewport->screen_space_aa == RSE::VIEWPORT_SCREEN_SPACE_AA_SMAA_S2X || p_viewport->screen_space_aa == RSE::VIEWPORT_SCREEN_SPACE_AA_SMAA_4X;
+			if (use_smaa_s2x_or_4x && use_taa) {
+				WARN_PRINT_ONCE_ED("SMAA S2x/4x cannot be stacked with unbounded EMA TAA because double temporal feedback causes ghosting and blur. Disabling TAA.");
+				use_taa = false;
+			}
+
 			uint32_t jitter_phase_count = 0;
+			bool use_smaa_jitter = false;
 			if (scaling_type == RSE::VIEWPORT_SCALING_3D_TYPE_TEMPORAL) {
 				// Implementation has been copied from ffxFsr2GetJitterPhaseCount.
 				// Also used for MetalFX Temporal scaling.
@@ -284,10 +291,16 @@ void RendererViewport::_configure_3d_render_buffers(Viewport *p_viewport) {
 			} else if (use_taa) {
 				// Default jitter count for TAA.
 				jitter_phase_count = 16;
+			} else if (viewport_supports_smaa_temporal(OS::get_singleton()->get_current_rendering_method(), p_viewport->screen_space_aa, scaling_3d_mode, use_taa, p_viewport->view_count)) {
+				// Synchronized 2-frame diagonal subpixel jitter for SMAA 4x (Forward+ only, where velocity buffers are generated).
+				jitter_phase_count = 2;
+				use_smaa_jitter = true;
 			}
 
 			p_viewport->internal_size = Size2(render_width, render_height);
 			p_viewport->jitter_phase_count = jitter_phase_count;
+			p_viewport->use_smaa_jitter = use_smaa_jitter;
+			p_viewport->smaa_jitter_phase = 0;
 
 			// At resolution scales lower than 1.0, use negative texture mipmap bias
 			// to compensate for the loss of sharpness.
@@ -332,7 +345,11 @@ void RendererViewport::_draw_3d(Viewport *p_viewport) {
 	}
 
 	float screen_mesh_lod_threshold = p_viewport->mesh_lod_threshold / float(p_viewport->size.width);
-	RSG::scene->render_camera(p_viewport->render_buffers, p_viewport->camera, p_viewport->scenario, p_viewport->self, p_viewport->internal_size, p_viewport->jitter_phase_count, screen_mesh_lod_threshold, p_viewport->shadow_atlas, p_viewport->window_output_max_value, &p_viewport->render_info);
+	int32_t smaa_jitter_phase = p_viewport->use_smaa_jitter ? int32_t(p_viewport->smaa_jitter_phase & 1u) : -1;
+	RSG::scene->render_camera(p_viewport->render_buffers, p_viewport->camera, p_viewport->scenario, p_viewport->self, p_viewport->internal_size, p_viewport->jitter_phase_count, screen_mesh_lod_threshold, p_viewport->shadow_atlas, p_viewport->window_output_max_value, &p_viewport->render_info, smaa_jitter_phase);
+	if (p_viewport->use_smaa_jitter) {
+		p_viewport->smaa_jitter_phase ^= 1u;
+	}
 
 	RENDER_TIMESTAMP("< Render 3D Scene");
 #endif // _3D_DISABLED
@@ -1136,8 +1153,13 @@ void RendererViewport::viewport_set_size(RID p_viewport, int p_width, int p_heig
 void RendererViewport::_viewport_set_size(Viewport *p_viewport, int p_width, int p_height, uint32_t p_view_count) {
 	Size2i new_size(p_width, p_height);
 	if (p_viewport->size != new_size || p_viewport->view_count != p_view_count) {
+		bool motion_vectors_before = _viewport_requires_motion_vectors(p_viewport);
 		p_viewport->size = new_size;
 		p_viewport->view_count = p_view_count;
+		bool motion_vectors_after = _viewport_requires_motion_vectors(p_viewport);
+		if (motion_vectors_before != motion_vectors_after) {
+			num_viewports_with_motion_vectors += motion_vectors_after ? 1 : -1;
+		}
 
 		RSG::texture_storage->render_target_set_size(p_viewport->render_target, p_width, p_height, p_view_count);
 		_configure_3d_render_buffers(p_viewport);
@@ -1146,8 +1168,17 @@ void RendererViewport::_viewport_set_size(Viewport *p_viewport, int p_width, int
 	}
 }
 
+bool RendererViewport::viewport_supports_smaa_temporal(const String &p_rendering_method, RSE::ViewportScreenSpaceAA p_aa, RSE::ViewportScaling3DMode p_scaling_mode, bool p_use_taa, uint32_t p_view_count) {
+	return p_rendering_method == "forward_plus" &&
+			p_aa == RSE::VIEWPORT_SCREEN_SPACE_AA_SMAA_4X &&
+			p_view_count == 1 &&
+			!p_use_taa &&
+			RSE::scaling_3d_mode_type(p_scaling_mode) != RSE::VIEWPORT_SCALING_3D_TYPE_TEMPORAL;
+}
+
 bool RendererViewport::_viewport_requires_motion_vectors(Viewport *p_viewport) {
 	return p_viewport->use_taa ||
+			(p_viewport->screen_space_aa == RSE::VIEWPORT_SCREEN_SPACE_AA_SMAA_4X && p_viewport->view_count == 1 && OS::get_singleton()->get_current_rendering_method() == "forward_plus") ||
 			RSE::scaling_3d_mode_type(p_viewport->scaling_3d_mode) == RSE::VIEWPORT_SCALING_3D_TYPE_TEMPORAL ||
 			p_viewport->debug_draw == RSE::VIEWPORT_DEBUG_DRAW_MOTION_VECTORS || p_viewport->force_motion_vectors;
 }
@@ -1467,7 +1498,16 @@ void RendererViewport::viewport_set_screen_space_aa(RID p_viewport, RSE::Viewpor
 	if (viewport->screen_space_aa == p_mode) {
 		return;
 	}
+	bool motion_vectors_before = _viewport_requires_motion_vectors(viewport);
 	viewport->screen_space_aa = p_mode;
+	if ((p_mode == RSE::VIEWPORT_SCREEN_SPACE_AA_SMAA_S2X || p_mode == RSE::VIEWPORT_SCREEN_SPACE_AA_SMAA_4X) && viewport->use_taa) {
+		WARN_PRINT_ONCE_ED("SMAA S2x/4x cannot be stacked with unbounded EMA TAA because double temporal feedback causes ghosting and blur. Disabling TAA.");
+		viewport->use_taa = false;
+	}
+	bool motion_vectors_after = _viewport_requires_motion_vectors(viewport);
+	if (motion_vectors_before != motion_vectors_after) {
+		num_viewports_with_motion_vectors += motion_vectors_after ? 1 : -1;
+	}
 	_configure_3d_render_buffers(viewport);
 }
 
@@ -1477,6 +1517,11 @@ void RendererViewport::viewport_set_use_taa(RID p_viewport, bool p_use_taa) {
 	if (OS::get_singleton()->get_current_rendering_method() != "forward_plus") {
 		WARN_PRINT_ONCE_ED("TAA is only available when using the Forward+ renderer.");
 		return;
+	}
+
+	if (p_use_taa && (viewport->screen_space_aa == RSE::VIEWPORT_SCREEN_SPACE_AA_SMAA_S2X || viewport->screen_space_aa == RSE::VIEWPORT_SCREEN_SPACE_AA_SMAA_4X)) {
+		WARN_PRINT_ONCE_ED("TAA cannot be enabled while SMAA S2x/4x is active because double temporal feedback causes ghosting and blur.");
+		p_use_taa = false;
 	}
 
 	if (viewport->use_taa == p_use_taa) {
