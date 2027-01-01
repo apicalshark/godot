@@ -3343,6 +3343,9 @@
 		<member name="rendering/reflections/specular_occlusion/enabled" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], reduces reflections based on ambient light.
 		</member>
+		<member name="rendering/renderer/mobile/warn_on_subpass_break" type="bool" setter="" getter="" default="false">
+			If [code]true[/code], prints a warning once when an active [CompositorEffect] disables tile-based deferred rendering (TBDR) subpass merging in the Mobile renderer, causing additional render pass resolves and stores.
+		</member>
 		<member name="rendering/renderer/rendering_method" type="String" setter="" getter="" default="&quot;forward_plus&quot;">
 			Sets the renderer that will be used by the project. Options are:
 			[b]forward_plus[/b] (Forward+): High-end renderer designed for desktop devices. Has a higher base overhead, but scales well with complex scenes. Not suitable for older devices or mobile.

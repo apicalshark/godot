@@ -79,9 +79,11 @@
 		</constant>
 		<constant name="EFFECT_CALLBACK_TYPE_POST_OPAQUE" value="1" enum="EffectCallbackType">
 			The callback is called after our opaque rendering pass, but before our sky is rendered.
+			[b]Note:[/b] In the Mobile renderer when MSAA is enabled, writes to the resolved color buffer are overwritten by the automatic MSAA resolve at the end of subsequent sky or transparent passes.
 		</constant>
 		<constant name="EFFECT_CALLBACK_TYPE_POST_SKY" value="2" enum="EffectCallbackType">
 			The callback is called after our sky is rendered, but before our back buffers are created (and if enabled, before subsurface scattering and/or screen space reflections).
+			[b]Note:[/b] In the Mobile renderer when MSAA is enabled, writes to the resolved color buffer are overwritten by the automatic MSAA resolve at the end of the transparent pass.
 		</constant>
 		<constant name="EFFECT_CALLBACK_TYPE_PRE_TRANSPARENT" value="3" enum="EffectCallbackType">
 			The callback is called before our transparent rendering pass, but after our sky is rendered and we've created our back buffers.
