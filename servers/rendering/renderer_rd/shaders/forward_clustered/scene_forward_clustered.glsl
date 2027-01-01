@@ -1908,91 +1908,115 @@ void fragment_shader(in SceneData scene_data) {
 		uvw.z = float(slice);
 
 		if (uses_sh) {
-			uvw.z *= 4.0; //SH textures use 4 times more data
-			vec3 lm_light_l0;
-			vec3 lm_light_l1n1;
-			vec3 lm_light_l1_0;
-			vec3 lm_light_l1p1;
-
-			if (sc_use_lightmap_bicubic_filter()) {
-				lm_light_l0 = texture_array_bicubic(lightmap_textures[ofs], uvw + vec3(0.0, 0.0, 0.0), lightmaps.data[ofs].light_texture_size).rgb;
-				lm_light_l1n1 = (texture_array_bicubic(lightmap_textures[ofs], uvw + vec3(0.0, 0.0, 1.0), lightmaps.data[ofs].light_texture_size).rgb - vec3(0.5)) * 2.0;
-				lm_light_l1_0 = (texture_array_bicubic(lightmap_textures[ofs], uvw + vec3(0.0, 0.0, 2.0), lightmaps.data[ofs].light_texture_size).rgb - vec3(0.5)) * 2.0;
-				lm_light_l1p1 = (texture_array_bicubic(lightmap_textures[ofs], uvw + vec3(0.0, 0.0, 3.0), lightmaps.data[ofs].light_texture_size).rgb - vec3(0.5)) * 2.0;
-			} else {
-				lm_light_l0 = textureLod(sampler2DArray(lightmap_textures[ofs], SAMPLER_LINEAR_CLAMP), uvw + vec3(0.0, 0.0, 0.0), 0.0).rgb;
-				lm_light_l1n1 = (textureLod(sampler2DArray(lightmap_textures[ofs], SAMPLER_LINEAR_CLAMP), uvw + vec3(0.0, 0.0, 1.0), 0.0).rgb - vec3(0.5)) * 2.0;
-				lm_light_l1_0 = (textureLod(sampler2DArray(lightmap_textures[ofs], SAMPLER_LINEAR_CLAMP), uvw + vec3(0.0, 0.0, 2.0), 0.0).rgb - vec3(0.5)) * 2.0;
-				lm_light_l1p1 = (textureLod(sampler2DArray(lightmap_textures[ofs], SAMPLER_LINEAR_CLAMP), uvw + vec3(0.0, 0.0, 3.0), 0.0).rgb - vec3(0.5)) * 2.0;
-			}
-
+			uint directional_basis = (lightmaps.data[ofs].flags >> LIGHTMAP_FLAG_DIRECTIONAL_BASIS_SHIFT) & LIGHTMAP_FLAG_DIRECTIONAL_BASIS_MASK;
 			mat3 normal_xform = mat3(lightmaps.data[ofs].normal_xform_and_specular_intensity);
-			vec3 n = normalize(normal_xform * indirect_normal);
-			float en = lightmaps.data[ofs].exposure_normalization;
 
-			vec3 sh_light = lm_light_l0;
-			sh_light += lm_light_l0 * lm_light_l1n1 * n.y * 4.0;
-			sh_light += lm_light_l0 * lm_light_l1_0 * n.z * 4.0;
-			sh_light += lm_light_l0 * lm_light_l1p1 * n.x * 4.0;
-			sh_light *= lightmaps.data[ofs].exposure_normalization;
-			ambient_light += sh_light;
+			if (directional_basis == LIGHTMAP_DIRECTIONAL_BASIS_HL2_RNM) {
+				uvw.z *= 3.0; // HL2 RNM uses 3 orthonormal RGB slices.
+				vec3 lm_rnm_0;
+				vec3 lm_rnm_1;
+				vec3 lm_rnm_2;
 
-			if (sc_use_lightmap_specular()) {
-				// fake specular light to create some direct light specular lobes for directional lightmaps.
-				// https://media.contentapi.ea.com/content/dam/eacom/frostbite/files/gdc2018-precomputedgiobalilluminationinfrostbite.pdf (slides 66-71)
-				const vec3 luminance_weights = vec3(0.2126, 0.7152, 0.0722);
-				vec3 l1 = vec3(
-						dot(lm_light_l0 * lm_light_l1p1, luminance_weights),
-						dot(lm_light_l0 * lm_light_l1n1, luminance_weights),
-						dot(lm_light_l0 * lm_light_l1_0, luminance_weights));
-				float l1_len = length(l1);
-				float l0_luminance = dot(lm_light_l0, luminance_weights);
+				if (sc_use_lightmap_bicubic_filter()) {
+					lm_rnm_0 = texture_array_bicubic(lightmap_textures[ofs], uvw + vec3(0.0, 0.0, 0.0), lightmaps.data[ofs].light_texture_size).rgb;
+					lm_rnm_1 = texture_array_bicubic(lightmap_textures[ofs], uvw + vec3(0.0, 0.0, 1.0), lightmaps.data[ofs].light_texture_size).rgb;
+					lm_rnm_2 = texture_array_bicubic(lightmap_textures[ofs], uvw + vec3(0.0, 0.0, 2.0), lightmaps.data[ofs].light_texture_size).rgb;
+				} else {
+					lm_rnm_0 = textureLod(sampler2DArray(lightmap_textures[ofs], SAMPLER_LINEAR_CLAMP), uvw + vec3(0.0, 0.0, 0.0), 0.0).rgb;
+					lm_rnm_1 = textureLod(sampler2DArray(lightmap_textures[ofs], SAMPLER_LINEAR_CLAMP), uvw + vec3(0.0, 0.0, 1.0), 0.0).rgb;
+					lm_rnm_2 = textureLod(sampler2DArray(lightmap_textures[ofs], SAMPLER_LINEAR_CLAMP), uvw + vec3(0.0, 0.0, 2.0), 0.0).rgb;
+				}
 
-				if (l1_len > 1e-5 && l0_luminance > 1e-5) {
-					vec3 lightmap_direction = l1 / l1_len;
-					vec3 L_view = normalize(lightmap_direction * normal_xform);
-					float NdotL = max(dot(normal, L_view), 0.0);
+				vec3 geo_n = normalize(normal_xform * geo_normal);
+				vec3 n = normalize(normal_xform * indirect_normal);
+				vec3 rnm_light = lightmap_decode_hl2_rnm(geo_n, n, lm_rnm_0, lm_rnm_1, lm_rnm_2);
+				ambient_light += rnm_light * lightmaps.data[ofs].exposure_normalization;
+			} else {
+				uvw.z *= 4.0; //SH textures use 4 times more data
+				vec3 lm_light_l0;
+				vec3 lm_light_l1n1;
+				vec3 lm_light_l1_0;
+				vec3 lm_light_l1p1;
 
-					if (NdotL > 1e-4) {
-						vec3 specular_lightmap_normal = normalize(normal_xform * normal);
-						vec3 specular_irradiance = lm_light_l0;
-						specular_irradiance += lm_light_l0 * lm_light_l1n1 * specular_lightmap_normal.y * 4.0;
-						specular_irradiance += lm_light_l0 * lm_light_l1_0 * specular_lightmap_normal.z * 4.0;
-						specular_irradiance += lm_light_l0 * lm_light_l1p1 * specular_lightmap_normal.x * 4.0;
-						specular_irradiance *= lightmaps.data[ofs].exposure_normalization;
-						vec3 specular_light_color = max(specular_irradiance, vec3(0.0)) / max(NdotL, 0.1);
+				if (sc_use_lightmap_bicubic_filter()) {
+					lm_light_l0 = texture_array_bicubic(lightmap_textures[ofs], uvw + vec3(0.0, 0.0, 0.0), lightmaps.data[ofs].light_texture_size).rgb;
+					lm_light_l1n1 = (texture_array_bicubic(lightmap_textures[ofs], uvw + vec3(0.0, 0.0, 1.0), lightmaps.data[ofs].light_texture_size).rgb - vec3(0.5)) * 2.0;
+					lm_light_l1_0 = (texture_array_bicubic(lightmap_textures[ofs], uvw + vec3(0.0, 0.0, 2.0), lightmaps.data[ofs].light_texture_size).rgb - vec3(0.5)) * 2.0;
+					lm_light_l1p1 = (texture_array_bicubic(lightmap_textures[ofs], uvw + vec3(0.0, 0.0, 3.0), lightmaps.data[ofs].light_texture_size).rgb - vec3(0.5)) * 2.0;
+				} else {
+					lm_light_l0 = textureLod(sampler2DArray(lightmap_textures[ofs], SAMPLER_LINEAR_CLAMP), uvw + vec3(0.0, 0.0, 0.0), 0.0).rgb;
+					lm_light_l1n1 = (textureLod(sampler2DArray(lightmap_textures[ofs], SAMPLER_LINEAR_CLAMP), uvw + vec3(0.0, 0.0, 1.0), 0.0).rgb - vec3(0.5)) * 2.0;
+					lm_light_l1_0 = (textureLod(sampler2DArray(lightmap_textures[ofs], SAMPLER_LINEAR_CLAMP), uvw + vec3(0.0, 0.0, 2.0), 0.0).rgb - vec3(0.5)) * 2.0;
+					lm_light_l1p1 = (textureLod(sampler2DArray(lightmap_textures[ofs], SAMPLER_LINEAR_CLAMP), uvw + vec3(0.0, 0.0, 3.0), 0.0).rgb - vec3(0.5)) * 2.0;
+				}
 
-						vec3 f0 = F0(metallic, specular, albedo);
+				vec3 n = normalize(normal_xform * indirect_normal);
+				float en = lightmaps.data[ofs].exposure_normalization;
 
-						vec3 diffuse_light_discarded = diffuse_light;
-						float directionality = clamp(l1_len / l0_luminance, 0.0, 1.0);
-						float specular_intensity = directionality * lightmaps.data[ofs].normal_xform_and_specular_intensity[0][3] * 2.0;
+				vec3 sh_light = lm_light_l0;
+				sh_light += lm_light_l0 * lm_light_l1n1 * n.y * 4.0;
+				sh_light += lm_light_l0 * lm_light_l1_0 * n.z * 4.0;
+				sh_light += lm_light_l0 * lm_light_l1p1 * n.x * 4.0;
+				sh_light *= lightmaps.data[ofs].exposure_normalization;
+				ambient_light += sh_light;
 
-						light_compute(normal, L_view, view, 0.0, specular_light_color, true, 1.0, f0, roughness, metallic, specular_intensity, albedo, alpha, screen_uv, energy_compensation,
+				if (sc_use_lightmap_specular()) {
+					// fake specular light to create some direct light specular lobes for directional lightmaps.
+					// https://media.contentapi.ea.com/content/dam/eacom/frostbite/files/gdc2018-precomputedgiobalilluminationinfrostbite.pdf (slides 66-71)
+					const vec3 luminance_weights = vec3(0.2126, 0.7152, 0.0722);
+					vec3 l1 = vec3(
+							dot(lm_light_l0 * lm_light_l1p1, luminance_weights),
+							dot(lm_light_l0 * lm_light_l1n1, luminance_weights),
+							dot(lm_light_l0 * lm_light_l1_0, luminance_weights));
+					float l1_len = length(l1);
+					float l0_luminance = dot(lm_light_l0, luminance_weights);
+
+					if (l1_len > 1e-5 && l0_luminance > 1e-5) {
+						vec3 lightmap_direction = l1 / l1_len;
+						vec3 L_view = normalize(lightmap_direction * normal_xform);
+						float NdotL = max(dot(normal, L_view), 0.0);
+
+						if (NdotL > 1e-4) {
+							vec3 specular_lightmap_normal = normalize(normal_xform * normal);
+							vec3 specular_irradiance = lm_light_l0;
+							specular_irradiance += lm_light_l0 * lm_light_l1n1 * specular_lightmap_normal.y * 4.0;
+							specular_irradiance += lm_light_l0 * lm_light_l1_0 * specular_lightmap_normal.z * 4.0;
+							specular_irradiance += lm_light_l0 * lm_light_l1p1 * specular_lightmap_normal.x * 4.0;
+							specular_irradiance *= lightmaps.data[ofs].exposure_normalization;
+							vec3 specular_light_color = max(specular_irradiance, vec3(0.0)) / max(NdotL, 0.1);
+
+							vec3 f0 = F0(metallic, specular, albedo);
+
+							vec3 diffuse_light_discarded = diffuse_light;
+							float directionality = clamp(l1_len / l0_luminance, 0.0, 1.0);
+							float specular_intensity = directionality * lightmaps.data[ofs].normal_xform_and_specular_intensity[0][3] * 2.0;
+
+							light_compute(normal, L_view, view, 0.0, specular_light_color, true, 1.0, f0, roughness, metallic, specular_intensity, albedo, alpha, screen_uv, energy_compensation,
 #ifdef LIGHT_BACKLIGHT_USED
-								backlight,
+									backlight,
 #endif
 #ifdef LIGHT_TRANSMITTANCE_USED
-								transmittance_color,
-								transmittance_depth,
-								transmittance_boost,
-								0.0,
+									transmittance_color,
+									transmittance_depth,
+									transmittance_boost,
+									0.0,
 #endif
 #ifdef LIGHT_RIM_USED
-								rim, rim_tint,
+									rim, rim_tint,
 #endif
 #ifdef LIGHT_CLEARCOAT_USED
-								clearcoat, clearcoat_roughness, geo_normal,
+									clearcoat, clearcoat_roughness, geo_normal,
 #ifdef LIGHT_CLEARCOAT_ABSORPTION_USED
-								clearcoat_tint, clearcoat_thickness,
+									clearcoat_tint, clearcoat_thickness,
 #endif
 #endif // LIGHT_CLEARCOAT_USED
 #ifdef LIGHT_ANISOTROPY_USED
-								binormal,
-								tangent, anisotropy,
+									binormal,
+									tangent, anisotropy,
 #endif
-								diffuse_light_discarded,
-								direct_specular_light);
+									diffuse_light_discarded,
+									direct_specular_light);
+						}
 					}
 				}
 			}
@@ -2007,7 +2031,9 @@ void fragment_shader(in SceneData scene_data) {
 	}
 #else
 
-	if (sc_use_forward_gi() && bool(instances.data[instance_index].flags & INSTANCE_FLAGS_USE_SDFGI)) { //has lightmap capture
+	bool suppress_builtin_gi = bool(implementation_data.ss_effects_flags & SCREEN_SPACE_EFFECTS_FLAGS_SUPPRESS_BUILTIN_GI);
+
+	if (!suppress_builtin_gi && sc_use_forward_gi() && bool(instances.data[instance_index].flags & INSTANCE_FLAGS_USE_SDFGI)) { //has lightmap capture
 
 		//make vertex orientation the world one, but still align to camera
 		vec3 cam_pos = mat3(inv_view_matrix) * vertex;
@@ -2079,7 +2105,7 @@ void fragment_shader(in SceneData scene_data) {
 		}
 	}
 
-	if (sc_use_forward_gi() && bool(instances.data[instance_index].flags & INSTANCE_FLAGS_USE_VOXEL_GI)) { // process voxel_gi_instances
+	if (!suppress_builtin_gi && sc_use_forward_gi() && bool(instances.data[instance_index].flags & INSTANCE_FLAGS_USE_VOXEL_GI)) { // process voxel_gi_instances
 		uint index1 = instances.data[instance_index].gi_offset & 0xFFFF;
 		// Make vertex orientation the world one, but still align to camera.
 		vec3 cam_pos = mat3(inv_view_matrix) * vertex;
@@ -2114,7 +2140,7 @@ void fragment_shader(in SceneData scene_data) {
 		ambient_light = amb_accum.rgb;
 	}
 
-	if (!sc_use_forward_gi() && bool(instances.data[instance_index].flags & INSTANCE_FLAGS_USE_GI_BUFFERS)) { //use GI buffers
+	if (!suppress_builtin_gi && !sc_use_forward_gi() && bool(instances.data[instance_index].flags & INSTANCE_FLAGS_USE_GI_BUFFERS)) { //use GI buffers
 
 		vec2 coord;
 
@@ -2457,7 +2483,7 @@ void fragment_shader(in SceneData scene_data) {
 
 		if (bool(instances.data[instance_index].flags & INSTANCE_FLAGS_USE_LIGHTMAP)) {
 			const uint ofs = instances.data[instance_index].gi_offset & 0xFFFF;
-			shadowmask_mode = lightmaps.data[ofs].flags;
+			shadowmask_mode = lightmaps.data[ofs].flags & LIGHTMAP_FLAG_SHADOWMASK_MASK;
 
 			if (shadowmask_mode != LIGHTMAP_SHADOWMASK_MODE_NONE) {
 				const uint slice = instances.data[instance_index].gi_offset >> 16;

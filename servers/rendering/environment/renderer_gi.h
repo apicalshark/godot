@@ -59,6 +59,12 @@ public:
 	virtual Vector<uint8_t> voxel_gi_get_data_cells(RID p_voxel_gi) const = 0;
 	virtual Vector<uint8_t> voxel_gi_get_distance_field(RID p_voxel_gi) const = 0;
 
+	// Read-only RenderingDevice handles owned by the GI backend. Remain valid until
+	// the VoxelGI is freed or reallocated via voxel_gi_allocate_data(); returns invalid RID if unallocated.
+	virtual RID voxel_gi_get_octree_buffer(RID p_voxel_gi) const = 0;
+	virtual RID voxel_gi_get_data_buffer(RID p_voxel_gi) const = 0;
+	virtual RID voxel_gi_get_sdf_texture(RID p_voxel_gi) const = 0;
+
 	virtual Vector<int> voxel_gi_get_level_counts(RID p_voxel_gi) const = 0;
 	virtual Transform3D voxel_gi_get_to_cell_xform(RID p_voxel_gi) const = 0;
 

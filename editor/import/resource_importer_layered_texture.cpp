@@ -367,14 +367,26 @@ Error ResourceImporterLayeredTexture::import(ResourceUID::ID p_source_id, const 
 	int slice_w = image->get_width() / hslices;
 	int slice_h = image->get_height() / vslices;
 
+	const bool can_slice_compressed_vertically = image->is_compressed() && hslices == 1 && (slice_h % 4 == 0);
+	const int64_t compressed_slice_bytes = can_slice_compressed_vertically ? Image::get_image_data_size(slice_w, slice_h, image->get_format(), false) : 0;
+	const Vector<uint8_t> compressed_src_data = can_slice_compressed_vertically ? image->get_data() : Vector<uint8_t>();
+
 	for (int i = 0; i < vslices; i++) {
 		for (int j = 0; j < hslices; j++) {
-			int x = slice_w * j;
-			int y = slice_h * i;
-			Ref<Image> slice = image->get_region(Rect2i(x, y, slice_w, slice_h));
-			ERR_CONTINUE(slice.is_null() || slice->is_empty());
-			if (slice->get_width() != slice_w || slice->get_height() != slice_h) {
-				slice->resize(slice_w, slice_h);
+			Ref<Image> slice;
+			if (can_slice_compressed_vertically && (i + 1) * compressed_slice_bytes <= compressed_src_data.size()) {
+				Vector<uint8_t> slice_bytes;
+				slice_bytes.resize(compressed_slice_bytes);
+				memcpy(slice_bytes.ptrw(), compressed_src_data.ptr() + i * compressed_slice_bytes, compressed_slice_bytes);
+				slice = Image::create_from_data(slice_w, slice_h, false, image->get_format(), slice_bytes);
+			} else {
+				int x = slice_w * j;
+				int y = slice_h * i;
+				slice = image->get_region(Rect2i(x, y, slice_w, slice_h));
+				ERR_CONTINUE(slice.is_null() || slice->is_empty());
+				if (slice->get_width() != slice_w || slice->get_height() != slice_h) {
+					slice->resize(slice_w, slice_h);
+				}
 			}
 			slices.push_back(slice);
 		}

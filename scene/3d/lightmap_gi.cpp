@@ -203,6 +203,7 @@ void LightmapGIData::clear() {
 
 void LightmapGIData::_reset_lightmap_textures() {
 	RS::get_singleton()->lightmap_set_textures(lightmap, combined_light_texture.is_valid() ? combined_light_texture->get_rid() : RID(), uses_spherical_harmonics);
+	RS::get_singleton()->lightmap_set_directional_basis(lightmap, RSE::LightmapDirectionalBasis(directional_basis));
 }
 
 void LightmapGIData::_reset_shadowmask_textures() {
@@ -216,6 +217,15 @@ void LightmapGIData::set_uses_spherical_harmonics(bool p_enable) {
 
 bool LightmapGIData::is_using_spherical_harmonics() const {
 	return uses_spherical_harmonics;
+}
+
+void LightmapGIData::set_directional_basis(DirectionalBasis p_basis) {
+	directional_basis = p_basis;
+	RS::get_singleton()->lightmap_set_directional_basis(lightmap, RSE::LightmapDirectionalBasis(directional_basis));
+}
+
+LightmapGIData::DirectionalBasis LightmapGIData::get_directional_basis() const {
+	return directional_basis;
 }
 
 void LightmapGIData::_set_uses_packed_directional(bool p_enable) {
@@ -355,6 +365,9 @@ void LightmapGIData::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_uses_spherical_harmonics", "uses_spherical_harmonics"), &LightmapGIData::set_uses_spherical_harmonics);
 	ClassDB::bind_method(D_METHOD("is_using_spherical_harmonics"), &LightmapGIData::is_using_spherical_harmonics);
 
+	ClassDB::bind_method(D_METHOD("set_directional_basis", "directional_basis"), &LightmapGIData::set_directional_basis);
+	ClassDB::bind_method(D_METHOD("get_directional_basis"), &LightmapGIData::get_directional_basis);
+
 	ClassDB::bind_method(D_METHOD("_set_uses_packed_directional", "_uses_packed_directional"), &LightmapGIData::_set_uses_packed_directional);
 	ClassDB::bind_method(D_METHOD("_is_using_packed_directional"), &LightmapGIData::_is_using_packed_directional);
 
@@ -369,6 +382,7 @@ void LightmapGIData::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::ARRAY, "lightmap_textures", PROPERTY_HINT_ARRAY_TYPE, "TextureLayered", PROPERTY_USAGE_DEFAULT | PROPERTY_USAGE_READ_ONLY), "set_lightmap_textures", "get_lightmap_textures");
 	ADD_PROPERTY(PropertyInfo(Variant::ARRAY, "shadowmask_textures", PROPERTY_HINT_ARRAY_TYPE, "TextureLayered", PROPERTY_USAGE_DEFAULT | PROPERTY_USAGE_READ_ONLY), "set_shadowmask_textures", "get_shadowmask_textures");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "uses_spherical_harmonics", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_NO_EDITOR | PROPERTY_USAGE_INTERNAL), "set_uses_spherical_harmonics", "is_using_spherical_harmonics");
+	ADD_PROPERTY(PropertyInfo(Variant::INT, "directional_basis", PROPERTY_HINT_ENUM, "SH L1,HL2 RNM,Ambient Dice", PROPERTY_USAGE_NO_EDITOR | PROPERTY_USAGE_INTERNAL), "set_directional_basis", "get_directional_basis");
 	ADD_PROPERTY(PropertyInfo(Variant::ARRAY, "user_data", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_NO_EDITOR | PROPERTY_USAGE_INTERNAL), "_set_user_data", "_get_user_data");
 	ADD_PROPERTY(PropertyInfo(Variant::DICTIONARY, "probe_data", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_NO_EDITOR | PROPERTY_USAGE_INTERNAL), "_set_probe_data", "_get_probe_data");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "_uses_packed_directional", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_NO_EDITOR | PROPERTY_USAGE_INTERNAL), "_set_uses_packed_directional", "_is_using_packed_directional");
@@ -387,6 +401,10 @@ void LightmapGIData::_bind_methods() {
 	BIND_ENUM_CONSTANT(SHADOWMASK_MODE_NONE);
 	BIND_ENUM_CONSTANT(SHADOWMASK_MODE_REPLACE);
 	BIND_ENUM_CONSTANT(SHADOWMASK_MODE_OVERLAY);
+
+	BIND_ENUM_CONSTANT(DIRECTIONAL_BASIS_SH_L1);
+	BIND_ENUM_CONSTANT(DIRECTIONAL_BASIS_HL2_RNM);
+	BIND_ENUM_CONSTANT(DIRECTIONAL_BASIS_AMBIENT_DICE);
 }
 
 LightmapGIData::LightmapGIData() {
@@ -856,14 +874,33 @@ LightmapGI::BakeError LightmapGI::_save_and_reimport_atlas_textures(const Ref<Li
 
 	for (int i = 0; i < texture_count; i++) {
 		const int texture_slice_count = (i == texture_count - 1 && last_count != 0) ? last_count : slices_per_texture;
+		const bool is_bc6h_compressed = !p_is_shadowmask && images[0]->is_compressed();
 
-		Ref<Image> texture_image = Image::create_empty(slice_width, slice_height * texture_slice_count, false, images[0]->get_format());
+		Ref<Image> texture_image;
+		if (is_bc6h_compressed) {
+			// Concatenate raw BC6H 4x4 block data vertically across slices.
+			const int64_t slice_data_size = images[0]->get_data().size();
+			Vector<uint8_t> combined_data;
+			combined_data.resize(slice_data_size * texture_slice_count);
+			uint8_t *dst_ptr = combined_data.ptrw();
+			for (int j = 0; j < texture_slice_count; j++) {
+				const Ref<Image> &slice_img = images[i * slices_per_texture + j];
+				ERR_FAIL_COND_V(slice_img->get_format() != images[0]->get_format(), LightmapGI::BAKE_ERROR_CANT_CREATE_IMAGE);
+				const Vector<uint8_t> slice_bytes = slice_img->get_data();
+				ERR_FAIL_COND_V(slice_bytes.size() != slice_data_size, LightmapGI::BAKE_ERROR_CANT_CREATE_IMAGE);
+				memcpy(dst_ptr + j * slice_data_size, slice_bytes.ptr(), slice_data_size);
+			}
+			texture_image = Image::create_from_data(slice_width, slice_height * texture_slice_count, false, images[0]->get_format(), combined_data);
+		} else {
+			texture_image = Image::create_empty(slice_width, slice_height * texture_slice_count, false, images[0]->get_format());
 
-		for (int j = 0; j < texture_slice_count; j++) {
-			texture_image->blit_rect(images[i * slices_per_texture + j], Rect2i(0, 0, slice_width, slice_height), Point2i(0, slice_height * j));
+			for (int j = 0; j < texture_slice_count; j++) {
+				texture_image->blit_rect(images[i * slices_per_texture + j], Rect2i(0, 0, slice_width, slice_height), Point2i(0, slice_height * j));
+			}
 		}
 
-		const String atlas_path = (texture_count > 1 ? p_base_name + "_" + itos(i) : p_base_name) + (p_is_shadowmask ? ".png" : ".exr");
+		const String extension = p_is_shadowmask ? ".png" : (is_bc6h_compressed ? ".dds" : ".exr");
+		const String atlas_path = (texture_count > 1 ? p_base_name + "_" + itos(i) : p_base_name) + extension;
 		const String config_path = atlas_path + ".import";
 
 		Ref<ConfigFile> config;
@@ -876,7 +913,10 @@ LightmapGI::BakeError LightmapGI::_save_and_reimport_atlas_textures(const Ref<Li
 
 		config->set_value("remap", "importer", "2d_array_texture");
 		config->set_value("remap", "type", "CompressedTexture2DArray");
-		if (!config->has_section_key("params", "compress/mode")) {
+		if (is_bc6h_compressed) {
+			// Preserve pre-compressed linear HDR BC6H (8 bpp) without re-compression.
+			config->set_value("params", "compress/mode", 3);
+		} else if (!config->has_section_key("params", "compress/mode")) {
 			// Do not override an existing compression mode.
 			config->set_value("params", "compress/mode", 2);
 		}
@@ -887,7 +927,7 @@ LightmapGI::BakeError LightmapGI::_save_and_reimport_atlas_textures(const Ref<Li
 
 		config->save(config_path);
 
-		if (supersampling_enabled) {
+		if (supersampling_enabled && !is_bc6h_compressed) {
 			texture_image->resize(texture_image->get_width() / supersampling_factor, texture_image->get_height() / supersampling_factor, Image::INTERPOLATE_TRILINEAR);
 		}
 
@@ -895,6 +935,8 @@ LightmapGI::BakeError LightmapGI::_save_and_reimport_atlas_textures(const Ref<Li
 		Error save_err;
 		if (p_is_shadowmask) {
 			save_err = texture_image->save_png(atlas_path);
+		} else if (is_bc6h_compressed) {
+			save_err = texture_image->save_dds(atlas_path);
 		} else {
 			save_err = texture_image->save_exr(atlas_path, false);
 		}
@@ -1482,7 +1524,8 @@ LightmapGI::BakeError LightmapGI::bake(Node *p_from_node, String p_image_data_pa
 
 	Lightmapper::BakeError bake_err = lightmapper->bake(Lightmapper::BakeQuality(bake_quality), use_denoiser, denoiser_strength, denoiser_range, bounces,
 			bounce_indirect_energy, bias, max_texture_size, directional, shadowmask_mode != LightmapGIData::SHADOWMASK_MODE_NONE, use_texture_for_bounces,
-			Lightmapper::GenerateProbes(gen_probes), environment_image, environment_transform, _lightmap_bake_step_function, &bsud, exposure_normalization, (supersampling_enabled ? supersampling_factor : 1));
+			Lightmapper::GenerateProbes(gen_probes), environment_image, environment_transform, _lightmap_bake_step_function, &bsud, exposure_normalization, (supersampling_enabled ? supersampling_factor : 1),
+			RSE::LightmapDirectionalBasis(directional_basis), export_format == BAKE_EXPORT_FORMAT_BC6H);
 
 	if (bake_err == Lightmapper::BAKE_ERROR_TEXTURE_EXCEEDS_MAX_SIZE) {
 		return BAKE_ERROR_TEXTURE_SIZE_TOO_SMALL;
@@ -1535,7 +1578,12 @@ LightmapGI::BakeError LightmapGI::bake(Node *p_from_node, String p_image_data_pa
 	}
 
 	gi_data->set_uses_spherical_harmonics(directional);
-	gi_data->_set_uses_packed_directional(directional); // New SH lightmaps are packed automatically.
+	LightmapGIData::DirectionalBasis effective_basis = directional_basis;
+	if (directional && effective_basis == LightmapGIData::DIRECTIONAL_BASIS_AMBIENT_DICE) {
+		effective_basis = LightmapGIData::DIRECTIONAL_BASIS_HL2_RNM;
+	}
+	gi_data->set_directional_basis(directional ? effective_basis : LightmapGIData::DIRECTIONAL_BASIS_SH_L1);
+	gi_data->_set_uses_packed_directional(directional && effective_basis == LightmapGIData::DIRECTIONAL_BASIS_SH_L1); // New SH lightmaps are packed automatically.
 
 	for (int i = 0; i < lightmapper->get_bake_mesh_count(); i++) {
 		Dictionary d = lightmapper->get_bake_mesh_userdata(i);
@@ -1866,6 +1914,22 @@ bool LightmapGI::is_directional() const {
 	return directional;
 }
 
+void LightmapGI::set_directional_basis(LightmapGIData::DirectionalBasis p_basis) {
+	directional_basis = p_basis;
+}
+
+LightmapGIData::DirectionalBasis LightmapGI::get_directional_basis() const {
+	return directional_basis;
+}
+
+void LightmapGI::set_export_format(BakeExportFormat p_format) {
+	export_format = p_format;
+}
+
+LightmapGI::BakeExportFormat LightmapGI::get_export_format() const {
+	return export_format;
+}
+
 void LightmapGI::set_shadowmask_mode(LightmapGIData::ShadowmaskMode p_mode) {
 	shadowmask_mode = p_mode;
 	if (light_data.is_valid()) {
@@ -2073,7 +2137,7 @@ void LightmapGI::_validate_property(PropertyInfo &p_property) const {
 			p_property.usage = PROPERTY_USAGE_NO_EDITOR;
 		}
 	}
-	if (p_property.name == "specular_intensity") {
+	if (p_property.name == "specular_intensity" || p_property.name == "directional_basis") {
 		if (!directional) {
 			p_property.usage = PROPERTY_USAGE_NO_EDITOR;
 		}
@@ -2138,6 +2202,12 @@ void LightmapGI::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_directional", "directional"), &LightmapGI::set_directional);
 	ClassDB::bind_method(D_METHOD("is_directional"), &LightmapGI::is_directional);
 
+	ClassDB::bind_method(D_METHOD("set_directional_basis", "directional_basis"), &LightmapGI::set_directional_basis);
+	ClassDB::bind_method(D_METHOD("get_directional_basis"), &LightmapGI::get_directional_basis);
+
+	ClassDB::bind_method(D_METHOD("set_export_format", "export_format"), &LightmapGI::set_export_format);
+	ClassDB::bind_method(D_METHOD("get_export_format"), &LightmapGI::get_export_format);
+
 	ClassDB::bind_method(D_METHOD("set_shadowmask_mode", "mode"), &LightmapGI::set_shadowmask_mode);
 	ClassDB::bind_method(D_METHOD("get_shadowmask_mode"), &LightmapGI::get_shadowmask_mode);
 
@@ -2158,6 +2228,8 @@ void LightmapGI::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "bounces", PROPERTY_HINT_RANGE, "0,6,1,or_greater"), "set_bounces", "get_bounces");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "bounce_indirect_energy", PROPERTY_HINT_RANGE, "0,2,0.01"), "set_bounce_indirect_energy", "get_bounce_indirect_energy");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "directional"), "set_directional", "is_directional");
+	ADD_PROPERTY(PropertyInfo(Variant::INT, "directional_basis", PROPERTY_HINT_ENUM, "SH L1,HL2 RNM,Ambient Dice"), "set_directional_basis", "get_directional_basis");
+	ADD_PROPERTY(PropertyInfo(Variant::INT, "export_format", PROPERTY_HINT_ENUM, "EXR,BC6H"), "set_export_format", "get_export_format");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "specular_intensity", PROPERTY_HINT_RANGE, "0,10,0.01"), "set_specular_intensity", "get_specular_intensity");
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "shadowmask_mode", PROPERTY_HINT_ENUM, "None,Replace,Overlay"), "set_shadowmask_mode", "get_shadowmask_mode");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "use_texture_for_bounces"), "set_use_texture_for_bounces", "is_using_texture_for_bounces");
@@ -2209,6 +2281,9 @@ void LightmapGI::_bind_methods() {
 	BIND_ENUM_CONSTANT(ENVIRONMENT_MODE_SCENE);
 	BIND_ENUM_CONSTANT(ENVIRONMENT_MODE_CUSTOM_SKY);
 	BIND_ENUM_CONSTANT(ENVIRONMENT_MODE_CUSTOM_COLOR);
+
+	BIND_ENUM_CONSTANT(BAKE_EXPORT_FORMAT_EXR);
+	BIND_ENUM_CONSTANT(BAKE_EXPORT_FORMAT_BC6H);
 }
 
 LightmapGI::LightmapGI() {

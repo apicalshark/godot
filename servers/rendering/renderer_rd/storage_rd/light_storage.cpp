@@ -2353,6 +2353,20 @@ void LightStorage::lightmap_set_shadowmask_mode(RID p_lightmap, RSE::ShadowmaskM
 	lm->shadowmask_mode = p_mode;
 }
 
+RSE::LightmapDirectionalBasis LightStorage::lightmap_get_directional_basis(RID p_lightmap) const {
+	const Lightmap *lm = lightmap_owner.get_or_null(p_lightmap);
+	ERR_FAIL_NULL_V(lm, RSE::LIGHTMAP_DIRECTIONAL_BASIS_SH_L1);
+
+	return lm->directional_basis;
+}
+
+void LightStorage::lightmap_set_directional_basis(RID p_lightmap, RSE::LightmapDirectionalBasis p_basis) {
+	Lightmap *lm = lightmap_owner.get_or_null(p_lightmap);
+	ERR_FAIL_NULL(lm);
+
+	lm->directional_basis = p_basis;
+}
+
 float LightStorage::lightmap_get_specular_intensity(RID p_lightmap) {
 	Lightmap *lm = lightmap_owner.get_or_null(p_lightmap);
 	ERR_FAIL_NULL_V(lm, 0.0f);

@@ -65,6 +65,10 @@ void CompositorEffect::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_needs_separate_specular"), &CompositorEffect::get_needs_separate_specular);
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "needs_separate_specular"), "set_needs_separate_specular", "get_needs_separate_specular");
 
+	ClassDB::bind_method(D_METHOD("set_suppress_builtin_gi", "enable"), &CompositorEffect::set_suppress_builtin_gi);
+	ClassDB::bind_method(D_METHOD("get_suppress_builtin_gi"), &CompositorEffect::get_suppress_builtin_gi);
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "suppress_builtin_gi"), "set_suppress_builtin_gi", "get_suppress_builtin_gi");
+
 	BIND_ENUM_CONSTANT(EFFECT_CALLBACK_TYPE_PRE_OPAQUE)
 	BIND_ENUM_CONSTANT(EFFECT_CALLBACK_TYPE_POST_OPAQUE)
 	BIND_ENUM_CONSTANT(EFFECT_CALLBACK_TYPE_POST_SKY)
@@ -186,6 +190,19 @@ void CompositorEffect::set_needs_separate_specular(bool p_enabled) {
 
 bool CompositorEffect::get_needs_separate_specular() const {
 	return needs_separate_specular;
+}
+
+void CompositorEffect::set_suppress_builtin_gi(bool p_enabled) {
+	suppress_builtin_gi = p_enabled;
+	if (rid.is_valid()) {
+		RenderingServer *rs = RenderingServer::get_singleton();
+		ERR_FAIL_NULL(rs);
+		rs->compositor_effect_set_flag(rid, RSE::CompositorEffectFlags::COMPOSITOR_EFFECT_FLAG_SUPPRESS_BUILTIN_GI, suppress_builtin_gi);
+	}
+}
+
+bool CompositorEffect::get_suppress_builtin_gi() const {
+	return suppress_builtin_gi;
 }
 
 CompositorEffect::CompositorEffect() {

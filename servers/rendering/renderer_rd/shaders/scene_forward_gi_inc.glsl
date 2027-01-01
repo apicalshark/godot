@@ -1,4 +1,46 @@
-// Functions related to gi/sdfgi for our forward renderer
+// Functions related to gi/sdfgi and directional lightmaps for our forward renderers
+
+// Valve HL2 Radiosity Normal Mapping (RNM) orthonormal tangent-space basis.
+// Tilted arctan(sqrt(2)) ~= 54.74 deg away from the geometric surface normal (+z).
+const vec3 LIGHTMAP_HL2_RNM_BASIS[3] = vec3[](
+		vec3(0.816496580927726, 0.0, 0.5773502691896257), // (sqrt(2/3), 0, 1/sqrt(3))
+		vec3(-0.408248290463863, 0.7071067811865475, 0.5773502691896257), // (-1/sqrt(6), +1/sqrt(2), 1/sqrt(3))
+		vec3(-0.408248290463863, -0.7071067811865475, 0.5773502691896257) // (-1/sqrt(6), -1/sqrt(2), 1/sqrt(3))
+);
+
+mat3 lightmap_rnm_build_tangent_frame(vec3 p_geo_normal) {
+	vec3 up = abs(p_geo_normal.z) < 0.999 ? vec3(0.0, 0.0, 1.0) : vec3(0.0, 1.0, 0.0);
+	vec3 t = normalize(cross(up, p_geo_normal));
+	vec3 b = cross(p_geo_normal, t);
+	return mat3(t, b, p_geo_normal);
+}
+
+// Reconstructs strictly non-negative diffuse irradiance from 3 HL2 RNM RGB slices
+// using squared clamped dot products with the orthonormal tripod.
+vec3 lightmap_decode_hl2_rnm(vec3 p_geo_normal, vec3 p_shading_normal, vec3 p_l0, vec3 p_l1, vec3 p_l2) {
+	mat3 tbn = lightmap_rnm_build_tangent_frame(p_geo_normal);
+	vec3 n_t = vec3(
+			dot(p_shading_normal, tbn[0]),
+			dot(p_shading_normal, tbn[1]),
+			dot(p_shading_normal, tbn[2]));
+
+	float d0 = max(0.0, dot(n_t, LIGHTMAP_HL2_RNM_BASIS[0]));
+	float d1 = max(0.0, dot(n_t, LIGHTMAP_HL2_RNM_BASIS[1]));
+	float d2 = max(0.0, dot(n_t, LIGHTMAP_HL2_RNM_BASIS[2]));
+
+	float w0 = d0 * d0;
+	float w1 = d1 * d1;
+	float w2 = d2 * d2;
+	float w_sum = w0 + w1 + w2;
+
+	vec3 c0 = max(p_l0, vec3(0.0));
+	vec3 c1 = max(p_l1, vec3(0.0));
+	vec3 c2 = max(p_l2, vec3(0.0));
+
+	return (w0 * c0 + w1 * c1 + w2 * c2) / (w_sum + 1e-5);
+}
+
+#ifndef FORWARD_MOBILE_LIGHTMAP_ONLY
 
 //standard voxel cone trace
 vec4 voxel_cone_trace(texture3D probe, vec3 cell_size, vec3 pos, vec3 direction, float tan_half_angle, float max_distance, float p_bias) {
@@ -240,3 +282,5 @@ void sdfgi_process(uint cascade, vec3 cascade_pos, vec3 cam_pos, vec3 cam_normal
 		}
 	}
 }
+
+#endif // !FORWARD_MOBILE_LIGHTMAP_ONLY
