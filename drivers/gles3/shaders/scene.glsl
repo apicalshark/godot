@@ -1716,7 +1716,9 @@ void light_compute(vec3 N, vec3 L, vec3 V, float A, vec3 light_color, bool is_di
 #endif
 
 #if defined(DIFFUSE_BURLEY) || defined(DIFFUSE_CHAN) || defined(DIFFUSE_HAMMON) || defined(SPECULAR_SCHLICK_GGX) || defined(LIGHT_CLEARCOAT_USED)
-	vec3 H = normalize(V + L);
+	vec3 H_raw = V + L;
+	float H_len2 = dot(H_raw, H_raw);
+	vec3 H = (H_len2 > 1e-12) ? (H_raw * inversesqrt(H_len2)) : vec3(0.0);
 #endif
 
 #if defined(DIFFUSE_CHAN) || defined(DIFFUSE_HAMMON) || defined(SPECULAR_SCHLICK_GGX)
@@ -1788,7 +1790,7 @@ void light_compute(vec3 N, vec3 L, vec3 V, float A, vec3 light_color, bool is_di
 			float t = clamp(2.2 * g - 0.5, 0.0, 1.0);
 			float fd = mix(f0_chan, f1_chan, t);
 			float fb = ((34.5 * g - 59.0) * g + 24.5) * LoH * exp2(-max(73.2 * g - 21.2, 8.9) * sqrt(NoH));
-			diffuse_brdf_NL = (1.0 / M_PI) * (fd + fb) * cNdotL;
+			diffuse_brdf_NL = (1.0 / M_PI) * max(fd + fb, 0.0) * cNdotL;
 		}
 #elif defined(DIFFUSE_HAMMON)
 		{
@@ -1811,7 +1813,7 @@ void light_compute(vec3 N, vec3 L, vec3 V, float A, vec3 light_color, bool is_di
 			float s = dot(L, V) - cNdotL * cNdotV;
 			float t = (s > 0.0) ? max(cNdotL, cNdotV) : 1.0;
 			float AF = 1.0 / (1.0 + EON_CONSTANT1_FON * r);
-			float f_ss = (1.0 / M_PI) * AF * (1.0 + r * s / max(t, 1e-4));
+			float f_ss = (1.0 / M_PI) * AF * max(0.0, 1.0 + r * s / max(t, 1e-4));
 			float E_o = E_FON_approx(cNdotV, r);
 			float E_i = E_FON_approx(cNdotL, r);
 			float avg_E = AF * (1.0 + EON_CONSTANT2_FON * r);

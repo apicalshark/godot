@@ -255,7 +255,9 @@ void light_compute(hvec3 N, hvec3 L, hvec3 V, half A, hvec3 light_color, bool is
 	if (is_directional || attenuation > HALF_FLT_MIN) {
 		half cNdotL = max(NdotL, half(0.0));
 #if defined(DIFFUSE_BURLEY) || defined(DIFFUSE_CHAN) || defined(DIFFUSE_HAMMON) || defined(SPECULAR_SCHLICK_GGX) || defined(LIGHT_CLEARCOAT_USED)
-		hvec3 H = normalize(V + L);
+		vec3 H_raw = vec3(V) + vec3(L);
+		float H_len2 = dot(H_raw, H_raw);
+		hvec3 H = (H_len2 > 1e-12) ? hvec3(H_raw * inversesqrt(H_len2)) : hvec3(0.0);
 #endif
 #if defined(DIFFUSE_BURLEY) || defined(DIFFUSE_CHAN) || defined(SPECULAR_SCHLICK_GGX) || defined(LIGHT_CLEARCOAT_USED)
 		half cLdotH = clamp(A + dot(L, H), half(0.0), half(1.0));
@@ -327,7 +329,7 @@ void light_compute(hvec3 N, hvec3 L, hvec3 V, half A, hvec3 light_color, bool is
 				float t = clamp(2.2 * g - 0.5, 0.0, 1.0);
 				float fd = mix(f0_chan, f1_chan, t);
 				float fb = ((34.5 * g - 59.0) * g + 24.5) * LoH * exp2(-max(73.2 * g - 21.2, 8.9) * sqrt(NoH));
-				diffuse_brdf_NL = half((1.0 / M_PI) * (fd + fb) * float(cNdotL));
+				diffuse_brdf_NL = half((1.0 / M_PI) * max(fd + fb, 0.0) * float(cNdotL));
 			}
 #elif defined(DIFFUSE_HAMMON)
 			{
@@ -353,7 +355,7 @@ void light_compute(hvec3 N, hvec3 L, hvec3 V, half A, hvec3 light_color, bool is
 				float s = dot(vec3(L), vec3(V)) - mu_i * mu_o;
 				float t = (s > 0.0) ? max(mu_i, mu_o) : 1.0;
 				float AF = 1.0 / (1.0 + EON_CONSTANT1_FON * r);
-				float f_ss = (1.0 / M_PI) * AF * (1.0 + r * s / max(t, 1e-4));
+				float f_ss = (1.0 / M_PI) * AF * max(0.0, 1.0 + r * s / max(t, 1e-4));
 				float E_o = E_FON_approx(mu_o, r);
 				float E_i = E_FON_approx(mu_i, r);
 				float avg_E = AF * (1.0 + EON_CONSTANT2_FON * r);
