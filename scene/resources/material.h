@@ -387,6 +387,7 @@ private:
 		uint64_t grow : 1;
 		uint64_t proximity_fade : 1;
 		uint64_t orm : 1;
+		uint64_t clearcoat_absorption : 1;
 
 		// flag bitfield
 		uint32_t feature_mask;
@@ -441,6 +442,7 @@ private:
 		mk.emission_op = emission_op;
 		mk.alpha_antialiasing_mode = alpha_antialiasing_mode;
 		mk.orm = orm;
+		mk.clearcoat_absorption = features[FEATURE_CLEARCOAT] && clearcoat_thickness > 0.0f;
 
 		mk.stencil_mode = stencil_mode;
 		mk.stencil_flags = stencil_flags;
@@ -474,6 +476,8 @@ private:
 		StringName rim_tint;
 		StringName clearcoat;
 		StringName clearcoat_roughness;
+		StringName clearcoat_tint;
+		StringName clearcoat_thickness;
 		StringName anisotropy;
 		StringName heightmap_scale;
 		StringName subsurface_scattering_strength;
@@ -548,6 +552,8 @@ private:
 	float rim_tint = 0.0f;
 	float clearcoat = 0.0f;
 	float clearcoat_roughness = 0.0f;
+	Color clearcoat_tint = Color(1, 1, 1, 1);
+	float clearcoat_thickness = 0.0f;
 	float anisotropy = 0.0f;
 	float heightmap_scale = 0.0f;
 	float subsurface_scattering_strength = 0.0f;
@@ -681,6 +687,12 @@ public:
 
 	void set_clearcoat_roughness(float p_clearcoat_roughness);
 	float get_clearcoat_roughness() const;
+
+	void set_clearcoat_tint(const Color &p_clearcoat_tint);
+	Color get_clearcoat_tint() const;
+
+	void set_clearcoat_thickness(float p_clearcoat_thickness);
+	float get_clearcoat_thickness() const;
 
 	void set_anisotropy(float p_anisotropy);
 	float get_anisotropy() const;

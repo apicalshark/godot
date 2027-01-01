@@ -1199,6 +1199,8 @@ void fragment_shader(in SceneData scene_data) {
 	float rim_tint = 0.0;
 	float clearcoat = 0.0;
 	float clearcoat_roughness = 0.0;
+	vec3 clearcoat_tint = vec3(1.0);
+	float clearcoat_thickness = 0.0;
 	float anisotropy = 0.0;
 	vec2 anisotropy_flow = vec2(1.0, 0.0);
 	vec3 energy_compensation = vec3(1.0);
@@ -1919,6 +1921,9 @@ void fragment_shader(in SceneData scene_data) {
 #endif
 #ifdef LIGHT_CLEARCOAT_USED
 								clearcoat, clearcoat_roughness, geo_normal,
+#ifdef LIGHT_CLEARCOAT_ABSORPTION_USED
+								clearcoat_tint, clearcoat_thickness,
+#endif
 #endif // LIGHT_CLEARCOAT_USED
 #ifdef LIGHT_ANISOTROPY_USED
 								binormal,
@@ -2348,8 +2353,14 @@ void fragment_shader(in SceneData scene_data) {
 		float F = mix(0.04, 1.0, NdotV5) * clearcoat;
 		float cc_attenuation = 1.0 - clamp(F, 0.0, 1.0);
 
+#ifdef LIGHT_CLEARCOAT_ABSORPTION_USED
+		vec3 cc_transmission = clearcoat_absorption_transmission(clearcoat, clearcoat_tint, clearcoat_thickness, geo_NdotV);
+		ambient_light *= cc_attenuation * (1.0 - clamp(0.0857 * clearcoat, 0.0, 1.0)) * cc_transmission;
+		indirect_specular_light *= cc_attenuation * cc_attenuation * cc_transmission;
+#else
 		ambient_light *= cc_attenuation * (1.0 - clamp(0.0857 * clearcoat, 0.0, 1.0));
 		indirect_specular_light *= cc_attenuation * cc_attenuation;
+#endif // LIGHT_CLEARCOAT_ABSORPTION_USED
 
 		// Clearcoat Layer
 		// We don't need DFG for clearcoat, so we can use the fresnel directly.
@@ -2776,6 +2787,9 @@ void fragment_shader(in SceneData scene_data) {
 #endif
 #ifdef LIGHT_CLEARCOAT_USED
 					clearcoat, clearcoat_roughness, geo_normal,
+#ifdef LIGHT_CLEARCOAT_ABSORPTION_USED
+					clearcoat_tint, clearcoat_thickness,
+#endif
 #endif // LIGHT_CLEARCOAT_USED
 #ifdef LIGHT_ANISOTROPY_USED
 					binormal,
@@ -2840,6 +2854,9 @@ void fragment_shader(in SceneData scene_data) {
 #endif
 #ifdef LIGHT_CLEARCOAT_USED
 						clearcoat, clearcoat_roughness, geo_normal,
+#ifdef LIGHT_CLEARCOAT_ABSORPTION_USED
+						clearcoat_tint, clearcoat_thickness,
+#endif
 #endif // LIGHT_CLEARCOAT_USED
 #ifdef LIGHT_ANISOTROPY_USED
 						binormal, tangent, anisotropy,
@@ -2901,6 +2918,9 @@ void fragment_shader(in SceneData scene_data) {
 #endif
 #ifdef LIGHT_CLEARCOAT_USED
 						clearcoat, clearcoat_roughness, geo_normal,
+#ifdef LIGHT_CLEARCOAT_ABSORPTION_USED
+						clearcoat_tint, clearcoat_thickness,
+#endif
 #endif // LIGHT_CLEARCOAT_USED
 #ifdef LIGHT_ANISOTROPY_USED
 						binormal, tangent, anisotropy,
@@ -2962,6 +2982,9 @@ void fragment_shader(in SceneData scene_data) {
 #endif
 #ifdef LIGHT_CLEARCOAT_USED
 						clearcoat, clearcoat_roughness, geo_normal,
+#ifdef LIGHT_CLEARCOAT_ABSORPTION_USED
+						clearcoat_tint, clearcoat_thickness,
+#endif
 #endif
 #ifdef LIGHT_ANISOTROPY_USED
 						binormal, tangent, anisotropy,

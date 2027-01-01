@@ -153,6 +153,12 @@
 		<member name="clearcoat_texture" type="Texture2D" setter="set_texture" getter="get_texture">
 			Texture that defines the strength of the clearcoat effect and the glossiness of the clearcoat. Strength is specified in the red channel while glossiness is specified in the green channel.
 		</member>
+		<member name="clearcoat_thickness" type="float" setter="set_clearcoat_thickness" getter="get_clearcoat_thickness" default="0.0">
+			Optical thickness of the clearcoat layer used for Beer-Lambert internal absorption with [member clearcoat_tint]. Setting to [code]0.0[/code] disables internal absorption. Because light traverses the clearcoat twice (entering and exiting), at normal incidence the round-trip transmittance is [code]clearcoat_tint[/code] at [code]clearcoat_thickness = 0.5[/code] and [code]clearcoat_tint^2[/code] at [code]clearcoat_thickness = 1.0[/code].
+		</member>
+		<member name="clearcoat_tint" type="Color" setter="set_clearcoat_tint" getter="get_clearcoat_tint" default="Color(1, 1, 1, 1)">
+			Single-pass normal-incidence transmittance color of the clearcoat layer at [code]clearcoat_thickness = 1.0[/code] for Beer-Lambert absorption when [member clearcoat_thickness] is greater than [code]0.0[/code]. Pure white ([code]Color(1, 1, 1)[/code]) produces no color absorption.
+		</member>
 		<member name="cull_mode" type="int" setter="set_cull_mode" getter="get_cull_mode" enum="BaseMaterial3D.CullMode" default="0">
 			Determines which side of the triangle to cull depending on whether the triangle faces towards or away from the camera.
 		</member>

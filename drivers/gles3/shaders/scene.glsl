@@ -1622,6 +1622,31 @@ float V_Kelemen(float LdotH) {
 	return 0.25 / (LdotH * LdotH + 1e-4);
 }
 
+#if defined(LIGHT_CLEARCOAT_USED) && defined(LIGHT_CLEARCOAT_ABSORPTION_USED)
+vec3 clearcoat_absorption_transmission(float clearcoat, vec3 clearcoat_tint, float clearcoat_thickness, float cos_i, float cos_o) {
+	if (clearcoat <= 0.0 || clearcoat_thickness <= 0.0) {
+		return vec3(1.0);
+	}
+	float cc_d = min(clearcoat_thickness, 1e6);
+	vec3 sigma_a = -log(clamp(clearcoat_tint, vec3(1e-4), vec3(1.0)));
+	float cos_ti = sqrt(max(1.0 - (1.0 - cos_i * cos_i) / (1.5 * 1.5), 1e-4));
+	float cos_to = sqrt(max(1.0 - (1.0 - cos_o * cos_o) / (1.5 * 1.5), 1e-4));
+	vec3 T = exp(-min(sigma_a * cc_d, vec3(100.0)) * (1.0 / cos_ti + 1.0 / cos_to));
+	return mix(vec3(1.0), T, clamp(clearcoat, 0.0, 1.0));
+}
+
+vec3 clearcoat_absorption_transmission(float clearcoat, vec3 clearcoat_tint, float clearcoat_thickness, float cos_o) {
+	if (clearcoat <= 0.0 || clearcoat_thickness <= 0.0) {
+		return vec3(1.0);
+	}
+	float cc_d = min(clearcoat_thickness, 1e6);
+	vec3 sigma_a = -log(clamp(clearcoat_tint, vec3(1e-4), vec3(1.0)));
+	float cos_to = sqrt(max(1.0 - (1.0 - cos_o * cos_o) / (1.5 * 1.5), 1e-4));
+	vec3 T = exp(-min(sigma_a * cc_d, vec3(100.0)) * (2.0 / cos_to));
+	return mix(vec3(1.0), T, clamp(clearcoat, 0.0, 1.0));
+}
+#endif
+
 void light_compute(vec3 N, vec3 L, vec3 V, float A, vec3 light_color, bool is_directional, float attenuation, vec3 f0, float roughness, float metallic, float specular_amount, vec3 albedo, inout float alpha, vec2 screen_uv,
 #ifdef LIGHT_BACKLIGHT_USED
 		vec3 backlight,
@@ -1631,6 +1656,9 @@ void light_compute(vec3 N, vec3 L, vec3 V, float A, vec3 light_color, bool is_di
 #endif
 #ifdef LIGHT_CLEARCOAT_USED
 		float clearcoat, float clearcoat_roughness, vec3 vertex_normal,
+#ifdef LIGHT_CLEARCOAT_ABSORPTION_USED
+		vec3 clearcoat_tint, float clearcoat_thickness,
+#endif
 #endif
 #ifdef LIGHT_ANISOTROPY_USED
 		vec3 B, vec3 T, float anisotropy,
@@ -1665,7 +1693,11 @@ void light_compute(vec3 N, vec3 L, vec3 V, float A, vec3 light_color, bool is_di
 	float NdotV = dot(N, V);
 	float cNdotV = max(NdotV, 1e-4);
 
+#if defined(LIGHT_CLEARCOAT_USED) && defined(LIGHT_CLEARCOAT_ABSORPTION_USED)
+	vec3 cc_attenuation = vec3(1.0);
+#else
 	float cc_attenuation = 1.0;
+#endif
 
 #if defined(DIFFUSE_BURLEY) || defined(SPECULAR_SCHLICK_GGX) || defined(LIGHT_CLEARCOAT_USED)
 	vec3 H = normalize(V + L);
@@ -1683,6 +1715,7 @@ void light_compute(vec3 N, vec3 L, vec3 V, float A, vec3 light_color, bool is_di
 	// Clearcoat ignores normal_map, use vertex normal instead
 	float ccNdotL_raw = dot(vertex_normal, L);
 	float ccNdotL = clamp(A + ccNdotL_raw, 0.0, 1.0);
+	float ccNdotL_clamped = clamp(ccNdotL_raw, 1e-4, 1.0);
 	float ccNdotV = clamp(dot(vertex_normal, V), 1e-4, 1.0);
 	float ccNdotH = clamp(A + dot(vertex_normal, H), 0.0, 1.0);
 	float cLdotH5 = SchlickFresnel(cLdotH);
@@ -1690,9 +1723,14 @@ void light_compute(vec3 N, vec3 L, vec3 V, float A, vec3 light_color, bool is_di
 	float Dr = D_GGX(ccNdotH, mix(0.001, 0.1, clearcoat_roughness));
 	float Gr = V_Kelemen(cLdotH);
 	float Fr = mix(0.04, 1.0, cLdotH5) * clearcoat;
-	float F_i = clamp(mix(0.04, 1.0, SchlickFresnel(clamp(ccNdotL_raw, 1e-4, 1.0))) * clearcoat, 0.0, 1.0);
+	float F_i = clamp(mix(0.04, 1.0, SchlickFresnel(ccNdotL_clamped)) * clearcoat, 0.0, 1.0);
 	float F_o = clamp(mix(0.04, 1.0, SchlickFresnel(ccNdotV)) * clearcoat, 0.0, 1.0);
+#if defined(LIGHT_CLEARCOAT_ABSORPTION_USED)
+	vec3 cc_transmission = clearcoat_absorption_transmission(clearcoat, clearcoat_tint, clearcoat_thickness, ccNdotL_clamped, ccNdotV);
+	cc_attenuation = (1.0 - F_i) * (1.0 - F_o) * cc_transmission;
+#else
 	cc_attenuation = (1.0 - F_i) * (1.0 - F_o);
+#endif // LIGHT_CLEARCOAT_ABSORPTION_USED
 	float clearcoat_specular_brdf_NL = Dr * Gr * Fr * ccNdotL;
 
 	specular_light += clearcoat_specular_brdf_NL * light_color * attenuation * specular_amount;
@@ -1803,6 +1841,9 @@ void light_process_omni(uint idx, vec3 vertex, vec3 eye_vec, vec3 normal, vec3 f
 #endif
 #ifdef LIGHT_CLEARCOAT_USED
 		float clearcoat, float clearcoat_roughness, vec3 vertex_normal,
+#ifdef LIGHT_CLEARCOAT_ABSORPTION_USED
+		vec3 clearcoat_tint, float clearcoat_thickness,
+#endif
 #endif
 #ifdef LIGHT_ANISOTROPY_USED
 		vec3 binormal, vec3 tangent, float anisotropy,
@@ -1830,6 +1871,9 @@ void light_process_omni(uint idx, vec3 vertex, vec3 eye_vec, vec3 normal, vec3 f
 #endif
 #ifdef LIGHT_CLEARCOAT_USED
 			clearcoat, clearcoat_roughness, vertex_normal,
+#ifdef LIGHT_CLEARCOAT_ABSORPTION_USED
+			clearcoat_tint, clearcoat_thickness,
+#endif
 #endif
 #ifdef LIGHT_ANISOTROPY_USED
 			binormal, tangent, anisotropy,
@@ -1853,6 +1897,9 @@ void light_process_area(uint idx, vec3 vertex, vec3 eye_vec, vec3 normal, vec3 f
 #endif
 #ifdef LIGHT_CLEARCOAT_USED
 		float clearcoat, float clearcoat_roughness, vec3 vertex_normal,
+#ifdef LIGHT_CLEARCOAT_ABSORPTION_USED
+		vec3 clearcoat_tint, float clearcoat_thickness,
+#endif
 #endif
 #ifdef LIGHT_ANISOTROPY_USED
 		vec3 binormal, vec3 tangent, float anisotropy,
@@ -1930,8 +1977,13 @@ void light_process_area(uint idx, vec3 vertex, vec3 eye_vec, vec3 normal, vec3 f
 
 #else
 	float area = a_len * b_len;
+#if defined(LIGHT_CLEARCOAT_USED) && defined(LIGHT_CLEARCOAT_ABSORPTION_USED)
+	vec3 cc_attenuation = vec3(1.0);
+	vec3 cc_diffuse_attenuation = vec3(1.0);
+#else
 	float cc_attenuation = 1.0;
 	float cc_diffuse_attenuation = 1.0;
+#endif
 
 #if defined(LIGHT_BACKLIGHT_USED) || defined(LIGHT_RIM_USED) || defined(DIFFUSE_TOON) || defined(SPECULAR_TOON)
 	float solid_angle = quad_solid_angle(points);
@@ -1946,8 +1998,14 @@ void light_process_area(uint idx, vec3 vertex, vec3 eye_vec, vec3 normal, vec3 f
 	float F_o = clamp(mix(0.04, 1.0, SchlickFresnel(ccNdotV)) * clearcoat, 0.0, 1.0);
 	// Fr is the view-side LTC directional-hemispherical Fresnel reflectance; (1 - Fr)(1 - F_o) approximates
 	// symmetric entry/exit attenuation for base specular, while diffuse uses Schlick hemispherical entry reflectance (~0.0857).
+#if defined(LIGHT_CLEARCOAT_ABSORPTION_USED)
+	vec3 cc_transmission = clearcoat_absorption_transmission(clearcoat, clearcoat_tint, clearcoat_thickness, ccNdotV);
+	cc_attenuation = (1.0 - clamp(Fr, 0.0, 1.0)) * (1.0 - F_o) * cc_transmission;
+	cc_diffuse_attenuation = (1.0 - clamp(0.0857 * clearcoat, 0.0, 1.0)) * (1.0 - F_o) * cc_transmission;
+#else
 	cc_attenuation = (1.0 - clamp(Fr, 0.0, 1.0)) * (1.0 - F_o);
 	cc_diffuse_attenuation = (1.0 - clamp(0.0857 * clearcoat, 0.0, 1.0)) * (1.0 - F_o);
+#endif // LIGHT_CLEARCOAT_ABSORPTION_USED
 	specular_light += cc_specular_ltc * Fr * light_color * light_attenuation_ltc * specular_amount;
 #endif // LIGHT_CLEARCOAT_USED
 
@@ -2001,6 +2059,9 @@ void light_process_spot(uint idx, vec3 vertex, vec3 eye_vec, vec3 normal, vec3 f
 #endif
 #ifdef LIGHT_CLEARCOAT_USED
 		float clearcoat, float clearcoat_roughness, vec3 vertex_normal,
+#ifdef LIGHT_CLEARCOAT_ABSORPTION_USED
+		vec3 clearcoat_tint, float clearcoat_thickness,
+#endif
 #endif
 #ifdef LIGHT_ANISOTROPY_USED
 		vec3 binormal, vec3 tangent, float anisotropy,
@@ -2038,6 +2099,9 @@ void light_process_spot(uint idx, vec3 vertex, vec3 eye_vec, vec3 normal, vec3 f
 #endif
 #ifdef LIGHT_CLEARCOAT_USED
 			clearcoat, clearcoat_roughness, vertex_normal,
+#ifdef LIGHT_CLEARCOAT_ABSORPTION_USED
+			clearcoat_tint, clearcoat_thickness,
+#endif
 #endif
 #ifdef LIGHT_ANISOTROPY_USED
 			binormal, tangent, anisotropy,
@@ -2284,6 +2348,8 @@ void main() {
 	float rim_tint = 0.0;
 	float clearcoat = 0.0;
 	float clearcoat_roughness = 0.0;
+	vec3 clearcoat_tint = vec3(1.0);
+	float clearcoat_thickness = 0.0;
 	float anisotropy = 0.0;
 	vec2 anisotropy_flow = vec2(1.0, 0.0);
 #ifdef PREMUL_ALPHA_USED
@@ -2750,6 +2816,9 @@ void main() {
 #endif
 #ifdef LIGHT_CLEARCOAT_USED
 						clearcoat, clearcoat_roughness, normalize(normal_interp),
+#ifdef LIGHT_CLEARCOAT_ABSORPTION_USED
+						clearcoat_tint, clearcoat_thickness,
+#endif
 #endif
 #ifdef LIGHT_ANISOTROPY_USED
 						binormal, tangent, anisotropy,
@@ -2843,6 +2912,9 @@ void main() {
 #endif
 #ifdef LIGHT_CLEARCOAT_USED
 				clearcoat, clearcoat_roughness, geo_normal,
+#ifdef LIGHT_CLEARCOAT_ABSORPTION_USED
+				clearcoat_tint, clearcoat_thickness,
+#endif
 #endif // LIGHT_CLEARCOAT_USED
 #ifdef LIGHT_ANISOTROPY_USED
 				binormal,
@@ -2869,6 +2941,9 @@ void main() {
 #endif
 #ifdef LIGHT_CLEARCOAT_USED
 				clearcoat, clearcoat_roughness, geo_normal,
+#ifdef LIGHT_CLEARCOAT_ABSORPTION_USED
+				clearcoat_tint, clearcoat_thickness,
+#endif
 #endif // LIGHT_CLEARCOAT_USED
 #ifdef LIGHT_ANISOTROPY_USED
 				binormal, tangent, anisotropy,
@@ -2893,6 +2968,9 @@ void main() {
 #endif
 #ifdef LIGHT_CLEARCOAT_USED
 				clearcoat, clearcoat_roughness, geo_normal,
+#ifdef LIGHT_CLEARCOAT_ABSORPTION_USED
+				clearcoat_tint, clearcoat_thickness,
+#endif
 #endif // LIGHT_CLEARCOAT_USED
 #ifdef LIGHT_ANISOTROPY_USED
 				binormal, tangent, anisotropy,
@@ -2917,6 +2995,9 @@ void main() {
 #endif
 #ifdef LIGHT_CLEARCOAT_USED
 				clearcoat, clearcoat_roughness, geo_normal,
+#ifdef LIGHT_CLEARCOAT_ABSORPTION_USED
+				clearcoat_tint, clearcoat_thickness,
+#endif
 #endif // LIGHT_CLEARCOAT_USED
 #ifdef LIGHT_ANISOTROPY_USED
 				binormal, tangent, anisotropy,
@@ -3186,6 +3267,9 @@ void main() {
 #endif
 #ifdef LIGHT_CLEARCOAT_USED
 				clearcoat, clearcoat_roughness, geo_normal,
+#ifdef LIGHT_CLEARCOAT_ABSORPTION_USED
+				clearcoat_tint, clearcoat_thickness,
+#endif
 #endif // LIGHT_CLEARCOAT_USED
 #ifdef LIGHT_ANISOTROPY_USED
 				binormal,
@@ -3222,6 +3306,9 @@ void main() {
 #endif
 #ifdef LIGHT_CLEARCOAT_USED
 			clearcoat, clearcoat_roughness, geo_normal,
+#ifdef LIGHT_CLEARCOAT_ABSORPTION_USED
+			clearcoat_tint, clearcoat_thickness,
+#endif
 #endif // LIGHT_CLEARCOAT_USED
 #ifdef LIGHT_ANISOTROPY_USED
 			binormal, tangent, anisotropy,
@@ -3252,7 +3339,10 @@ void main() {
 #endif
 #ifdef LIGHT_CLEARCOAT_USED
 			clearcoat, clearcoat_roughness, geo_normal,
-#endif // LIGHT_RIM_USED
+#ifdef LIGHT_CLEARCOAT_ABSORPTION_USED
+			clearcoat_tint, clearcoat_thickness,
+#endif
+#endif // LIGHT_CLEARCOAT_USED
 #ifdef LIGHT_ANISOTROPY_USED
 			binormal, tangent, anisotropy,
 #endif
