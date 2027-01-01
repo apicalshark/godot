@@ -264,6 +264,66 @@ float RendererSceneRender::environment_get_tonemap_agx_contrast(RID p_env) const
 	return environment_storage.environment_get_tonemap_agx_contrast(p_env);
 }
 
+void RendererSceneRender::environment_set_tonemap_advanced(RID p_env, bool p_use_tpdf_dithering, bool p_use_ictcp_highlight_mapping, bool p_auto_exposure_multi_reference) {
+	environment_storage.environment_set_tonemap_advanced(p_env, p_use_tpdf_dithering, p_use_ictcp_highlight_mapping, p_auto_exposure_multi_reference);
+}
+
+bool RendererSceneRender::environment_get_tonemap_use_tpdf_dithering(RID p_env) const {
+	return environment_storage.environment_get_tonemap_use_tpdf_dithering(p_env);
+}
+
+bool RendererSceneRender::environment_get_tonemap_use_ictcp_highlight_mapping(RID p_env) const {
+	return environment_storage.environment_get_tonemap_use_ictcp_highlight_mapping(p_env);
+}
+
+bool RendererSceneRender::environment_get_auto_exposure_use_multi_reference(RID p_env) const {
+	return environment_storage.environment_get_auto_exposure_use_multi_reference(p_env);
+}
+
+void RendererSceneRender::environment_set_glow_karis(RID p_env, bool p_use_karis_dual_filter, float p_karis_scatter) {
+	environment_storage.environment_set_glow_karis(p_env, p_use_karis_dual_filter, p_karis_scatter);
+}
+
+bool RendererSceneRender::environment_get_glow_use_karis_dual_filter(RID p_env) const {
+	return environment_storage.environment_get_glow_use_karis_dual_filter(p_env);
+}
+
+float RendererSceneRender::environment_get_glow_karis_scatter(RID p_env) const {
+	return environment_storage.environment_get_glow_karis_scatter(p_env);
+}
+
+void RendererSceneRender::environment_set_motion_blur(RID p_env, bool p_enable, float p_intensity, float p_shutter_bias, int p_samples) {
+	environment_storage.environment_set_motion_blur(p_env, p_enable, p_intensity, p_shutter_bias, p_samples);
+}
+
+bool RendererSceneRender::environment_get_motion_blur_enabled(RID p_env) const {
+	return environment_storage.environment_get_motion_blur_enabled(p_env);
+}
+
+float RendererSceneRender::environment_get_motion_blur_intensity(RID p_env) const {
+	return environment_storage.environment_get_motion_blur_intensity(p_env);
+}
+
+float RendererSceneRender::environment_get_motion_blur_shutter_bias(RID p_env) const {
+	return environment_storage.environment_get_motion_blur_shutter_bias(p_env);
+}
+
+int RendererSceneRender::environment_get_motion_blur_samples(RID p_env) const {
+	return environment_storage.environment_get_motion_blur_samples(p_env);
+}
+
+void RendererSceneRender::environment_set_chromatic_aberration(RID p_env, bool p_enable, float p_strength) {
+	environment_storage.environment_set_chromatic_aberration(p_env, p_enable, p_strength);
+}
+
+bool RendererSceneRender::environment_get_chromatic_aberration_enabled(RID p_env) const {
+	return environment_storage.environment_get_chromatic_aberration_enabled(p_env);
+}
+
+float RendererSceneRender::environment_get_chromatic_aberration_strength(RID p_env) const {
+	return environment_storage.environment_get_chromatic_aberration_strength(p_env);
+}
+
 RendererEnvironmentStorage::TonemapParameters RendererSceneRender::environment_get_tonemap_parameters(RID p_env, bool p_limit_agx_white, float p_output_max_value) const {
 	return environment_storage.environment_get_tonemap_parameters(p_env, p_limit_agx_white, p_output_max_value);
 }

@@ -2974,6 +2974,8 @@ void RenderingServer::_bind_methods() {
 	BIND_ENUM_CONSTANT(RSE::VIEWPORT_SCREEN_SPACE_AA_DISABLED);
 	BIND_ENUM_CONSTANT(RSE::VIEWPORT_SCREEN_SPACE_AA_FXAA);
 	BIND_ENUM_CONSTANT(RSE::VIEWPORT_SCREEN_SPACE_AA_SMAA);
+	BIND_ENUM_CONSTANT(RSE::VIEWPORT_SCREEN_SPACE_AA_SMAA_S2X);
+	BIND_ENUM_CONSTANT(RSE::VIEWPORT_SCREEN_SPACE_AA_SMAA_4X);
 	BIND_ENUM_CONSTANT(RSE::VIEWPORT_SCREEN_SPACE_AA_MAX);
 
 	BIND_ENUM_CONSTANT(RSE::VIEWPORT_OCCLUSION_BUILD_QUALITY_LOW);
@@ -3082,6 +3084,10 @@ void RenderingServer::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("environment_set_glow", "env", "enable", "levels", "intensity", "strength", "mix", "bloom_threshold", "blend_mode", "hdr_bleed_threshold", "hdr_bleed_scale", "hdr_luminance_cap", "glow_map_strength", "glow_map"), &RenderingServer::environment_set_glow);
 	ClassDB::bind_method(D_METHOD("environment_set_tonemap", "env", "tone_mapper", "exposure", "white"), &RenderingServer::environment_set_tonemap);
 	ClassDB::bind_method(D_METHOD("environment_set_tonemap_agx_contrast", "env", "agx_contrast"), &RenderingServer::environment_set_tonemap_agx_contrast);
+	ClassDB::bind_method(D_METHOD("environment_set_tonemap_advanced", "env", "use_tpdf_dithering", "use_ictcp_highlight_mapping", "auto_exposure_multi_reference"), &RenderingServer::environment_set_tonemap_advanced);
+	ClassDB::bind_method(D_METHOD("environment_set_glow_karis", "env", "use_karis_dual_filter", "karis_scatter"), &RenderingServer::environment_set_glow_karis);
+	ClassDB::bind_method(D_METHOD("environment_set_motion_blur", "env", "enable", "intensity", "shutter_bias", "samples"), &RenderingServer::environment_set_motion_blur);
+	ClassDB::bind_method(D_METHOD("environment_set_chromatic_aberration", "env", "enable", "strength"), &RenderingServer::environment_set_chromatic_aberration);
 	ClassDB::bind_method(D_METHOD("environment_set_adjustment", "env", "enable", "brightness", "contrast", "saturation", "use_1d_color_correction", "color_correction"), &RenderingServer::environment_set_adjustment);
 	ClassDB::bind_method(D_METHOD("environment_set_ssr", "env", "enable", "max_steps", "fade_in", "fade_out", "depth_tolerance"), &RenderingServer::environment_set_ssr);
 	ClassDB::bind_method(D_METHOD("environment_set_ssao", "env", "enable", "radius", "intensity", "power", "detail", "horizon", "sharpness", "light_affect", "ao_channel_affect"), &RenderingServer::environment_set_ssao);
@@ -3138,6 +3144,8 @@ void RenderingServer::_bind_methods() {
 	BIND_ENUM_CONSTANT(RSE::ENV_TONE_MAPPER_FILMIC);
 	BIND_ENUM_CONSTANT(RSE::ENV_TONE_MAPPER_ACES);
 	BIND_ENUM_CONSTANT(RSE::ENV_TONE_MAPPER_AGX);
+	BIND_ENUM_CONSTANT(RSE::ENV_TONE_MAPPER_KHRONOS_PBR_NEUTRAL);
+	BIND_ENUM_CONSTANT(RSE::ENV_TONE_MAPPER_GT_UCHIMURA);
 
 	BIND_ENUM_CONSTANT(RSE::ENV_SSR_ROUGHNESS_QUALITY_DISABLED);
 	BIND_ENUM_CONSTANT(RSE::ENV_SSR_ROUGHNESS_QUALITY_LOW);

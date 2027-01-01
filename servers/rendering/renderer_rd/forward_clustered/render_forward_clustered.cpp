@@ -1860,7 +1860,11 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 	RENDER_TIMESTAMP("Setup 3D Scene");
 
 	bool using_debug_mvs = get_debug_draw_mode() == RSE::VIEWPORT_DEBUG_DRAW_MOTION_VECTORS;
-	bool using_taa = rb->get_use_taa();
+	RSE::ViewportScreenSpaceAA ssaa_mode = rb->get_screen_space_aa();
+	bool using_smaa_s2x_or_4x = ssaa_mode == RSE::VIEWPORT_SCREEN_SPACE_AA_SMAA_S2X || ssaa_mode == RSE::VIEWPORT_SCREEN_SPACE_AA_SMAA_4X;
+	bool using_taa = rb->get_use_taa() && !using_smaa_s2x_or_4x;
+	bool using_motion_blur = !is_reflection_probe && p_render_data->environment.is_valid() && environment_get_motion_blur_enabled(p_render_data->environment);
+	bool using_smaa_4x = !is_reflection_probe && ssaa_mode == RSE::VIEWPORT_SCREEN_SPACE_AA_SMAA_4X && rb->get_view_count() == 1;
 
 	enum {
 		SCALE_NONE,
@@ -1885,7 +1889,7 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 
 	bool using_upscaling = scale_type != SCALE_NONE;
 
-	// check if we need motion vectors
+	// check if we need motion vectors (always generated in basepass, never depth prepass)
 	bool motion_vectors_required;
 	if (using_debug_mvs) {
 		motion_vectors_required = true;
@@ -1894,6 +1898,8 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 	} else if (!is_reflection_probe && using_taa) {
 		motion_vectors_required = true;
 	} else if (!is_reflection_probe && using_upscaling) {
+		motion_vectors_required = true;
+	} else if (using_motion_blur || using_smaa_4x) {
 		motion_vectors_required = true;
 	} else {
 		motion_vectors_required = false;

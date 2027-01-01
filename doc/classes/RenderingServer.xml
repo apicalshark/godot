@@ -1362,6 +1362,15 @@
 				Sets the maximum layer to use if using Canvas background mode.
 			</description>
 		</method>
+		<method name="environment_set_chromatic_aberration">
+			<return type="void" />
+			<param index="0" name="env" type="RID" />
+			<param index="1" name="enable" type="bool" />
+			<param index="2" name="strength" type="float" />
+			<description>
+				Configures post-AA radial chromatic aberration for the specified environment RID. See [member Environment.chromatic_aberration_enabled] and [member Environment.chromatic_aberration_strength] for more details.
+			</description>
+		</method>
 		<method name="environment_set_fog">
 			<return type="void" />
 			<param index="0" name="env" type="RID" />
@@ -1406,6 +1415,26 @@
 			<param index="12" name="glow_map" type="RID" />
 			<description>
 				Configures glow for the specified environment RID. See [code]glow_*[/code] properties in [Environment] for more information.
+			</description>
+		</method>
+		<method name="environment_set_glow_karis">
+			<return type="void" />
+			<param index="0" name="env" type="RID" />
+			<param index="1" name="use_karis_dual_filter" type="bool" />
+			<param index="2" name="karis_scatter" type="float" />
+			<description>
+				Configures the 6-mip Karis-weighted dual-filter bloom pyramid and normalized scatter weight for the specified environment RID. See [member Environment.glow_use_karis_dual_filter] and [member Environment.glow_karis_scatter].
+			</description>
+		</method>
+		<method name="environment_set_motion_blur">
+			<return type="void" />
+			<param index="0" name="env" type="RID" />
+			<param index="1" name="enable" type="bool" />
+			<param index="2" name="intensity" type="float" />
+			<param index="3" name="shutter_bias" type="float" />
+			<param index="4" name="samples" type="int" />
+			<description>
+				Configures three-pass McGuire (2012) tile-based motion blur for the specified environment RID. See [code]motion_blur_*[/code] properties in [Environment] for more information.
 			</description>
 		</method>
 		<method name="environment_set_sdfgi">
@@ -1551,6 +1580,16 @@
 			<param index="1" name="agx_contrast" type="float" />
 			<description>
 				See [member Environment.tonemap_agx_contrast] for more details.
+			</description>
+		</method>
+		<method name="environment_set_tonemap_advanced">
+			<return type="void" />
+			<param index="0" name="env" type="RID" />
+			<param index="1" name="use_tpdf_dithering" type="bool" />
+			<param index="2" name="use_ictcp_highlight_mapping" type="bool" />
+			<param index="3" name="auto_exposure_multi_reference" type="bool" />
+			<description>
+				Configures advanced tonemapping and exposure options (TPDF dithering, [code]ICtCp[/code] luma-chroma highlight display mapping, and 5-reference photometric auto-exposure) for the specified environment RID.
 			</description>
 		</method>
 		<method name="environment_set_volumetric_fog">
@@ -5545,7 +5584,13 @@
 		<constant name="VIEWPORT_SCREEN_SPACE_AA_SMAA" value="2" enum="ViewportScreenSpaceAA">
 			Use subpixel morphological antialiasing. SMAA may produce clearer results than FXAA, but at a slightly higher performance cost.
 		</constant>
-		<constant name="VIEWPORT_SCREEN_SPACE_AA_MAX" value="3" enum="ViewportScreenSpaceAA">
+		<constant name="VIEWPORT_SCREEN_SPACE_AA_SMAA_S2X" value="3" enum="ViewportScreenSpaceAA">
+			Use spatial SMAA with 2x MSAA subsample detection indices. Mutually exclusive with temporal antialiasing (TAA).
+		</constant>
+		<constant name="VIEWPORT_SCREEN_SPACE_AA_SMAA_4X" value="4" enum="ViewportScreenSpaceAA">
+			Use temporal SMAA 4x with synchronized 2-frame diagonal subpixel jitter and finite 2-frame velocity-weighted resolve. Mutually exclusive with TAA; automatically degrades to [constant VIEWPORT_SCREEN_SPACE_AA_SMAA_S2X] when motion vectors are unavailable or in XR multiview stereo.
+		</constant>
+		<constant name="VIEWPORT_SCREEN_SPACE_AA_MAX" value="5" enum="ViewportScreenSpaceAA">
 			Represents the size of the [enum ViewportScreenSpaceAA] enum.
 		</constant>
 		<constant name="VIEWPORT_OCCLUSION_BUILD_QUALITY_LOW" value="0" enum="ViewportOcclusionCullingBuildQuality">
@@ -5839,6 +5884,12 @@
 		</constant>
 		<constant name="ENV_TONE_MAPPER_AGX" value="4" enum="EnvironmentToneMapper">
 			Uses an adjustable film-like tonemapping curve and desaturates bright values for a more realistic appearance. Better than other tonemappers at maintaining the hue of colors as they become brighter. The slowest tonemapping option.
+		</constant>
+		<constant name="ENV_TONE_MAPPER_KHRONOS_PBR_NEUTRAL" value="5" enum="EnvironmentToneMapper">
+			Uses the Khronos PBR Neutral tone mapping operator. Preserves base-color hue and saturation in the mid-tones while smoothly compressing highlights toward white.
+		</constant>
+		<constant name="ENV_TONE_MAPPER_GT_UCHIMURA" value="6" enum="EnvironmentToneMapper">
+			Uses the Gran Turismo (Uchimura 2017) parameterized filmic tone mapping curve with linear midsection and smooth shoulder roll-off.
 		</constant>
 		<constant name="ENV_SSR_ROUGHNESS_QUALITY_DISABLED" value="0" enum="EnvironmentSSRRoughnessQuality">
 			Lowest quality of roughness filter for screen-space reflections. Rough materials will not have blurrier screen-space reflections compared to smooth (non-rough) materials. This is the fastest option.

@@ -276,6 +276,12 @@ void RendererViewport::_configure_3d_render_buffers(Viewport *p_viewport) {
 					break;
 			}
 
+			bool use_smaa_s2x_or_4x = p_viewport->screen_space_aa == RSE::VIEWPORT_SCREEN_SPACE_AA_SMAA_S2X || p_viewport->screen_space_aa == RSE::VIEWPORT_SCREEN_SPACE_AA_SMAA_4X;
+			if (use_smaa_s2x_or_4x && use_taa) {
+				WARN_PRINT_ONCE_ED("SMAA S2x/4x cannot be stacked with unbounded EMA TAA because double temporal feedback causes ghosting and blur. Disabling TAA.");
+				use_taa = false;
+			}
+
 			uint32_t jitter_phase_count = 0;
 			if (scaling_type == RSE::VIEWPORT_SCALING_3D_TYPE_TEMPORAL) {
 				// Implementation has been copied from ffxFsr2GetJitterPhaseCount.
@@ -284,6 +290,9 @@ void RendererViewport::_configure_3d_render_buffers(Viewport *p_viewport) {
 			} else if (use_taa) {
 				// Default jitter count for TAA.
 				jitter_phase_count = 16;
+			} else if (p_viewport->screen_space_aa == RSE::VIEWPORT_SCREEN_SPACE_AA_SMAA_4X && p_viewport->view_count == 1) {
+				// Synchronized 2-frame diagonal subpixel jitter for SMAA 4x.
+				jitter_phase_count = 2;
 			}
 
 			p_viewport->internal_size = Size2(render_width, render_height);
@@ -1148,6 +1157,7 @@ void RendererViewport::_viewport_set_size(Viewport *p_viewport, int p_width, int
 
 bool RendererViewport::_viewport_requires_motion_vectors(Viewport *p_viewport) {
 	return p_viewport->use_taa ||
+			p_viewport->screen_space_aa == RSE::VIEWPORT_SCREEN_SPACE_AA_SMAA_4X ||
 			RSE::scaling_3d_mode_type(p_viewport->scaling_3d_mode) == RSE::VIEWPORT_SCALING_3D_TYPE_TEMPORAL ||
 			p_viewport->debug_draw == RSE::VIEWPORT_DEBUG_DRAW_MOTION_VECTORS || p_viewport->force_motion_vectors;
 }
@@ -1467,7 +1477,16 @@ void RendererViewport::viewport_set_screen_space_aa(RID p_viewport, RSE::Viewpor
 	if (viewport->screen_space_aa == p_mode) {
 		return;
 	}
+	bool motion_vectors_before = _viewport_requires_motion_vectors(viewport);
 	viewport->screen_space_aa = p_mode;
+	if ((p_mode == RSE::VIEWPORT_SCREEN_SPACE_AA_SMAA_S2X || p_mode == RSE::VIEWPORT_SCREEN_SPACE_AA_SMAA_4X) && viewport->use_taa) {
+		WARN_PRINT_ONCE_ED("SMAA S2x/4x cannot be stacked with unbounded EMA TAA because double temporal feedback causes ghosting and blur. Disabling TAA.");
+		viewport->use_taa = false;
+	}
+	bool motion_vectors_after = _viewport_requires_motion_vectors(viewport);
+	if (motion_vectors_before != motion_vectors_after) {
+		num_viewports_with_motion_vectors += motion_vectors_after ? 1 : -1;
+	}
 	_configure_3d_render_buffers(viewport);
 }
 
@@ -1477,6 +1496,11 @@ void RendererViewport::viewport_set_use_taa(RID p_viewport, bool p_use_taa) {
 	if (OS::get_singleton()->get_current_rendering_method() != "forward_plus") {
 		WARN_PRINT_ONCE_ED("TAA is only available when using the Forward+ renderer.");
 		return;
+	}
+
+	if (p_use_taa && (viewport->screen_space_aa == RSE::VIEWPORT_SCREEN_SPACE_AA_SMAA_S2X || viewport->screen_space_aa == RSE::VIEWPORT_SCREEN_SPACE_AA_SMAA_4X)) {
+		WARN_PRINT_ONCE_ED("TAA cannot be enabled while SMAA S2x/4x is active because double temporal feedback causes ghosting and blur.");
+		p_use_taa = false;
 	}
 
 	if (viewport->use_taa == p_use_taa) {

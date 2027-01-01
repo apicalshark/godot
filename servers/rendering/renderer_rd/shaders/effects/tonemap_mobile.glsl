@@ -77,6 +77,11 @@ layout(constant_id = 13) const bool glow_mode_screen = false;
 layout(constant_id = 14) const bool glow_mode_softlight = false;
 layout(constant_id = 15) const bool glow_mode_replace = false;
 layout(constant_id = 16) const bool glow_mode_mix = false;
+layout(constant_id = 17) const bool tonemapper_khronos_pbr_neutral = false;
+layout(constant_id = 18) const bool tonemapper_gt_uchimura = false;
+layout(constant_id = 19) const bool use_tpdf_dithering = false;
+layout(constant_id = 20) const bool use_ictcp_highlight_mapping = false;
+layout(constant_id = 21) const bool use_karis_bloom = false;
 
 layout(push_constant, std430) uniform Params {
 	vec3 bcs;
@@ -93,7 +98,9 @@ layout(push_constant, std430) uniform Params {
 	vec4 tonemapper_params;
 
 	float output_max_value;
-	float pad[3];
+	float karis_scatter;
+	uint frame_index;
+	float pad;
 }
 params;
 
@@ -237,6 +244,127 @@ vec3 tonemap_agx(vec3 color) {
 	return color;
 }
 
+// Khronos PBR Neutral tone mapper.
+vec3 tonemap_khronos_pbr_neutral(vec3 color) {
+	const float start_compression = 0.8 - 0.04;
+	const float desaturation = 0.15;
+
+	float x = min(color.r, min(color.g, color.b));
+	float offset = x < 0.08 ? x - 6.25 * x * x : 0.04;
+	color -= offset;
+
+	float peak = max(color.r, max(color.g, color.b));
+	float ks = start_compression * params.output_max_value;
+	if (peak < ks) {
+		return color;
+	}
+
+	float d = params.output_max_value - ks;
+	float new_peak = params.output_max_value - d * d / (peak + d - ks);
+	color *= new_peak / peak;
+
+	float g = 1.0 - 1.0 / (desaturation * (peak - new_peak) + 1.0);
+	return mix(color, vec3(new_peak), g);
+}
+
+// GT / Uchimura (2017/2018) parametric tone curve.
+vec3 tonemap_gt_uchimura(vec3 color) {
+	const float P = params.tonemapper_params.x;
+	const float S0 = params.tonemapper_params.y;
+	const float S1 = params.tonemapper_params.z;
+	const float CP = params.tonemapper_params.w;
+	const float m = 0.22;
+	const float c = 1.33;
+
+	vec3 w0 = vec3(1.0) - smoothstep(vec3(0.0), vec3(m), color);
+	vec3 w2 = step(vec3(S0), color);
+	vec3 w1 = vec3(1.0) - w0 - w2;
+
+	vec3 T = m * pow(max(color / m, vec3(0.0)), vec3(c));
+	vec3 L = color;
+	vec3 S = vec3(P) - (P - S1) * exp(CP * (color - S0));
+
+	return T * w0 + L * w1 + S * w2;
+}
+
+vec3 pq_oetf(vec3 x) {
+	const float m1 = 0.1593017578125;
+	const float m2 = 78.84375;
+	const float c1 = 0.8359375;
+	const float c2 = 18.8515625;
+	const float c3 = 18.6875;
+	vec3 y = pow(max(x, vec3(0.0)), vec3(m1));
+	return pow((c1 + c2 * y) / (1.0 + c3 * y), vec3(m2));
+}
+
+float pq_oetf_scalar(float x) {
+	const float m1 = 0.1593017578125;
+	const float m2 = 78.84375;
+	const float c1 = 0.8359375;
+	const float c2 = 18.8515625;
+	const float c3 = 18.6875;
+	float y = pow(max(x, 0.0), m1);
+	return pow((c1 + c2 * y) / (1.0 + c3 * y), m2);
+}
+
+vec3 pq_eotf(vec3 x) {
+	const float m1 = 0.1593017578125;
+	const float m2 = 78.84375;
+	const float c1 = 0.8359375;
+	const float c2 = 18.8515625;
+	const float c3 = 18.6875;
+	vec3 p = pow(max(x, vec3(0.0)), vec3(1.0 / m2));
+	return pow(max(p - c1, vec3(0.0)) / max(c2 - c3 * p, vec3(1e-6)), vec3(1.0 / m1));
+}
+
+vec3 rec709_to_ictcp(vec3 rgb) {
+	const mat3 rgb709_to_lms = mat3(
+			vec3(0.41210938, 0.16674805, 0.02416992),
+			vec3(0.52392578, 0.72045898, 0.07543945),
+			vec3(0.06396484, 0.11279297, 0.90039062));
+	vec3 lms = max(rgb709_to_lms * rgb, vec3(0.0)) * 0.01;
+	vec3 lms_pq = pq_oetf(lms);
+
+	const mat3 lms_to_ictcp = mat3(
+			vec3(0.5, 1.61376953, 4.37817383),
+			vec3(0.5, -3.32348633, -4.24560547),
+			vec3(0.0, 1.70971680, -0.13256836));
+	return lms_to_ictcp * lms_pq;
+}
+
+vec3 ictcp_to_rec709(vec3 ictcp) {
+	const mat3 ictcp_to_lms = mat3(
+			vec3(1.0, 1.0, 1.0),
+			vec3(0.00860904, -0.00860904, 0.56003134),
+			vec3(0.11102963, -0.11102963, -0.32062717));
+	vec3 lms_pq = ictcp_to_lms * ictcp;
+	vec3 lms = pq_eotf(lms_pq) * 100.0;
+
+	const mat3 lms_to_rgb709 = mat3(
+			vec3(3.43660669, -0.79132956, -0.02594990),
+			vec3(-2.50645212, 1.98360045, -0.09891371),
+			vec3(0.06984542, -0.19227090, 1.12486361));
+	return max(lms_to_rgb709 * lms, vec3(0.0));
+}
+
+vec3 apply_ictcp_highlight_mapping(vec3 color_in, vec3 color_tonemapped) {
+	const float l = 0.003;
+	vec3 ictcp_in = rec709_to_ictcp(max(color_in, vec3(0.0)));
+	vec3 ictcp_tm = rec709_to_ictcp(max(color_tonemapped, vec3(0.0)));
+
+	float i_max = pq_oetf_scalar(params.output_max_value * 0.01);
+	float headroom = max(i_max - ictcp_tm.x, 0.0);
+	float desat_factor = headroom / (headroom + l);
+
+	vec2 chroma_in = ictcp_in.yz;
+	vec2 chroma_tm = ictcp_tm.yz;
+	float len_in = length(chroma_in);
+	float len_tm = length(chroma_tm);
+	vec2 chroma_out = (len_in > 1e-5) ? (chroma_in * (min(len_in, len_tm) / len_in) * desat_factor) : vec2(0.0);
+
+	return ictcp_to_rec709(vec3(ictcp_tm.x, chroma_out));
+}
+
 vec3 linear_to_srgb(vec3 color) {
 	const vec3 a = vec3(0.055f);
 	return mix((vec3(1.0f) + a) * pow(color.rgb, vec3(1.0f / 2.4f)) - a, 12.92f * color.rgb, lessThan(color.rgb, vec3(0.0031308f)));
@@ -255,16 +383,27 @@ vec3 apply_tonemapping(vec3 color) { // inputs are LINEAR
 	// Ensure color values passed to tonemappers are positive.
 	// They can be negative in the case of negative lights, which leads to undesired behavior.
 	color = max(vec3(0.0), color);
+	vec3 mapped;
 
 	if (tonemapper_reinhard) {
-		return tonemap_reinhard(color);
+		mapped = tonemap_reinhard(color);
 	} else if (tonemapper_filmic) {
-		return tonemap_filmic(color);
+		mapped = tonemap_filmic(color);
 	} else if (tonemapper_aces) {
-		return tonemap_aces(color);
+		mapped = tonemap_aces(color);
+	} else if (tonemapper_khronos_pbr_neutral) {
+		mapped = tonemap_khronos_pbr_neutral(color);
+	} else if (tonemapper_gt_uchimura) {
+		mapped = tonemap_gt_uchimura(color);
 	} else { // tonemapper_agx
-		return tonemap_agx(color);
+		mapped = tonemap_agx(color);
 	}
+
+	if (use_ictcp_highlight_mapping) {
+		mapped = apply_ictcp_highlight_mapping(color, mapped);
+	}
+
+	return mapped;
 }
 
 #ifdef USE_MULTIVIEW
@@ -350,6 +489,19 @@ vec3 screen_space_dither(vec2 frag_coord, float bit_alignment_diviser) {
 	return (dither.rgb - 0.5) / bit_alignment_diviser;
 }
 
+float interleaved_gradient_noise(vec2 pos) {
+	const vec3 magic = vec3(0.06711056, 0.00583715, 52.9829189);
+	return fract(magic.z * fract(dot(pos, magic.xy)));
+}
+
+vec3 tpdf_dither(vec2 frag_coord, float bit_alignment_divisor, uint frame_index) {
+	vec2 temporal = vec2(float(frame_index & 63u) * 5.588238, float(frame_index & 63u) * 7.131943);
+	vec2 p = frag_coord + temporal;
+	float r0 = interleaved_gradient_noise(p);
+	float r1 = interleaved_gradient_noise(p + vec2(47.0, 17.0));
+	return vec3(r0 - r1) / bit_alignment_divisor;
+}
+
 void main() {
 #ifdef SUBPASS
 	// SUBPASS and USE_MULTIVIEW can be combined but in that case we're already reading from the correct layer
@@ -372,16 +524,25 @@ void main() {
 
 #ifndef SUBPASS
 	// Pre-tonemap glow.
-	if (use_glow && !glow_mode_softlight) {
-		vec3 glow = gather_glow() * params.glow_intensity;
-		if (use_glow_map) {
-			glow = mix(glow, texture(glow_map, uv_interp).rgb * glow, params.glow_map_strength);
-		}
+	if (use_glow) {
+		if (use_karis_bloom) {
+			vec3 glow = gather_glow();
+			if (use_glow_map) {
+				glow = mix(glow, texture(glow_map, uv_interp).rgb * glow, params.glow_map_strength);
+			}
+			float beta = clamp(params.karis_scatter, 0.03, 0.08);
+			color.rgb = mix(color.rgb, glow, beta);
+		} else if (!glow_mode_softlight) {
+			vec3 glow = gather_glow() * params.glow_intensity;
+			if (use_glow_map) {
+				glow = mix(glow, texture(glow_map, uv_interp).rgb * glow, params.glow_map_strength);
+			}
 
-		if (glow_mode_mix) {
-			color.rgb = color.rgb * (1.0 - params.glow_intensity) + glow;
-		} else {
-			color.rgb = apply_glow(color.rgb, glow, params.white);
+			if (glow_mode_mix) {
+				color.rgb = color.rgb * (1.0 - params.glow_intensity) + glow;
+			} else {
+				color.rgb = apply_glow(color.rgb, glow, params.white);
+			}
 		}
 	}
 #endif
@@ -393,7 +554,7 @@ void main() {
 #ifndef SUBPASS
 	// Post-tonemap glow.
 
-	if (use_glow && glow_mode_softlight) {
+	if (use_glow && !use_karis_bloom && glow_mode_softlight) {
 		// Apply soft light after tonemapping to mitigate the issue of discontinuity
 		// at 1.0 and higher. This makes the issue only appear with HDR output that
 		// can exceed a 1.0 output value.
@@ -451,10 +612,18 @@ void main() {
 	// Otherwise, we're adding noise to an already-quantized image.
 	if (deband_8_bit) {
 		// Divide by 255 to align to 8-bit quantization.
-		color.rgb += screen_space_dither(gl_FragCoord.xy, 255.0);
+		if (use_tpdf_dithering) {
+			color.rgb += tpdf_dither(gl_FragCoord.xy, 255.0, params.frame_index);
+		} else {
+			color.rgb += screen_space_dither(gl_FragCoord.xy, 255.0);
+		}
 	} else if (deband_10_bit) {
 		// Divide by 1023 to align to 10-bit quantization.
-		color.rgb += screen_space_dither(gl_FragCoord.xy, 1023.0);
+		if (use_tpdf_dithering) {
+			color.rgb += tpdf_dither(gl_FragCoord.xy, 1023.0, params.frame_index);
+		} else {
+			color.rgb += screen_space_dither(gl_FragCoord.xy, 1023.0);
+		}
 	}
 
 	frag_color = color;

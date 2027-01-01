@@ -31,6 +31,7 @@
 #pragma once
 
 #include "servers/rendering/renderer_rd/pipeline_cache_rd.h"
+#include "servers/rendering/renderer_rd/shaders/effects/chromatic_aberration.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/effects/fxaa.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/effects/tonemap.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/effects/tonemap_mobile.glsl.gen.h"
@@ -75,6 +76,10 @@ private:
 		TONEMAP_FLAG_USE_COLOR_CORRECTION = (1 << 3),
 		TONEMAP_FLAG_USE_8_BIT_DEBANDING = (1 << 4),
 		TONEMAP_FLAG_CONVERT_TO_SRGB = (1 << 5),
+		TONEMAP_FLAG_USE_10_BIT_DEBANDING = (1 << 6),
+		TONEMAP_FLAG_USE_TPDF_DITHERING = (1 << 7),
+		TONEMAP_FLAG_USE_ICTCP_HIGHLIGHT_MAPPING = (1 << 8),
+		TONEMAP_FLAG_USE_KARIS_BLOOM = (1 << 9),
 	};
 
 	enum FlagsMobile {
@@ -97,7 +102,13 @@ private:
 		TONEMAP_MOBILE_FLAG_GLOW_MODE_SOFTLIGHT = (1 << 14),
 		TONEMAP_MOBILE_FLAG_GLOW_MODE_REPLACE = (1 << 15),
 		TONEMAP_MOBILE_FLAG_GLOW_MODE_MIX = (1 << 16),
-		TONEMAP_MOBILE_ADRENO_BUG = (1 << 17), // Needs to be last so we force the pipeline cache to specify specializations for all variants.
+
+		TONEMAP_MOBILE_FLAG_TONEMAPPER_KHRONOS_PBR_NEUTRAL = (1 << 17),
+		TONEMAP_MOBILE_FLAG_TONEMAPPER_GT_UCHIMURA = (1 << 18),
+		TONEMAP_MOBILE_FLAG_USE_TPDF_DITHERING = (1 << 19),
+		TONEMAP_MOBILE_FLAG_USE_ICTCP_HIGHLIGHT_MAPPING = (1 << 20),
+		TONEMAP_MOBILE_FLAG_USE_KARIS_BLOOM = (1 << 21),
+		TONEMAP_MOBILE_ADRENO_BUG = (1 << 22), // Needs to be last so we force the pipeline cache to specify specializations for all variants.
 	};
 
 	enum FXAAMode {
@@ -110,6 +121,7 @@ private:
 
 	enum FXAAFlags {
 		FXAA_FLAG_USE_8_BIT_DEBANDING = (1 << 0),
+		FXAA_FLAG_USE_TPDF_DITHERING = (1 << 1),
 	};
 
 	struct FXAAPushConstant {
@@ -118,6 +130,28 @@ private:
 		float output_max_value;
 
 		uint32_t flags;
+		uint32_t frame_index;
+		uint32_t pad[2];
+	};
+
+	enum ChromaticAberrationMode {
+		CA_MODE_NORMAL,
+		CA_MODE_MULTIVIEW,
+		CA_MODE_MAX,
+	};
+
+	enum ChromaticAberrationFlags {
+		CA_FLAG_USE_8_BIT_DEBANDING = (1 << 0),
+		CA_FLAG_USE_10_BIT_DEBANDING = (1 << 1),
+		CA_FLAG_USE_TPDF_DITHERING = (1 << 2),
+	};
+
+	struct ChromaticAberrationPushConstant {
+		float pixel_size[2];
+		float strength;
+		uint32_t flags;
+
+		uint32_t frame_index;
 		uint32_t pad[3];
 	};
 
@@ -142,6 +176,10 @@ private:
 		float luminance_multiplier; //  4 - 96
 
 		float tonemapper_params[4]; //  16 - 112
+
+		float karis_scatter; //  4 - 116
+		uint32_t frame_index; //  4 - 120
+		float pad[2]; //  8 - 128
 	};
 
 	struct TonemapPushConstantMobile {
@@ -158,7 +196,9 @@ private:
 
 		float tonemapper_params[4]; //  16 - 64
 		float output_max_value; //  4 - 68
-		float pad[3]; //  12 - 80
+		float karis_scatter; //  4 - 72
+		uint32_t frame_index; //  4 - 76
+		float pad; //  4 - 80
 	};
 
 	/* tonemap actually writes to a framebuffer, which is
@@ -185,6 +225,13 @@ private:
 		RID shader_version;
 		PipelineCacheRD pipelines[FXAA_MODE_MAX];
 	} fxaa_data;
+
+	struct ChromaticAberration {
+		ChromaticAberrationPushConstant push_constant;
+		ChromaticAberrationShaderRD shader;
+		RID shader_version;
+		PipelineCacheRD pipelines[CA_MODE_MAX];
+	} ca_data;
 
 public:
 	ToneMapper(bool p_use_mobile_version);
@@ -233,6 +280,11 @@ public:
 		bool bilinear_filtering = true;
 
 		bool convert_to_srgb = false;
+		bool use_tpdf_dithering = false;
+		bool use_ictcp_highlight_mapping = false;
+		bool use_karis_bloom = false;
+		float karis_scatter = 0.04f;
+		uint32_t frame_index = 0;
 	};
 
 	struct FXAASettings {
@@ -241,13 +293,25 @@ public:
 		float subpixel_quality = 0.35f;
 		float max_value = 1.0f;
 		bool use_debanding = false;
+		bool use_tpdf_dithering = false;
 		bool using_hdr = false;
+		uint32_t frame_index = 0;
+	};
+
+	struct ChromaticAberrationSettings {
+		Vector2i texture_size;
+		uint32_t view_count = 1;
+		float strength = 0.0f;
+		TonemapSettings::DebandingMode debanding_mode = TonemapSettings::DEBANDING_MODE_DISABLED;
+		bool use_tpdf_dithering = false;
+		uint32_t frame_index = 0;
 	};
 
 	void tonemapper(RID p_source_color, RID p_dst_framebuffer, const TonemapSettings &p_settings);
 	void tonemapper_mobile(RID p_source_color, RID p_dst_framebuffer, const TonemapSettings &p_settings);
 	void tonemapper_subpass(RD::DrawListID p_subpass_draw_list, RID p_source_color, RD::FramebufferFormatID p_dst_format_id, const TonemapSettings &p_settings);
 	void fxaa(RID p_source_color, RID p_dst_framebuffer, const FXAASettings &p_settings);
+	void chromatic_aberration(RID p_source_color, RID p_dst_framebuffer, const ChromaticAberrationSettings &p_settings);
 };
 
 } // namespace RendererRD

@@ -62,13 +62,14 @@ layout(set = 1, binding = 0) uniform sampler2D blend_tex;
 
 layout(location = 0) out vec4 out_color;
 
-#define FLAG_USE_8_BIT_DEBANDING (1 << 0)
-#define FLAG_USE_10_BIT_DEBANDING (1 << 1)
+#define FLAG_USE_8_BIT_DEBANDING (1u << 0)
+#define FLAG_USE_10_BIT_DEBANDING (1u << 1)
+#define FLAG_USE_TPDF_DITHERING (1u << 2)
 
 layout(push_constant, std430) uniform Params {
 	vec2 inv_size;
 	uint use_debanding;
-	float pad;
+	uint frame_index;
 }
 params;
 
@@ -113,6 +114,19 @@ vec3 screen_space_dither(vec2 frag_coord, float bit_alignment_diviser) {
 	return (dither.rgb - 0.5) / bit_alignment_diviser;
 }
 
+float interleaved_gradient_noise(vec2 pos) {
+	const vec3 magic = vec3(0.06711056, 0.00583715, 52.9829189);
+	return fract(magic.z * fract(dot(pos, magic.xy)));
+}
+
+vec3 tpdf_dither(vec2 frag_coord, float bit_alignment_divisor, uint frame_index) {
+	vec2 temporal = vec2(float(frame_index & 63u) * 5.588238, float(frame_index & 63u) * 7.131943);
+	vec2 p = frag_coord + temporal;
+	float r0 = interleaved_gradient_noise(p);
+	float r1 = interleaved_gradient_noise(p + vec2(47.0, 17.0));
+	return vec3(r0 - r1) / bit_alignment_divisor;
+}
+
 void main() {
 	vec4 a;
 	a.x = texture(blend_tex, offset.xy).a;
@@ -138,8 +152,18 @@ void main() {
 		out_color.rgb = linear_to_srgb(out_color.rgb);
 		out_color.a = texture(color_tex, tex_coord).a;
 	}
-	if (bool(params.use_debanding)) {
+	if (bool(params.use_debanding & FLAG_USE_8_BIT_DEBANDING)) {
 		// Divide by 255 to align to 8-bit quantization.
-		out_color.rgb += screen_space_dither(gl_FragCoord.xy, 255.0);
+		if (bool(params.use_debanding & FLAG_USE_TPDF_DITHERING)) {
+			out_color.rgb += tpdf_dither(gl_FragCoord.xy, 255.0, params.frame_index);
+		} else {
+			out_color.rgb += screen_space_dither(gl_FragCoord.xy, 255.0);
+		}
+	} else if (bool(params.use_debanding & FLAG_USE_10_BIT_DEBANDING)) {
+		if (bool(params.use_debanding & FLAG_USE_TPDF_DITHERING)) {
+			out_color.rgb += tpdf_dither(gl_FragCoord.xy, 1023.0, params.frame_index);
+		} else {
+			out_color.rgb += screen_space_dither(gl_FragCoord.xy, 1023.0);
+		}
 	}
 }

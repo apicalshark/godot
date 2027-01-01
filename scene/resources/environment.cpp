@@ -258,6 +258,137 @@ void Environment::_update_tonemap() {
 			tone_mapper == TONE_MAPPER_AGX ? tonemap_agx_white : tonemap_white);
 }
 
+void Environment::set_tonemap_use_tpdf_dithering(bool p_enable) {
+	tonemap_use_tpdf_dithering = p_enable;
+	_update_tonemap_advanced();
+}
+
+bool Environment::is_tonemap_using_tpdf_dithering() const {
+	return tonemap_use_tpdf_dithering;
+}
+
+void Environment::set_tonemap_use_ictcp_highlight_mapping(bool p_enable) {
+	tonemap_use_ictcp_highlight_mapping = p_enable;
+	_update_tonemap_advanced();
+}
+
+bool Environment::is_tonemap_using_ictcp_highlight_mapping() const {
+	return tonemap_use_ictcp_highlight_mapping;
+}
+
+void Environment::set_auto_exposure_use_multi_reference(bool p_enable) {
+	auto_exposure_use_multi_reference = p_enable;
+	_update_tonemap_advanced();
+}
+
+bool Environment::is_auto_exposure_using_multi_reference() const {
+	return auto_exposure_use_multi_reference;
+}
+
+void Environment::_update_tonemap_advanced() {
+	RS::get_singleton()->environment_set_tonemap_advanced(
+			environment,
+			tonemap_use_tpdf_dithering,
+			tonemap_use_ictcp_highlight_mapping,
+			auto_exposure_use_multi_reference);
+}
+
+void Environment::set_glow_use_karis_dual_filter(bool p_enable) {
+	glow_use_karis_dual_filter = p_enable;
+	_update_glow_karis();
+	notify_property_list_changed();
+}
+
+bool Environment::is_glow_using_karis_dual_filter() const {
+	return glow_use_karis_dual_filter;
+}
+
+void Environment::set_glow_karis_scatter(float p_scatter) {
+	glow_karis_scatter = CLAMP(p_scatter, 0.03f, 0.08f);
+	_update_glow_karis();
+}
+
+float Environment::get_glow_karis_scatter() const {
+	return glow_karis_scatter;
+}
+
+void Environment::_update_glow_karis() {
+	RS::get_singleton()->environment_set_glow_karis(
+			environment,
+			glow_use_karis_dual_filter,
+			glow_karis_scatter);
+}
+
+void Environment::set_motion_blur_enabled(bool p_enabled) {
+	motion_blur_enabled = p_enabled;
+	_update_motion_blur();
+}
+
+bool Environment::is_motion_blur_enabled() const {
+	return motion_blur_enabled;
+}
+
+void Environment::set_motion_blur_intensity(float p_intensity) {
+	motion_blur_intensity = CLAMP(p_intensity, 0.0f, 2.0f);
+	_update_motion_blur();
+}
+
+float Environment::get_motion_blur_intensity() const {
+	return motion_blur_intensity;
+}
+
+void Environment::set_motion_blur_shutter_bias(float p_bias) {
+	motion_blur_shutter_bias = CLAMP(p_bias, -0.5f, 0.5f);
+	_update_motion_blur();
+}
+
+float Environment::get_motion_blur_shutter_bias() const {
+	return motion_blur_shutter_bias;
+}
+
+void Environment::set_motion_blur_samples(int p_samples) {
+	motion_blur_samples = CLAMP(p_samples, 5, 31);
+	_update_motion_blur();
+}
+
+int Environment::get_motion_blur_samples() const {
+	return motion_blur_samples;
+}
+
+void Environment::_update_motion_blur() {
+	RS::get_singleton()->environment_set_motion_blur(
+			environment,
+			motion_blur_enabled,
+			motion_blur_intensity,
+			motion_blur_shutter_bias,
+			motion_blur_samples);
+}
+
+void Environment::set_chromatic_aberration_enabled(bool p_enabled) {
+	chromatic_aberration_enabled = p_enabled;
+	_update_chromatic_aberration();
+}
+
+bool Environment::is_chromatic_aberration_enabled() const {
+	return chromatic_aberration_enabled;
+}
+
+void Environment::set_chromatic_aberration_strength(float p_strength) {
+	chromatic_aberration_strength = CLAMP(p_strength, 0.0f, 4.0f);
+	_update_chromatic_aberration();
+}
+
+float Environment::get_chromatic_aberration_strength() const {
+	return chromatic_aberration_strength;
+}
+
+void Environment::_update_chromatic_aberration() {
+	RS::get_singleton()->environment_set_chromatic_aberration(
+			environment,
+			chromatic_aberration_enabled,
+			chromatic_aberration_strength);
+}
+
 // SSR
 
 void Environment::set_ssr_enabled(bool p_enabled) {
@@ -1147,7 +1278,7 @@ void Environment::_validate_property(PropertyInfo &p_property) const {
 	}
 
 	if (p_property.name == "tonemap_white") {
-		if (tone_mapper == TONE_MAPPER_LINEAR || tone_mapper == TONE_MAPPER_AGX) {
+		if (tone_mapper == TONE_MAPPER_LINEAR || tone_mapper == TONE_MAPPER_AGX || tone_mapper == TONE_MAPPER_KHRONOS_PBR_NEUTRAL || tone_mapper == TONE_MAPPER_GT_UCHIMURA) {
 			p_property.usage = PROPERTY_USAGE_NO_EDITOR;
 		}
 		return;
@@ -1312,13 +1443,22 @@ void Environment::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_tonemap_agx_white"), &Environment::get_tonemap_agx_white);
 	ClassDB::bind_method(D_METHOD("set_tonemap_agx_contrast", "contrast"), &Environment::set_tonemap_agx_contrast);
 	ClassDB::bind_method(D_METHOD("get_tonemap_agx_contrast"), &Environment::get_tonemap_agx_contrast);
+	ClassDB::bind_method(D_METHOD("set_tonemap_use_tpdf_dithering", "enable"), &Environment::set_tonemap_use_tpdf_dithering);
+	ClassDB::bind_method(D_METHOD("is_tonemap_using_tpdf_dithering"), &Environment::is_tonemap_using_tpdf_dithering);
+	ClassDB::bind_method(D_METHOD("set_tonemap_use_ictcp_highlight_mapping", "enable"), &Environment::set_tonemap_use_ictcp_highlight_mapping);
+	ClassDB::bind_method(D_METHOD("is_tonemap_using_ictcp_highlight_mapping"), &Environment::is_tonemap_using_ictcp_highlight_mapping);
+	ClassDB::bind_method(D_METHOD("set_auto_exposure_use_multi_reference", "enable"), &Environment::set_auto_exposure_use_multi_reference);
+	ClassDB::bind_method(D_METHOD("is_auto_exposure_using_multi_reference"), &Environment::is_auto_exposure_using_multi_reference);
 
 	ADD_GROUP("Tonemap", "tonemap_");
-	ADD_PROPERTY(PropertyInfo(Variant::INT, "tonemap_mode", PROPERTY_HINT_ENUM, "Linear,Reinhard,Filmic,ACES,AgX"), "set_tonemapper", "get_tonemapper");
+	ADD_PROPERTY(PropertyInfo(Variant::INT, "tonemap_mode", PROPERTY_HINT_ENUM, "Linear,Reinhard,Filmic,ACES,AgX,Khronos PBR Neutral,GT / Uchimura"), "set_tonemapper", "get_tonemapper");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "tonemap_exposure", PROPERTY_HINT_RANGE, "0,4,0.01,or_greater"), "set_tonemap_exposure", "get_tonemap_exposure");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "tonemap_white", PROPERTY_HINT_RANGE, "1,16,0.01,or_greater"), "set_tonemap_white", "get_tonemap_white");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "tonemap_agx_white", PROPERTY_HINT_RANGE, "2,16.5,0.01,or_greater"), "set_tonemap_agx_white", "get_tonemap_agx_white");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "tonemap_agx_contrast", PROPERTY_HINT_RANGE, "1.0,2.0,0.01,or_greater"), "set_tonemap_agx_contrast", "get_tonemap_agx_contrast");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "tonemap_use_tpdf_dithering"), "set_tonemap_use_tpdf_dithering", "is_tonemap_using_tpdf_dithering");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "tonemap_use_ictcp_highlight_mapping"), "set_tonemap_use_ictcp_highlight_mapping", "is_tonemap_using_ictcp_highlight_mapping");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "tonemap_auto_exposure_multi_reference"), "set_auto_exposure_use_multi_reference", "is_auto_exposure_using_multi_reference");
 
 	// SSR
 
@@ -1461,9 +1601,15 @@ void Environment::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_glow_map_strength"), &Environment::get_glow_map_strength);
 	ClassDB::bind_method(D_METHOD("set_glow_map", "mode"), &Environment::set_glow_map);
 	ClassDB::bind_method(D_METHOD("get_glow_map"), &Environment::get_glow_map);
+	ClassDB::bind_method(D_METHOD("set_glow_use_karis_dual_filter", "enable"), &Environment::set_glow_use_karis_dual_filter);
+	ClassDB::bind_method(D_METHOD("is_glow_using_karis_dual_filter"), &Environment::is_glow_using_karis_dual_filter);
+	ClassDB::bind_method(D_METHOD("set_glow_karis_scatter", "scatter"), &Environment::set_glow_karis_scatter);
+	ClassDB::bind_method(D_METHOD("get_glow_karis_scatter"), &Environment::get_glow_karis_scatter);
 
 	ADD_GROUP("Glow", "glow_");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "glow_enabled", PROPERTY_HINT_GROUP_ENABLE), "set_glow_enabled", "is_glow_enabled");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "glow_use_karis_dual_filter"), "set_glow_use_karis_dual_filter", "is_glow_using_karis_dual_filter");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "glow_karis_scatter", PROPERTY_HINT_RANGE, "0.03,0.08,0.001"), "set_glow_karis_scatter", "get_glow_karis_scatter");
 	ADD_PROPERTYI(PropertyInfo(Variant::FLOAT, "glow_levels/1", PROPERTY_HINT_RANGE, "0,16,0.01,or_greater"), "set_glow_level", "get_glow_level", 0);
 	ADD_PROPERTYI(PropertyInfo(Variant::FLOAT, "glow_levels/2", PROPERTY_HINT_RANGE, "0,16,0.01,or_greater"), "set_glow_level", "get_glow_level", 1);
 	ADD_PROPERTYI(PropertyInfo(Variant::FLOAT, "glow_levels/3", PROPERTY_HINT_RANGE, "0,16,0.01,or_greater"), "set_glow_level", "get_glow_level", 2);
@@ -1598,6 +1744,34 @@ void Environment::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "adjustment_saturation", PROPERTY_HINT_RANGE, "0.0,2.0,0.01,or_less,or_greater"), "set_adjustment_saturation", "get_adjustment_saturation");
 	ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "adjustment_color_correction", PROPERTY_HINT_RESOURCE_TYPE, "Texture2D,Texture3D"), "set_adjustment_color_correction", "get_adjustment_color_correction");
 
+	// Motion Blur
+
+	ClassDB::bind_method(D_METHOD("set_motion_blur_enabled", "enabled"), &Environment::set_motion_blur_enabled);
+	ClassDB::bind_method(D_METHOD("is_motion_blur_enabled"), &Environment::is_motion_blur_enabled);
+	ClassDB::bind_method(D_METHOD("set_motion_blur_intensity", "intensity"), &Environment::set_motion_blur_intensity);
+	ClassDB::bind_method(D_METHOD("get_motion_blur_intensity"), &Environment::get_motion_blur_intensity);
+	ClassDB::bind_method(D_METHOD("set_motion_blur_shutter_bias", "shutter_bias"), &Environment::set_motion_blur_shutter_bias);
+	ClassDB::bind_method(D_METHOD("get_motion_blur_shutter_bias"), &Environment::get_motion_blur_shutter_bias);
+	ClassDB::bind_method(D_METHOD("set_motion_blur_samples", "samples"), &Environment::set_motion_blur_samples);
+	ClassDB::bind_method(D_METHOD("get_motion_blur_samples"), &Environment::get_motion_blur_samples);
+
+	ADD_GROUP("Motion Blur", "motion_blur_");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "motion_blur_enabled", PROPERTY_HINT_GROUP_ENABLE), "set_motion_blur_enabled", "is_motion_blur_enabled");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "motion_blur_intensity", PROPERTY_HINT_RANGE, "0.0,2.0,0.01"), "set_motion_blur_intensity", "get_motion_blur_intensity");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "motion_blur_shutter_bias", PROPERTY_HINT_RANGE, "-0.5,0.5,0.01"), "set_motion_blur_shutter_bias", "get_motion_blur_shutter_bias");
+	ADD_PROPERTY(PropertyInfo(Variant::INT, "motion_blur_samples", PROPERTY_HINT_RANGE, "5,31,2"), "set_motion_blur_samples", "get_motion_blur_samples");
+
+	// Post-AA Chromatic Aberration
+
+	ClassDB::bind_method(D_METHOD("set_chromatic_aberration_enabled", "enabled"), &Environment::set_chromatic_aberration_enabled);
+	ClassDB::bind_method(D_METHOD("is_chromatic_aberration_enabled"), &Environment::is_chromatic_aberration_enabled);
+	ClassDB::bind_method(D_METHOD("set_chromatic_aberration_strength", "strength"), &Environment::set_chromatic_aberration_strength);
+	ClassDB::bind_method(D_METHOD("get_chromatic_aberration_strength"), &Environment::get_chromatic_aberration_strength);
+
+	ADD_GROUP("Chromatic Aberration", "chromatic_aberration_");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "chromatic_aberration_enabled", PROPERTY_HINT_GROUP_ENABLE), "set_chromatic_aberration_enabled", "is_chromatic_aberration_enabled");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "chromatic_aberration_strength", PROPERTY_HINT_RANGE, "0.0,4.0,0.05"), "set_chromatic_aberration_strength", "get_chromatic_aberration_strength");
+
 	// Constants
 
 	BIND_ENUM_CONSTANT(BG_CLEAR_COLOR);
@@ -1622,6 +1796,8 @@ void Environment::_bind_methods() {
 	BIND_ENUM_CONSTANT(TONE_MAPPER_FILMIC);
 	BIND_ENUM_CONSTANT(TONE_MAPPER_ACES);
 	BIND_ENUM_CONSTANT(TONE_MAPPER_AGX);
+	BIND_ENUM_CONSTANT(TONE_MAPPER_KHRONOS_PBR_NEUTRAL);
+	BIND_ENUM_CONSTANT(TONE_MAPPER_GT_UCHIMURA);
 
 	BIND_ENUM_CONSTANT(GLOW_BLEND_MODE_ADDITIVE);
 	BIND_ENUM_CONSTANT(GLOW_BLEND_MODE_SCREEN);
@@ -1653,11 +1829,15 @@ Environment::Environment() {
 
 	_update_ambient_light();
 	_update_tonemap();
+	_update_tonemap_advanced();
 	_update_ssr();
 	_update_ssao();
 	_update_ssil();
 	_update_sdfgi();
 	_update_glow();
+	_update_glow_karis();
+	_update_motion_blur();
+	_update_chromatic_aberration();
 	_update_fog();
 	_update_adjustment();
 	_update_volumetric_fog();

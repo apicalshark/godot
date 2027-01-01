@@ -56,6 +56,14 @@ public:
 			float awp_slope;
 			float awp_w;
 		};
+
+		// GT / Uchimura:
+		struct {
+			float gt_p;
+			float gt_s0;
+			float gt_s1;
+			float gt_cp;
+		};
 	};
 
 private:
@@ -83,11 +91,14 @@ private:
 		int camera_feed_id = 0;
 
 		// Tonemap
-		RSE::EnvironmentToneMapper tone_mapper;
+		RSE::EnvironmentToneMapper tone_mapper = RSE::ENV_TONE_MAPPER_LINEAR;
 		float exposure = 1.0;
 		float white = 1.0;
 		float tonemap_agx_contrast = 1.25; // Default to approximately Blender's AgX contrast
 		float max_value = 1.0;
+		bool tonemap_use_tpdf_dithering = false;
+		bool tonemap_use_ictcp_highlight_mapping = false;
+		bool auto_exposure_use_multi_reference = false;
 
 		// Fog
 		bool fog_enabled = false;
@@ -134,6 +145,18 @@ private:
 		float glow_hdr_bleed_scale = 2.0;
 		float glow_map_strength = 0.0f; // 1.0f in GLES3 ??
 		RID glow_map;
+		bool glow_use_karis_dual_filter = false;
+		float glow_karis_scatter = 0.05f;
+
+		// Motion Blur (McGuire 2012 tile-based reconstruction)
+		bool motion_blur_enabled = false;
+		float motion_blur_intensity = 0.5f;
+		float motion_blur_shutter_bias = 0.0f;
+		int motion_blur_samples = 11;
+
+		// Post-AA Chromatic Aberration
+		bool chromatic_aberration_enabled = false;
+		float chromatic_aberration_strength = 0.0f;
 
 		// SSR
 		bool ssr_enabled = false;
@@ -231,6 +254,10 @@ public:
 	float environment_get_white(RID p_env, bool p_limit_agx_white, float p_output_max_value) const;
 	void environment_set_tonemap_agx_contrast(RID p_env, float p_agx_contrast);
 	float environment_get_tonemap_agx_contrast(RID p_env) const;
+	void environment_set_tonemap_advanced(RID p_env, bool p_use_tpdf_dithering, bool p_use_ictcp_highlight_mapping, bool p_auto_exposure_multi_reference);
+	bool environment_get_tonemap_use_tpdf_dithering(RID p_env) const;
+	bool environment_get_tonemap_use_ictcp_highlight_mapping(RID p_env) const;
+	bool environment_get_auto_exposure_use_multi_reference(RID p_env) const;
 	TonemapParameters environment_get_tonemap_parameters(RID p_env, bool p_limit_agx_white, float p_output_max_value) const;
 
 	// Fog
@@ -282,6 +309,21 @@ public:
 	float environment_get_glow_hdr_bleed_scale(RID p_env) const;
 	float environment_get_glow_map_strength(RID p_env) const;
 	RID environment_get_glow_map(RID p_env) const;
+	void environment_set_glow_karis(RID p_env, bool p_use_karis_dual_filter, float p_karis_scatter);
+	bool environment_get_glow_use_karis_dual_filter(RID p_env) const;
+	float environment_get_glow_karis_scatter(RID p_env) const;
+
+	// Motion Blur
+	void environment_set_motion_blur(RID p_env, bool p_enable, float p_intensity, float p_shutter_bias, int p_samples);
+	bool environment_get_motion_blur_enabled(RID p_env) const;
+	float environment_get_motion_blur_intensity(RID p_env) const;
+	float environment_get_motion_blur_shutter_bias(RID p_env) const;
+	int environment_get_motion_blur_samples(RID p_env) const;
+
+	// Post-AA Chromatic Aberration
+	void environment_set_chromatic_aberration(RID p_env, bool p_enable, float p_strength);
+	bool environment_get_chromatic_aberration_enabled(RID p_env) const;
+	float environment_get_chromatic_aberration_strength(RID p_env) const;
 
 	// SSR
 	void environment_set_ssr(RID p_env, bool p_enable, int p_max_steps, float p_fade_int, float p_fade_out, float p_depth_tolerance);

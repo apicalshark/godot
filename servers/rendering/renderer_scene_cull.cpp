@@ -2723,7 +2723,13 @@ void RendererSceneCull::render_camera(const Ref<RenderSceneBuffers> &p_render_bu
 
 	Vector2 jitter;
 	float taa_frame_count = 0.0f;
-	if (p_jitter_phase_count > 0) {
+	if (p_jitter_phase_count == 2) {
+		// Synchronized 2-frame diagonal subpixel jitter for SMAA 4x: (-0.25, +0.25) and (+0.25, -0.25) pixels.
+		uint32_t phase = RSG::rasterizer->get_frame_number() & 1u;
+		Vector2 pixel_offset = (phase == 0u) ? Vector2(-0.25f, 0.25f) : Vector2(0.25f, -0.25f);
+		jitter = (pixel_offset * 2.0f) / p_viewport_size;
+		taa_frame_count = float(phase);
+	} else if (p_jitter_phase_count > 0) {
 		uint32_t current_jitter_count = camera_jitter_array.size();
 		if (p_jitter_phase_count != current_jitter_count) {
 			// Resize the jitter array and fill it with the pre-computed Halton sequence.

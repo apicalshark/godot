@@ -60,6 +60,9 @@ CopyEffects::CopyEffects(BitField<RasterEffects> p_raster_effects) {
 		blur_modes.push_back("\n#define MODE_GLOW_UPSAMPLE\n"); // BLUR_MODE_GAUSSIAN_GLOW_UPSAMPLE
 		blur_modes.push_back("\n#define MODE_COPY\n"); // BLUR_MODE_COPY
 		blur_modes.push_back("\n#define MODE_SET_COLOR\n"); // BLUR_MODE_SET_COLOR
+		blur_modes.push_back("\n#define MODE_KARIS_DOWNSAMPLE_FIRST\n"); // BLUR_MODE_KARIS_DOWNSAMPLE_FIRST
+		blur_modes.push_back("\n#define MODE_KARIS_DOWNSAMPLE\n"); // BLUR_MODE_KARIS_DOWNSAMPLE
+		blur_modes.push_back("\n#define MODE_KARIS_UPSAMPLE\n"); // BLUR_MODE_KARIS_UPSAMPLE
 
 		blur_raster.shader.initialize(blur_modes);
 		memset(&blur_raster.push_constant, 0, sizeof(BlurRasterPushConstant));
@@ -110,6 +113,21 @@ CopyEffects::CopyEffects(BitField<RasterEffects> p_raster_effects) {
 			if (copy.shader.is_variant_enabled(i)) {
 				copy.pipelines[i].create_compute_pipeline(copy.shader.version_get_shader(copy.shader_version, i));
 			}
+		}
+	}
+
+	{
+		Vector<String> karis_modes;
+		karis_modes.push_back("\n#define MODE_DOWNSAMPLE_FIRST\n");
+		karis_modes.push_back("\n#define MODE_DOWNSAMPLE\n");
+		karis_modes.push_back("\n#define MODE_UPSAMPLE\n");
+
+		karis_bloom.shader.initialize(karis_modes);
+		memset(&karis_bloom.push_constant, 0, sizeof(KarisBloomPushConstant));
+		karis_bloom.shader_version = karis_bloom.shader.version_create();
+
+		for (int i = 0; i < KARIS_BLOOM_MAX; i++) {
+			karis_bloom.pipelines[i].create_compute_pipeline(karis_bloom.shader.version_get_shader(karis_bloom.shader_version, i));
 		}
 	}
 
@@ -352,6 +370,10 @@ CopyEffects::~CopyEffects() {
 	for (int i = 0; i < COPY_MODE_MAX; i++) {
 		copy.pipelines[i].free();
 	}
+	for (int i = 0; i < KARIS_BLOOM_MAX; i++) {
+		karis_bloom.pipelines[i].free();
+	}
+	karis_bloom.shader.version_free(karis_bloom.shader_version);
 
 	if (raster_effects.has_flag(RASTER_EFFECT_GAUSSIAN_BLUR)) {
 		blur_raster.shader.version_free(blur_raster.shader_version);
@@ -941,6 +963,143 @@ void CopyEffects::gaussian_glow_upsample_raster(RID p_source_rd_texture, RID p_d
 
 	RD::get_singleton()->draw_list_set_push_constant(draw_list, &blur_raster.push_constant, sizeof(BlurRasterPushConstant));
 
+	RD::get_singleton()->draw_list_draw(draw_list, false, 1u, 3u);
+	RD::get_singleton()->draw_list_end();
+}
+
+void CopyEffects::karis_bloom_downsample(RID p_source_rd_texture, RID p_dest_texture, const Size2i &p_source_size, const Size2i &p_dest_size, bool p_first_pass, float p_luminance_cap, float p_exposure, float p_luminance_multiplier) {
+	UniformSetCacheRD *uniform_set_cache = UniformSetCacheRD::get_singleton();
+	ERR_FAIL_NULL(uniform_set_cache);
+	MaterialStorage *material_storage = MaterialStorage::get_singleton();
+	ERR_FAIL_NULL(material_storage);
+
+	memset(&karis_bloom.push_constant, 0, sizeof(KarisBloomPushConstant));
+	karis_bloom.push_constant.dest_pixel_size[0] = 1.0f / float(MAX(p_dest_size.x, 1));
+	karis_bloom.push_constant.dest_pixel_size[1] = 1.0f / float(MAX(p_dest_size.y, 1));
+	karis_bloom.push_constant.source_pixel_size[0] = 1.0f / float(MAX(p_source_size.x, 1));
+	karis_bloom.push_constant.source_pixel_size[1] = 1.0f / float(MAX(p_source_size.y, 1));
+	karis_bloom.push_constant.dest_size[0] = p_dest_size.x;
+	karis_bloom.push_constant.dest_size[1] = p_dest_size.y;
+	karis_bloom.push_constant.filter_radius = 1.0f;
+	karis_bloom.push_constant.luminance_cap = p_luminance_cap;
+	karis_bloom.push_constant.exposure = p_exposure;
+	karis_bloom.push_constant.luminance_multiplier = p_luminance_multiplier;
+
+	RID default_sampler = material_storage->sampler_rd_get_default(RSE::CANVAS_ITEM_TEXTURE_FILTER_LINEAR, RSE::CANVAS_ITEM_TEXTURE_REPEAT_DISABLED);
+	RD::Uniform u_source_rd_texture(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 0, Vector<RID>({ default_sampler, p_source_rd_texture }));
+	RD::Uniform u_dest_texture(RD::UNIFORM_TYPE_IMAGE, 0, p_dest_texture);
+
+	KarisBloomMode mode = p_first_pass ? KARIS_BLOOM_DOWNSAMPLE_FIRST : KARIS_BLOOM_DOWNSAMPLE;
+	RID shader = karis_bloom.shader.version_get_shader(karis_bloom.shader_version, mode);
+	ERR_FAIL_COND(shader.is_null());
+
+	RD::ComputeListID compute_list = RD::get_singleton()->compute_list_begin();
+	RD::get_singleton()->compute_list_bind_compute_pipeline(compute_list, karis_bloom.pipelines[mode].get_rid());
+	RD::get_singleton()->compute_list_bind_uniform_set(compute_list, uniform_set_cache->get_cache(shader, 0, u_source_rd_texture), 0);
+	RD::get_singleton()->compute_list_bind_uniform_set(compute_list, uniform_set_cache->get_cache(shader, 2, u_dest_texture), 2);
+	RD::get_singleton()->compute_list_set_push_constant(compute_list, &karis_bloom.push_constant, sizeof(KarisBloomPushConstant));
+	RD::get_singleton()->compute_list_dispatch_threads(compute_list, p_dest_size.x, p_dest_size.y, 1);
+	RD::get_singleton()->compute_list_end();
+}
+
+void CopyEffects::karis_bloom_upsample(RID p_source_rd_texture, RID p_higher_mip_texture, RID p_dest_texture, const Size2i &p_source_size, const Size2i &p_dest_size, float p_filter_radius) {
+	UniformSetCacheRD *uniform_set_cache = UniformSetCacheRD::get_singleton();
+	ERR_FAIL_NULL(uniform_set_cache);
+	MaterialStorage *material_storage = MaterialStorage::get_singleton();
+	ERR_FAIL_NULL(material_storage);
+
+	memset(&karis_bloom.push_constant, 0, sizeof(KarisBloomPushConstant));
+	karis_bloom.push_constant.dest_pixel_size[0] = 1.0f / float(MAX(p_dest_size.x, 1));
+	karis_bloom.push_constant.dest_pixel_size[1] = 1.0f / float(MAX(p_dest_size.y, 1));
+	karis_bloom.push_constant.source_pixel_size[0] = 1.0f / float(MAX(p_source_size.x, 1));
+	karis_bloom.push_constant.source_pixel_size[1] = 1.0f / float(MAX(p_source_size.y, 1));
+	karis_bloom.push_constant.dest_size[0] = p_dest_size.x;
+	karis_bloom.push_constant.dest_size[1] = p_dest_size.y;
+	karis_bloom.push_constant.filter_radius = MAX(p_filter_radius, 0.5f);
+
+	RID default_sampler = material_storage->sampler_rd_get_default(RSE::CANVAS_ITEM_TEXTURE_FILTER_LINEAR, RSE::CANVAS_ITEM_TEXTURE_REPEAT_DISABLED);
+	RD::Uniform u_source_rd_texture(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 0, Vector<RID>({ default_sampler, p_source_rd_texture }));
+	RD::Uniform u_higher_mip(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 0, Vector<RID>({ default_sampler, p_higher_mip_texture }));
+	RD::Uniform u_dest_texture(RD::UNIFORM_TYPE_IMAGE, 0, p_dest_texture);
+
+	KarisBloomMode mode = KARIS_BLOOM_UPSAMPLE;
+	RID shader = karis_bloom.shader.version_get_shader(karis_bloom.shader_version, mode);
+	ERR_FAIL_COND(shader.is_null());
+
+	RD::ComputeListID compute_list = RD::get_singleton()->compute_list_begin();
+	RD::get_singleton()->compute_list_bind_compute_pipeline(compute_list, karis_bloom.pipelines[mode].get_rid());
+	RD::get_singleton()->compute_list_bind_uniform_set(compute_list, uniform_set_cache->get_cache(shader, 0, u_source_rd_texture), 0);
+	RD::get_singleton()->compute_list_bind_uniform_set(compute_list, uniform_set_cache->get_cache(shader, 1, u_higher_mip), 1);
+	RD::get_singleton()->compute_list_bind_uniform_set(compute_list, uniform_set_cache->get_cache(shader, 2, u_dest_texture), 2);
+	RD::get_singleton()->compute_list_set_push_constant(compute_list, &karis_bloom.push_constant, sizeof(KarisBloomPushConstant));
+	RD::get_singleton()->compute_list_dispatch_threads(compute_list, p_dest_size.x, p_dest_size.y, 1);
+	RD::get_singleton()->compute_list_end();
+}
+
+void CopyEffects::karis_bloom_downsample_raster(RID p_source_rd_texture, RID p_dest_texture, const Size2i &p_source_size, const Size2i &p_dest_size, bool p_first_pass, float p_luminance_cap, float p_exposure, float p_luminance_multiplier) {
+	ERR_FAIL_COND_MSG(!raster_effects.has_flag(RASTER_EFFECT_GAUSSIAN_BLUR), "Can't use the raster version of Karis bloom.");
+
+	UniformSetCacheRD *uniform_set_cache = UniformSetCacheRD::get_singleton();
+	ERR_FAIL_NULL(uniform_set_cache);
+	MaterialStorage *material_storage = MaterialStorage::get_singleton();
+	ERR_FAIL_NULL(material_storage);
+
+	RID dest_framebuffer = FramebufferCacheRD::get_singleton()->get_cache(p_dest_texture);
+
+	memset(&blur_raster.push_constant, 0, sizeof(BlurRasterPushConstant));
+	blur_raster.push_constant.source_pixel_size[0] = 1.0f / float(MAX(p_source_size.x, 1));
+	blur_raster.push_constant.source_pixel_size[1] = 1.0f / float(MAX(p_source_size.y, 1));
+	blur_raster.push_constant.dest_pixel_size[0] = 1.0f / float(MAX(p_dest_size.x, 1));
+	blur_raster.push_constant.dest_pixel_size[1] = 1.0f / float(MAX(p_dest_size.y, 1));
+	blur_raster.push_constant.glow_exposure = p_exposure;
+	blur_raster.push_constant.glow_luminance_cap = p_luminance_cap;
+	blur_raster.push_constant.luminance_multiplier = p_luminance_multiplier;
+
+	RID default_sampler = material_storage->sampler_rd_get_default(RSE::CANVAS_ITEM_TEXTURE_FILTER_LINEAR, RSE::CANVAS_ITEM_TEXTURE_REPEAT_DISABLED);
+	RD::Uniform u_source_rd_texture(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 0, Vector<RID>({ default_sampler, p_source_rd_texture }));
+
+	BlurRasterMode blur_mode = p_first_pass ? BLUR_MODE_KARIS_DOWNSAMPLE_FIRST : BLUR_MODE_KARIS_DOWNSAMPLE;
+	RID shader = blur_raster.shader.version_get_shader(blur_raster.shader_version, blur_mode);
+	ERR_FAIL_COND(shader.is_null());
+
+	RD::DrawListID draw_list = RD::get_singleton()->draw_list_begin(dest_framebuffer, RD::DRAW_IGNORE_COLOR_0);
+	RD::get_singleton()->draw_list_bind_render_pipeline(draw_list, blur_raster.pipelines[blur_mode].get_render_pipeline(RD::INVALID_ID, RD::get_singleton()->framebuffer_get_format(dest_framebuffer)));
+	RD::get_singleton()->draw_list_bind_uniform_set(draw_list, uniform_set_cache->get_cache(shader, 0, u_source_rd_texture), 0);
+	RD::get_singleton()->draw_list_set_push_constant(draw_list, &blur_raster.push_constant, sizeof(BlurRasterPushConstant));
+	RD::get_singleton()->draw_list_draw(draw_list, false, 1u, 3u);
+	RD::get_singleton()->draw_list_end();
+}
+
+void CopyEffects::karis_bloom_upsample_raster(RID p_source_rd_texture, RID p_higher_mip_texture, RID p_dest_texture, const Size2i &p_source_size, const Size2i &p_dest_size, float p_filter_radius) {
+	ERR_FAIL_COND_MSG(!raster_effects.has_flag(RASTER_EFFECT_GAUSSIAN_BLUR), "Can't use the raster version of Karis bloom.");
+
+	UniformSetCacheRD *uniform_set_cache = UniformSetCacheRD::get_singleton();
+	ERR_FAIL_NULL(uniform_set_cache);
+	MaterialStorage *material_storage = MaterialStorage::get_singleton();
+	ERR_FAIL_NULL(material_storage);
+
+	RID dest_framebuffer = FramebufferCacheRD::get_singleton()->get_cache(p_dest_texture);
+
+	memset(&blur_raster.push_constant, 0, sizeof(BlurRasterPushConstant));
+	blur_raster.push_constant.source_pixel_size[0] = 1.0f / float(MAX(p_source_size.x, 1));
+	blur_raster.push_constant.source_pixel_size[1] = 1.0f / float(MAX(p_source_size.y, 1));
+	blur_raster.push_constant.dest_pixel_size[0] = 1.0f / float(MAX(p_dest_size.x, 1));
+	blur_raster.push_constant.dest_pixel_size[1] = 1.0f / float(MAX(p_dest_size.y, 1));
+	blur_raster.push_constant.glow_strength = MAX(p_filter_radius, 0.5f);
+
+	RID default_sampler = material_storage->sampler_rd_get_default(RSE::CANVAS_ITEM_TEXTURE_FILTER_LINEAR, RSE::CANVAS_ITEM_TEXTURE_REPEAT_DISABLED);
+	RD::Uniform u_source_rd_texture(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 0, Vector<RID>({ default_sampler, p_source_rd_texture }));
+	RD::Uniform u_blend_rd_texture(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 0, Vector<RID>({ default_sampler, p_higher_mip_texture }));
+
+	BlurRasterMode blur_mode = BLUR_MODE_KARIS_UPSAMPLE;
+	RID shader = blur_raster.shader.version_get_shader(blur_raster.shader_version, blur_mode);
+	ERR_FAIL_COND(shader.is_null());
+
+	RD::DrawListID draw_list = RD::get_singleton()->draw_list_begin(dest_framebuffer, RD::DRAW_IGNORE_COLOR_0);
+	RD::get_singleton()->draw_list_bind_render_pipeline(draw_list, blur_raster.pipelines[blur_mode].get_render_pipeline(RD::INVALID_ID, RD::get_singleton()->framebuffer_get_format(dest_framebuffer)));
+	RD::get_singleton()->draw_list_bind_uniform_set(draw_list, uniform_set_cache->get_cache(shader, 0, u_source_rd_texture), 0);
+	RD::get_singleton()->draw_list_bind_uniform_set(draw_list, uniform_set_cache->get_cache(shader, 1, u_blend_rd_texture), 1);
+	RD::get_singleton()->draw_list_set_push_constant(draw_list, &blur_raster.push_constant, sizeof(BlurRasterPushConstant));
 	RD::get_singleton()->draw_list_draw(draw_list, false, 1u, 3u);
 	RD::get_singleton()->draw_list_end();
 }

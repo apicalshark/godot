@@ -68,6 +68,8 @@ public:
 		TONE_MAPPER_FILMIC,
 		TONE_MAPPER_ACES,
 		TONE_MAPPER_AGX,
+		TONE_MAPPER_KHRONOS_PBR_NEUTRAL,
+		TONE_MAPPER_GT_UCHIMURA,
 	};
 
 	enum SDFGIYScale {
@@ -118,7 +120,11 @@ private:
 	float tonemap_white = 1.0;
 	float tonemap_agx_white = 16.29; // Default to Blender's AgX white.
 	float tonemap_agx_contrast = 1.25; // Default to approximately Blender's AgX contrast.
+	bool tonemap_use_tpdf_dithering = false;
+	bool tonemap_use_ictcp_highlight_mapping = false;
+	bool auto_exposure_use_multi_reference = false;
 	void _update_tonemap();
+	void _update_tonemap_advanced();
 
 	// SSR
 	bool ssr_enabled = false;
@@ -176,7 +182,22 @@ private:
 	float glow_hdr_luminance_cap = 12.0;
 	float glow_map_strength = 0.8f;
 	Ref<Texture> glow_map;
+	bool glow_use_karis_dual_filter = false;
+	float glow_karis_scatter = 0.05f;
 	void _update_glow();
+	void _update_glow_karis();
+
+	// Motion Blur (McGuire 2012 tile-based reconstruction)
+	bool motion_blur_enabled = false;
+	float motion_blur_intensity = 0.5f;
+	float motion_blur_shutter_bias = 0.0f;
+	int motion_blur_samples = 11;
+	void _update_motion_blur();
+
+	// Post-AA Chromatic Aberration
+	bool chromatic_aberration_enabled = false;
+	float chromatic_aberration_strength = 0.0f;
+	void _update_chromatic_aberration();
 
 	// Fog
 	bool fog_enabled = false;
@@ -278,6 +299,32 @@ public:
 	float get_tonemap_agx_white() const;
 	void set_tonemap_agx_contrast(float p_agx_contrast);
 	float get_tonemap_agx_contrast() const;
+	void set_tonemap_use_tpdf_dithering(bool p_enable);
+	bool is_tonemap_using_tpdf_dithering() const;
+	void set_tonemap_use_ictcp_highlight_mapping(bool p_enable);
+	bool is_tonemap_using_ictcp_highlight_mapping() const;
+	void set_auto_exposure_use_multi_reference(bool p_enable);
+	bool is_auto_exposure_using_multi_reference() const;
+	void set_glow_use_karis_dual_filter(bool p_enable);
+	bool is_glow_using_karis_dual_filter() const;
+	void set_glow_karis_scatter(float p_scatter);
+	float get_glow_karis_scatter() const;
+
+	// Motion Blur
+	void set_motion_blur_enabled(bool p_enabled);
+	bool is_motion_blur_enabled() const;
+	void set_motion_blur_intensity(float p_intensity);
+	float get_motion_blur_intensity() const;
+	void set_motion_blur_shutter_bias(float p_bias);
+	float get_motion_blur_shutter_bias() const;
+	void set_motion_blur_samples(int p_samples);
+	int get_motion_blur_samples() const;
+
+	// Post-AA Chromatic Aberration
+	void set_chromatic_aberration_enabled(bool p_enabled);
+	bool is_chromatic_aberration_enabled() const;
+	void set_chromatic_aberration_strength(float p_strength);
+	float get_chromatic_aberration_strength() const;
 
 	// SSR
 	void set_ssr_enabled(bool p_enabled);

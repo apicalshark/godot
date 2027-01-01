@@ -43,9 +43,12 @@ layout(location = 0) in vec2 uv_interp;
 
 layout(set = 0, binding = 0) uniform sampler2D source_color;
 
-#ifdef MODE_GLOW_UPSAMPLE
+#if defined(MODE_GLOW_UPSAMPLE) || defined(MODE_KARIS_UPSAMPLE)
 // When upsampling this is original downsampled texture, not the blended upsampled texture.
 layout(set = 1, binding = 0) uniform sampler2D blend_color;
+#endif
+
+#ifdef MODE_GLOW_UPSAMPLE
 layout(constant_id = 0) const bool use_debanding = false;
 layout(constant_id = 1) const bool use_blend_color = false;
 
@@ -230,5 +233,68 @@ void main() {
 #ifdef MODE_COPY
 	vec4 color = textureLod(source_color, uv_interp, 0.0);
 	frag_color = color;
+#endif
+
+#if defined(MODE_KARIS_DOWNSAMPLE_FIRST) || defined(MODE_KARIS_DOWNSAMPLE)
+	vec2 s = blur.source_pixel_size;
+	vec3 a = max(textureLod(source_color, uv_interp + vec2(-2.0, -2.0) * s, 0.0).rgb, vec3(0.0));
+	vec3 b = max(textureLod(source_color, uv_interp + vec2(0.0, -2.0) * s, 0.0).rgb, vec3(0.0));
+	vec3 c = max(textureLod(source_color, uv_interp + vec2(2.0, -2.0) * s, 0.0).rgb, vec3(0.0));
+	vec3 d = max(textureLod(source_color, uv_interp + vec2(-1.0, -1.0) * s, 0.0).rgb, vec3(0.0));
+	vec3 e = max(textureLod(source_color, uv_interp + vec2(1.0, -1.0) * s, 0.0).rgb, vec3(0.0));
+	vec3 f = max(textureLod(source_color, uv_interp + vec2(-2.0, 0.0) * s, 0.0).rgb, vec3(0.0));
+	vec3 g = max(textureLod(source_color, uv_interp, 0.0).rgb, vec3(0.0));
+	vec3 h = max(textureLod(source_color, uv_interp + vec2(2.0, 0.0) * s, 0.0).rgb, vec3(0.0));
+	vec3 i = max(textureLod(source_color, uv_interp + vec2(-1.0, 1.0) * s, 0.0).rgb, vec3(0.0));
+	vec3 j = max(textureLod(source_color, uv_interp + vec2(1.0, 1.0) * s, 0.0).rgb, vec3(0.0));
+	vec3 k = max(textureLod(source_color, uv_interp + vec2(-2.0, 2.0) * s, 0.0).rgb, vec3(0.0));
+	vec3 l = max(textureLod(source_color, uv_interp + vec2(0.0, 2.0) * s, 0.0).rgb, vec3(0.0));
+	vec3 m = max(textureLod(source_color, uv_interp + vec2(2.0, 2.0) * s, 0.0).rgb, vec3(0.0));
+
+	vec3 group0 = (d + e + i + j) * 0.25;
+	vec3 group1 = (a + b + f + g) * 0.25;
+	vec3 group2 = (b + c + g + h) * 0.25;
+	vec3 group3 = (f + g + k + l) * 0.25;
+	vec3 group4 = (g + h + l + m) * 0.25;
+
+#ifdef MODE_KARIS_DOWNSAMPLE_FIRST
+	float scale = blur.glow_exposure * blur.luminance_multiplier;
+	group0 = min(group0 * scale, vec3(blur.glow_luminance_cap));
+	group1 = min(group1 * scale, vec3(blur.glow_luminance_cap));
+	group2 = min(group2 * scale, vec3(blur.glow_luminance_cap));
+	group3 = min(group3 * scale, vec3(blur.glow_luminance_cap));
+	group4 = min(group4 * scale, vec3(blur.glow_luminance_cap));
+
+	float w0 = 0.5 / (1.0 + dot(group0, vec3(0.2126, 0.7152, 0.0722)));
+	float w1 = 0.125 / (1.0 + dot(group1, vec3(0.2126, 0.7152, 0.0722)));
+	float w2 = 0.125 / (1.0 + dot(group2, vec3(0.2126, 0.7152, 0.0722)));
+	float w3 = 0.125 / (1.0 + dot(group3, vec3(0.2126, 0.7152, 0.0722)));
+	float w4 = 0.125 / (1.0 + dot(group4, vec3(0.2126, 0.7152, 0.0722)));
+	float w_sum = max(w0 + w1 + w2 + w3 + w4, 1e-5);
+	vec3 result = (group0 * w0 + group1 * w1 + group2 * w2 + group3 * w3 + group4 * w4) / w_sum;
+	result /= max(blur.luminance_multiplier, 1e-5);
+#else
+	vec3 result = group0 * 0.5 + (group1 + group2 + group3 + group4) * 0.125;
+#endif
+	frag_color = vec4(result, 1.0);
+#endif
+
+#ifdef MODE_KARIS_UPSAMPLE
+	vec2 d = blur.source_pixel_size * max(blur.glow_strength, 0.5);
+	vec3 c0 = textureLod(source_color, uv_interp + vec2(-d.x, -d.y), 0.0).rgb;
+	vec3 c1 = textureLod(source_color, uv_interp + vec2(0.0, -d.y), 0.0).rgb;
+	vec3 c2 = textureLod(source_color, uv_interp + vec2(d.x, -d.y), 0.0).rgb;
+	vec3 c3 = textureLod(source_color, uv_interp + vec2(-d.x, 0.0), 0.0).rgb;
+	vec3 c4 = textureLod(source_color, uv_interp, 0.0).rgb;
+	vec3 c5 = textureLod(source_color, uv_interp + vec2(d.x, 0.0), 0.0).rgb;
+	vec3 c6 = textureLod(source_color, uv_interp + vec2(-d.x, d.y), 0.0).rgb;
+	vec3 c7 = textureLod(source_color, uv_interp + vec2(0.0, d.y), 0.0).rgb;
+	vec3 c8 = textureLod(source_color, uv_interp + vec2(d.x, d.y), 0.0).rgb;
+
+	vec3 tent = (c0 + c2 + c6 + c8) * (1.0 / 16.0) +
+			(c1 + c3 + c5 + c7) * (2.0 / 16.0) +
+			c4 * (4.0 / 16.0);
+	vec3 higher = textureLod(blend_color, uv_interp, 0.0).rgb;
+	frag_color = vec4(higher + tent, 1.0);
 #endif
 }
