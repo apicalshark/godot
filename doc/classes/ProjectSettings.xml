@@ -3338,6 +3338,9 @@
 		<member name="rendering/reflections/specular_occlusion/enabled" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], reduces reflections based on ambient light.
 		</member>
+		<member name="rendering/renderer/mobile/warn_on_subpass_break" type="bool" setter="" getter="" default="false">
+			If [code]true[/code], prints a warning once when an active [CompositorEffect] disables tile-based deferred rendering (TBDR) subpass merging in the Mobile renderer, causing additional render pass resolves and stores.
+		</member>
 		<member name="rendering/renderer/rendering_method" type="String" setter="" getter="" default="&quot;forward_plus&quot;">
 			Sets the renderer that will be used by the project. Options are:
 			[b]forward_plus[/b] (Forward+): High-end renderer designed for desktop devices. Has a higher base overhead, but scales well with complex scenes. Not suitable for older devices or mobile.
@@ -3465,9 +3468,6 @@
 			The number of descriptors per pool. Godot's Vulkan backend uses linear pools for descriptors that will be created and destroyed within a single frame. Instead of destroying every single descriptor every frame, they all can be destroyed at once by resetting the pool they belong to.
 			A larger number is more efficient up to a limit, after that it will only waste RAM (maximum efficiency is achieved when there is no more than 1 pool per frame). A small number could end up with one pool per descriptor, which negatively impacts performance.
 			[b]Note:[/b] Changing this property requires a restart to take effect.
-		</member>
-		<member name="rendering/rendering_device/warn_on_mobile_subpass_break" type="bool" setter="" getter="" default="false">
-			If [code]true[/code], prints a warning once when an active [CompositorEffect] disables TBDR subpass merging in the Mobile renderer, causing additional render pass resolves and stores.
 		</member>
 		<member name="rendering/scaling_3d/fsr_sharpness" type="float" setter="" getter="" default="0.2">
 			Determines how sharp the upscaled image will be when using the FSR upscaling mode. Sharpness halves with every whole number. Values go from 0.0 (sharpest) to 2.0. Values above 2.0 won't make a visible difference.

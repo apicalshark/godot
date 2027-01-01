@@ -925,19 +925,6 @@ void RenderForwardMobile::_render_scene(RenderDataRD *p_render_data, const Color
 	bool ce_has_pre_transparent = _has_compositor_effect(RSE::COMPOSITOR_EFFECT_CALLBACK_TYPE_PRE_TRANSPARENT, p_render_data);
 	bool ce_has_post_transparent = _has_compositor_effect(RSE::COMPOSITOR_EFFECT_CALLBACK_TYPE_POST_TRANSPARENT, p_render_data);
 
-	// Using CompositorEffects limits our ability to do subpasses.
-	if (ce_has_post_opaque || ce_has_post_sky || ce_has_pre_transparent) {
-		merge_transparent_pass = false;
-		using_subpass_post_process = false;
-	}
-	if (ce_has_post_transparent) {
-		using_subpass_post_process = false;
-	}
-
-	if ((ce_has_post_opaque || ce_has_post_sky || ce_has_pre_transparent || ce_has_post_transparent) && GLOBAL_GET_CACHED(bool, "rendering/rendering_device/warn_on_mobile_subpass_break")) {
-		WARN_PRINT_ONCE("Active CompositorEffect breaks Mobile renderer TBDR subpass merging, causing additional render pass resolves and stores.");
-	}
-
 	if (use_msaa && _compositor_effects_has_flag(p_render_data, RSE::COMPOSITOR_EFFECT_FLAG_ACCESS_RESOLVED_DEPTH, RSE::COMPOSITOR_EFFECT_CALLBACK_TYPE_ANY)) {
 		// We'll be able to do this when we finish PR #78598
 		WARN_PRINT_ONCE("Depth buffer resolve for rendering effect callback is not supported in the mobile renderer");
@@ -1029,6 +1016,28 @@ void RenderForwardMobile::_render_scene(RenderDataRD *p_render_data, const Color
 
 		if (use_msaa && (global_surface_data.depth_texture_used || scene_state.used_depth_texture)) {
 			resolve_depth_buffer = true;
+		}
+
+		// Using CompositorEffects limits our ability to do subpasses.
+		// Check after all other subpass checks so the TBDR warning only fires when a
+		// CompositorEffect actually disables merging (or forces the POST_OPAQUE split).
+		bool ce_breaks_subpass = ce_has_post_opaque;
+		if (ce_has_post_opaque || ce_has_post_sky || ce_has_pre_transparent) {
+			if (merge_transparent_pass || using_subpass_post_process) {
+				ce_breaks_subpass = true;
+			}
+			merge_transparent_pass = false;
+			using_subpass_post_process = false;
+		}
+		if (ce_has_post_transparent) {
+			if (using_subpass_post_process) {
+				ce_breaks_subpass = true;
+			}
+			using_subpass_post_process = false;
+		}
+
+		if (ce_breaks_subpass && GLOBAL_GET_CACHED(bool, "rendering/renderer/mobile/warn_on_subpass_break")) {
+			WARN_PRINT_ONCE("Active CompositorEffect breaks Mobile renderer TBDR subpass merging, causing additional render pass resolves and stores.");
 		}
 
 		if (using_subpass_post_process) {
@@ -1319,14 +1328,18 @@ void RenderForwardMobile::_render_scene(RenderDataRD *p_render_data, const Color
 		if (ce_has_post_opaque) {
 			RD::get_singleton()->draw_list_end();
 			draw_list_open = false;
+			RD::get_singleton()->draw_command_end_label(); // Render 3D Pass
 
+			// Note: under MSAA, FB_CONFIG_RENDER_PASS automatically resolves color at the end of
+			// subsequent sky/transparent passes, which overwrites writes to the resolved color buffer.
 			RENDER_TIMESTAMP("Process Post Opaque Compositor Effects");
 			_process_compositor_effects(RSE::COMPOSITOR_EFFECT_CALLBACK_TYPE_POST_OPAQUE, p_render_data);
 		}
 
 		if (draw_sky || draw_sky_fog_only) {
 			if (!draw_list_open) {
-				draw_list = RD::get_singleton()->draw_list_begin(framebuffer, RD::DRAW_DEFAULT_ALL, Vector<Color>(), 1.0f, 0, p_render_data->render_region, breadcrumb);
+				RD::get_singleton()->draw_command_begin_label("Render 3D Pass");
+				draw_list = RD::get_singleton()->draw_list_begin(framebuffer, RD::DRAW_DEFAULT_ALL, Vector<Color>(), 0.0f, 0, p_render_data->render_region, breadcrumb);
 				draw_list_open = true;
 			}
 
@@ -1378,9 +1391,8 @@ void RenderForwardMobile::_render_scene(RenderDataRD *p_render_data, const Color
 			if (draw_list_open) {
 				RD::get_singleton()->draw_list_end();
 				draw_list_open = false;
+				RD::get_singleton()->draw_command_end_label(); // Render 3D Pass / Render Reflection Probe Pass
 			}
-
-			RD::get_singleton()->draw_command_end_label(); // Render 3D Pass / Render Reflection Probe Pass
 
 			// rendering effects
 			if (ce_has_post_sky) {
@@ -1442,6 +1454,7 @@ void RenderForwardMobile::_render_scene(RenderDataRD *p_render_data, const Color
 		RD::get_singleton()->draw_command_begin_label("Post Process Pass");
 
 		if (ce_has_post_transparent) {
+			RENDER_TIMESTAMP("Process Post Transparent Compositor Effects");
 			_process_compositor_effects(RSE::COMPOSITOR_EFFECT_CALLBACK_TYPE_POST_TRANSPARENT, p_render_data);
 		}
 
