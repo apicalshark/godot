@@ -205,16 +205,17 @@ void light_compute(hvec3 N, hvec3 L, hvec3 V, half A, hvec3 light_color, bool is
 
 #if defined(LIGHT_CLEARCOAT_USED)
 		// Clearcoat ignores normal_map, use vertex normal instead
-		half ccNdotL = clamp(A + dot(vertex_normal, L), half(0.0), half(1.0));
-		half ccNdotV = max(dot(vertex_normal, V), half(1e-4));
+		half ccNdotL_raw = dot(vertex_normal, L);
+		half ccNdotL = clamp(A + ccNdotL_raw, half(0.0), half(1.0));
+		half ccNdotV = clamp(dot(vertex_normal, V), half(1e-4), half(1.0));
 		half ccNdotH = clamp(A + dot(vertex_normal, H), half(0.0), half(1.0));
 		half cLdotH5 = SchlickFresnel(cLdotH);
 
 		half Dr = D_GGX(ccNdotH, half(mix(half(0.001), half(0.1), clearcoat_roughness)), vertex_normal, H);
 		half Gr = V_Kelemen(cLdotH);
 		half Fr = mix(half(0.04), half(1.0), cLdotH5) * clearcoat;
-		half F_i = mix(half(0.04), half(1.0), SchlickFresnel(ccNdotL)) * clearcoat;
-		half F_o = mix(half(0.04), half(1.0), SchlickFresnel(ccNdotV)) * clearcoat;
+		half F_i = clamp(mix(half(0.04), half(1.0), SchlickFresnel(clamp(ccNdotL_raw, half(1e-4), half(1.0)))) * clearcoat, half(0.0), half(1.0));
+		half F_o = clamp(mix(half(0.04), half(1.0), SchlickFresnel(ccNdotV)) * clearcoat, half(0.0), half(1.0));
 		cc_attenuation = (half(1.0) - F_i) * (half(1.0) - F_o);
 		half clearcoat_specular_brdf_NL = Dr * Gr * Fr * ccNdotL;
 		specular_light += clearcoat_specular_brdf_NL * light_color * attenuation * specular_amount;
@@ -1210,6 +1211,7 @@ void light_process_area(uint idx, vec3 vertex, hvec3 eye_vec, hvec3 normal, vec3
 	half specular_amount = half(area_lights.data[idx].specular_amount);
 	half area = a_len * b_len;
 	half cc_attenuation = half(1.0);
+	half cc_diffuse_attenuation = half(1.0);
 
 #if defined(LIGHT_TRANSMITTANCE_USED) || defined(LIGHT_BACKLIGHT_USED) || defined(LIGHT_RIM_USED) || defined(DIFFUSE_TOON)
 	hvec3 isotropic_light_color = hvec3(1.0); // independent of normal
@@ -1268,9 +1270,12 @@ void light_process_area(uint idx, vec3 vertex, hvec3 eye_vec, hvec3 normal, vec3
 	vec2 cc_fresnel;
 	ltc_evaluate_specular(vec3(vertex_normal), vec3(eye_vec), sqrt(mix(0.001, 0.1, float(clearcoat_roughness))), points, area_lights.data[idx].projector_rect, max_mipmap, area_light_atlas, SAMPLER_LINEAR_WITH_MIPMAPS_CLAMP, SAMPLER_LINEAR_CLAMP, ltc_lut1, ltc_lut2, cc_specular_ltc, cc_fresnel, cc_specular_tex_color);
 	half Fr = (half(0.04) * max(half(cc_fresnel.x), half(0.0)) + half(1.0 - 0.04) * max(half(cc_fresnel.y), half(0.0))) * clearcoat;
-	half ccNdotV = max(dot(vertex_normal, eye_vec), half(1e-4));
-	half F_o = mix(half(0.04), half(1.0), SchlickFresnel(ccNdotV)) * clearcoat;
+	half ccNdotV = clamp(dot(vertex_normal, eye_vec), half(1e-4), half(1.0));
+	half F_o = clamp(mix(half(0.04), half(1.0), SchlickFresnel(ccNdotV)) * clearcoat, half(0.0), half(1.0));
+	// Fr is the view-side LTC directional-hemispherical Fresnel reflectance; (1 - Fr)(1 - F_o) approximates
+	// symmetric entry/exit attenuation for base specular, while diffuse uses Schlick hemispherical entry reflectance (~0.0857).
 	cc_attenuation = (half(1.0) - clamp(Fr, half(0.0), half(1.0))) * (half(1.0) - F_o);
+	cc_diffuse_attenuation = (half(1.0) - clamp(half(0.0857) * clearcoat, half(0.0), half(1.0))) * (half(1.0) - F_o);
 	specular_light += half(cc_specular_ltc) * hvec3(cc_specular_tex_color) * Fr * color * light_attenuation_ltc * specular_amount;
 #endif // LIGHT_CLEARCOAT_USED
 
@@ -1281,9 +1286,9 @@ void light_process_area(uint idx, vec3 vertex, hvec3 eye_vec, hvec3 normal, vec3
 		ltc_evaluate(vec3(-normal), vec3(eye_vec), mat3(1), points, vec4(0.0), max_mipmap, area_light_atlas, SAMPLER_LINEAR_WITH_MIPMAPS_CLAMP, backface_ltc_diffuse, backface_ltc_tex_color_discard);
 		half NdotL = half((ltc_diffuse - backface_ltc_diffuse) / (max(solid_angle, 0.001) / M_PI));
 		half diffuse_brdf_NL = smoothstep(-roughness, max(roughness, half(0.01)), NdotL) * half(1.0 / M_PI);
-		diffuse_light += diffuse_brdf_NL * isotropic_light_color * color * area * light_attenuation * cc_attenuation;
+		diffuse_light += diffuse_brdf_NL * isotropic_light_color * color * area * light_attenuation * cc_diffuse_attenuation;
 #else
-		diffuse_light += half(ltc_diffuse) * hvec3(ltc_diffuse_tex_color) * color * light_attenuation_ltc * cc_attenuation;
+		diffuse_light += half(ltc_diffuse) * hvec3(ltc_diffuse_tex_color) * color * light_attenuation_ltc * cc_diffuse_attenuation;
 #endif // DIFFUSE_TOON
 
 #if defined(LIGHT_BACKLIGHT_USED)
