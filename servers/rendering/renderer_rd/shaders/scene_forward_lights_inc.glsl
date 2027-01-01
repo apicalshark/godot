@@ -62,14 +62,18 @@ half D_GGX_anisotropic(half cos_theta_m, half alpha_x, half alpha_y, half cos_ph
 	half alpha2 = alpha_x * alpha_y;
 	vec3 v = vec3(alpha_y * cos_phi, alpha_x * sin_phi, alpha2 * cos_theta_m);
 	float v2 = dot(v, v);
+	if (v2 <= 0.0) {
+		return half(0.0);
+	}
 	half w2 = half(float(alpha2) / v2);
-	return alpha2 * w2 * w2 * half(1.0 / M_PI);
+	return saturateHalf(alpha2 * w2 * w2 * half(1.0 / M_PI));
 }
 
 half V_GGX_anisotropic(half alpha_x, half alpha_y, half TdotV, half TdotL, half BdotV, half BdotL, half NdotV, half NdotL) {
 	half Lambda_V = NdotL * length(hvec3(alpha_x * TdotV, alpha_y * BdotV, NdotV));
 	half Lambda_L = NdotV * length(hvec3(alpha_x * TdotL, alpha_y * BdotL, NdotL));
-	half v = half(0.5) / (Lambda_V + Lambda_L);
+	float denom = max(float(Lambda_V) + float(Lambda_L), 1e-6);
+	half v = half(0.5 / denom);
 	return saturateHalf(v);
 }
 
@@ -128,6 +132,22 @@ hvec3 clearcoat_absorption_transmission(half clearcoat, hvec3 clearcoat_tint, ha
 	half cos_to = sqrt(max(half(1.0) - (half(1.0) - cos_o * cos_o) / half(1.5 * 1.5), half(1e-4)));
 	hvec3 T = exp(-min(sigma_a * cc_d, hvec3(100.0)) * (half(2.0) / cos_to));
 	return mix(hvec3(1.0), T, clamp(clearcoat, half(0.0), half(1.0)));
+}
+#endif
+
+#ifdef DIFFUSE_EON
+// From Jamie Portsmouth, Peter Kutz, and Stephen Hill, "EON: A Practical Energy-Preserving Rough Diffuse BRDF" (JCGT 2025).
+const float EON_CONSTANT1_FON = 0.5 - 2.0 / (3.0 * M_PI);
+const float EON_CONSTANT2_FON = 2.0 / 3.0 - 28.0 / (15.0 * M_PI);
+
+float E_FON_approx(float mu, float r) {
+	const float g1 = 0.0571085289;
+	const float g2 = 0.491881867;
+	const float g3 = -0.332181442;
+	const float g4 = 0.0714429953;
+	float mucomp = 1.0 - mu;
+	float G = mucomp * (g1 + mucomp * (g2 + mucomp * (g3 + mucomp * g4)));
+	return (1.0 + r * G) / (1.0 + EON_CONSTANT1_FON * r);
 }
 #endif
 
@@ -238,9 +258,16 @@ void light_compute(hvec3 N, hvec3 L, hvec3 V, half A, hvec3 light_color, bool is
 	// We skip checking on attenuation on directional lights to avoid a branch that is not as beneficial for directional lights as the other ones.
 	if (is_directional || attenuation > HALF_FLT_MIN) {
 		half cNdotL = max(NdotL, half(0.0));
-#if defined(DIFFUSE_BURLEY) || defined(SPECULAR_SCHLICK_GGX) || defined(LIGHT_CLEARCOAT_USED)
-		hvec3 H = normalize(V + L);
+#if defined(DIFFUSE_BURLEY) || defined(DIFFUSE_CHAN) || defined(DIFFUSE_HAMMON) || defined(SPECULAR_SCHLICK_GGX) || defined(LIGHT_CLEARCOAT_USED)
+		vec3 H_raw = vec3(V) + vec3(L);
+		float H_len2 = dot(H_raw, H_raw);
+		hvec3 H = (H_len2 > 1e-12) ? hvec3(H_raw * inversesqrt(H_len2)) : hvec3(0.0);
+#endif
+#if defined(DIFFUSE_BURLEY) || defined(DIFFUSE_CHAN) || defined(SPECULAR_SCHLICK_GGX) || defined(LIGHT_CLEARCOAT_USED)
 		half cLdotH = clamp(A + dot(L, H), half(0.0), half(1.0));
+#endif
+#if defined(DIFFUSE_CHAN) || defined(DIFFUSE_HAMMON) || defined(SPECULAR_SCHLICK_GGX)
+		half cNdotH = clamp(A + dot(N, H), half(0.0), half(1.0));
 #endif
 
 #if defined(LIGHT_CLEARCOAT_USED)
@@ -252,7 +279,7 @@ void light_compute(hvec3 N, hvec3 L, hvec3 V, half A, hvec3 light_color, bool is
 		half ccNdotH = clamp(A + dot(vertex_normal, H), half(0.0), half(1.0));
 		half cLdotH5 = SchlickFresnel(cLdotH);
 
-		half Dr = D_GGX(ccNdotH, half(mix(half(0.001), half(0.1), clearcoat_roughness)), vertex_normal, H);
+		half Dr = (H_len2 > 1e-12) ? D_GGX(ccNdotH, half(mix(half(0.001), half(0.1), clearcoat_roughness)), vertex_normal, H) : half(0.0);
 		half Gr = V_Kelemen(cLdotH);
 		half Fr = mix(half(0.04), half(1.0), cLdotH5) * clearcoat;
 		half F_i = clamp(mix(half(0.04), half(1.0), SchlickFresnel(ccNdotL_clamped)) * clearcoat, half(0.0), half(1.0));
@@ -268,7 +295,11 @@ void light_compute(hvec3 N, hvec3 L, hvec3 V, half A, hvec3 light_color, bool is
 #endif // LIGHT_CLEARCOAT_USED
 
 		if (metallic < half(1.0)) {
+#if defined(DIFFUSE_HAMMON) || defined(DIFFUSE_EON)
+			hvec3 diffuse_brdf_NL; // BRDF times N.L for calculating diffuse radiance
+#else
 			half diffuse_brdf_NL; // BRDF times N.L for calculating diffuse radiance
+#endif
 
 #if defined(DIFFUSE_LAMBERT_WRAP)
 			// Energy conserving lambert wrap shader.
@@ -286,6 +317,58 @@ void light_compute(hvec3 N, hvec3 L, hvec3 V, half A, hvec3 light_color, bool is
 				half FdL = half(1.0) + FD90_minus_1 * SchlickFresnel(cNdotL);
 				diffuse_brdf_NL = half(1.0 / M_PI) * FdV * FdL * cNdotL;
 			}
+#elif defined(DIFFUSE_CHAN)
+			{
+				// Chan (2018) multiscattering diffuse BRDF with grazing retroreflective bump.
+				float r = clamp(float(roughness), 0.0, 1.0);
+				float a = r * r;
+				float a2 = max(a * a, 1e-6);
+				float g = clamp((1.0 / 18.0) * log2(2.0 / a2 - 1.0), 0.0, 1.0);
+				float LoH = (cLdotH > half(0.0)) ? float(cLdotH) : 0.0;
+				float NoH = (cNdotH > half(0.0)) ? float(cNdotH) : 0.0;
+				float m_lh = 1.0 - LoH;
+				float m_lh2 = m_lh * m_lh;
+				float f0_chan = LoH + m_lh2 * m_lh2 * m_lh;
+				float f1_chan = (1.0 - 0.75 * float(SchlickFresnel(cNdotL))) * (1.0 - 0.75 * float(SchlickFresnel(cNdotV)));
+				float t = clamp(2.2 * g - 0.5, 0.0, 1.0);
+				float fd = mix(f0_chan, f1_chan, t);
+				float fb = ((34.5 * g - 59.0) * g + 24.5) * LoH * exp2(-max(73.2 * g - 21.2, 8.9) * sqrt(NoH));
+				diffuse_brdf_NL = half((1.0 / M_PI) * max(fd + fb, 0.0) * float(cNdotL));
+			}
+#elif defined(DIFFUSE_HAMMON)
+			{
+				// Hammon (2017) GGX+Smith rough diffuse with multiscattering approximation.
+				// One linear albedo factor is deferred to the post-loop diffuse_light *= albedo epilogue.
+				float r = clamp(float(roughness), 0.0, 1.0);
+				float alpha = r * r;
+				float facing = clamp(0.5 + 0.5 * dot(vec3(L), vec3(V)), 0.0, 1.0);
+				float NoH = float(cNdotH);
+				float f_rough = (NoH > 1e-4 && facing > 0.0) ? facing * (0.9 - 0.4 * facing) * ((0.5 + NoH) / NoH) : 0.0;
+				float f_smooth = 1.05 * (1.0 - float(SchlickFresnel(cNdotL))) * (1.0 - float(SchlickFresnel(cNdotV)));
+				float single = (1.0 / M_PI) * mix(f_smooth, f_rough, alpha);
+				float multi = 0.1159 * alpha;
+				diffuse_brdf_NL = hvec3((vec3(single) + vec3(albedo) * multi) * float(cNdotL));
+			}
+#elif defined(DIFFUSE_EON)
+			{
+				// Portsmouth et al. (2025) Energy-Preserving Oren-Nayar (EON) diffuse BRDF.
+				// One linear albedo factor is deferred to the post-loop diffuse_light *= albedo epilogue.
+				float r = clamp(float(roughness), 0.0, 1.0);
+				float mu_i = float(cNdotL);
+				float mu_o = float(cNdotV);
+				float s = dot(vec3(L), vec3(V)) - mu_i * mu_o;
+				float t = (s > 0.0) ? max(mu_i, mu_o) : 1.0;
+				float AF = 1.0 / (1.0 + EON_CONSTANT1_FON * r);
+				float f_ss = (1.0 / M_PI) * AF * max(0.0, 1.0 + r * s / max(t, 1e-4));
+				float E_o = E_FON_approx(mu_o, r);
+				float E_i = E_FON_approx(mu_i, r);
+				float avg_E = AF * (1.0 + EON_CONSTANT2_FON * r);
+				vec3 rho = clamp(vec3(albedo), vec3(0.0), vec3(1.0));
+				vec3 rho_ms_div_rho = (rho * avg_E) / max(vec3(1e-4), vec3(1.0) - rho * (1.0 - avg_E));
+				float ms_factor = (max(0.0, 1.0 - E_o) * max(0.0, 1.0 - E_i)) / max(1e-4, 1.0 - avg_E);
+				vec3 f_ms = (rho_ms_div_rho * (1.0 / M_PI)) * ms_factor;
+				diffuse_brdf_NL = hvec3((vec3(f_ss) + f_ms) * mu_i);
+			}
 #else
 			// lambert
 			diffuse_brdf_NL = cNdotL * half(1.0 / M_PI);
@@ -294,15 +377,12 @@ void light_compute(hvec3 N, hvec3 L, hvec3 V, half A, hvec3 light_color, bool is
 			diffuse_light += light_color * diffuse_brdf_NL * attenuation * cc_attenuation;
 
 #if defined(LIGHT_BACKLIGHT_USED)
-			diffuse_light += light_color * (hvec3(1.0 / M_PI) - diffuse_brdf_NL) * backlight * attenuation;
+			diffuse_light += light_color * max(hvec3(1.0 / M_PI) - diffuse_brdf_NL, hvec3(0.0)) * backlight * attenuation;
 #endif
 		}
 
 		// Clamp roughness to avoid NaNs.
 		roughness = clamp(roughness, ROUGHNESS_MIN, half(1.0));
-#if defined(SPECULAR_SCHLICK_GGX)
-		half cNdotH = clamp(A + dot(N, H), half(0.0), half(1.0));
-#endif
 		// Apply specular light.
 #if defined(SPECULAR_TOON)
 		hvec3 R = normalize(-reflect(L, N));
@@ -324,10 +404,10 @@ void light_compute(hvec3 N, hvec3 L, hvec3 V, half A, hvec3 light_color, bool is
 		half ay = alpha_ggx * aspect;
 		half XdotH = dot(T, H);
 		half YdotH = dot(B, H);
-		half D = D_GGX_anisotropic(cNdotH, ax, ay, XdotH, YdotH);
+		half D = (H_len2 > 1e-12) ? D_GGX_anisotropic(cNdotH, ax, ay, XdotH, YdotH) : half(0.0);
 		half G = V_GGX_anisotropic(ax, ay, dot(T, V), dot(T, L), dot(B, V), dot(B, L), cNdotV, cNdotL);
 #else // LIGHT_ANISOTROPY_USED
-		half D = D_GGX(cNdotH, alpha_ggx, N, H);
+		half D = (H_len2 > 1e-12) ? D_GGX(cNdotH, alpha_ggx, N, H) : half(0.0);
 		half G = V_GGX(cNdotL, cNdotV, alpha_ggx);
 #endif // LIGHT_ANISOTROPY_USED
 	   // F

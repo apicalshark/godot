@@ -806,6 +806,15 @@
 		<constant name="DIFFUSE_TOON" value="3" enum="DiffuseMode">
 			Uses a hard cut for lighting, with smoothing affected by roughness.
 		</constant>
+		<constant name="DIFFUSE_CHAN" value="4" enum="DiffuseMode">
+			Chan (2018) multiscattering diffuse model with grazing retroreflection. Falls back to [constant DIFFUSE_LAMBERT] when using [constant SHADING_MODE_PER_VERTEX].
+		</constant>
+		<constant name="DIFFUSE_HAMMON" value="5" enum="DiffuseMode">
+			Hammon (2017) GGX+Smith rough diffuse model with multiscattering approximation matched to the specular microsurface. Falls back to [constant DIFFUSE_LAMBERT] when using [constant SHADING_MODE_PER_VERTEX].
+		</constant>
+		<constant name="DIFFUSE_EON" value="6" enum="DiffuseMode">
+			Energy-Preserving Oren-Nayar (EON 2025) diffuse model combining Fujii Oren-Nayar single scattering with analytical multiple-scattering compensation. Falls back to [constant DIFFUSE_LAMBERT] when using [constant SHADING_MODE_PER_VERTEX].
+		</constant>
 		<constant name="SPECULAR_SCHLICK_GGX" value="0" enum="SpecularMode">
 			Default specular blob.
 			[b]Note:[/b] Forward+ uses multiscattering for more accurate reflections, although the impact of multiscattering is more noticeable on rough metallic surfaces than on smooth, non-metallic surfaces.
