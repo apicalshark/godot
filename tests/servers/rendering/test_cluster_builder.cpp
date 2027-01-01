@@ -1,0 +1,289 @@
+/**************************************************************************/
+/*  test_cluster_builder.cpp                                              */
+/**************************************************************************/
+/*                         This file is part of:                          */
+/*                             GODOT ENGINE                               */
+/*                        https://godotengine.org                         */
+/**************************************************************************/
+/* Copyright (c) 2014-present Godot Engine contributors (see AUTHORS.md). */
+/* Copyright (c) 2007-2014 Juan Linietsky, Ariel Manzur.                  */
+/*                                                                        */
+/* Permission is hereby granted, free of charge, to any person obtaining  */
+/* a copy of this software and associated documentation files (the        */
+/* "Software"), to deal in the Software without restriction, including    */
+/* without limitation the rights to use, copy, modify, merge, publish,    */
+/* distribute, sublicense, and/or sell copies of the Software, and to     */
+/* permit persons to whom the Software is furnished to do so, subject to  */
+/* the following conditions:                                              */
+/*                                                                        */
+/* The above copyright notice and this permission notice shall be         */
+/* included in all copies or substantial portions of the Software.        */
+/*                                                                        */
+/* THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,        */
+/* EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF     */
+/* MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. */
+/* IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY   */
+/* CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,   */
+/* TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE      */
+/* SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.                 */
+/**************************************************************************/
+
+#include "tests/test_macros.h"
+
+TEST_FORCE_LINK(test_cluster_builder)
+
+#include "core/io/file_access.h"
+#include "core/math/math_funcs.h"
+#include "core/math/vector3.h"
+
+#include "modules/modules_enabled.gen.h"
+#ifdef MODULE_GLSLANG_ENABLED
+#include "modules/glslang/shader_compile.h"
+#endif
+#include "servers/rendering/renderer_rd/cluster_builder_rd.h"
+
+namespace TestClusterBuilder {
+
+TEST_CASE("[ClusterBuilder] Exponential and orthographic depth slicing") {
+	float z_scale = 0.0f;
+	float z_offset = 0.0f;
+	bool use_exp = false;
+
+	// Perspective exponential slicing.
+	const float z_near = 0.05f;
+	const float z_far = 1000.0f;
+	ClusterBuilderRD::compute_slice_params(z_near, z_far, false, z_scale, z_offset, use_exp);
+	CHECK(use_exp);
+	CHECK(z_scale > 0.0f);
+
+	// Values closer than near clamp to slice 0; values at/beyond far clamp to slice 31.
+	CHECK(ClusterBuilderRD::compute_z_slice(0.0f, z_scale, z_offset, true) == 0u);
+	CHECK(ClusterBuilderRD::compute_z_slice(z_near * 0.5f, z_scale, z_offset, true) == 0u);
+	CHECK(ClusterBuilderRD::compute_z_slice(z_far, z_scale, z_offset, true) == 31u);
+	CHECK(ClusterBuilderRD::compute_z_slice(z_far * 2.0f, z_scale, z_offset, true) == 31u);
+
+	// Slice boundaries must be strictly increasing and round-trip cleanly.
+	float prev_d = 0.0f;
+	for (uint32_t s = 0; s < ClusterBuilderRD::CLUSTER_Z_SLICES; s++) {
+		float d0 = ClusterBuilderRD::compute_depth_from_slice(s, z_scale, z_offset, z_far, true);
+		float d1 = ClusterBuilderRD::compute_depth_from_slice(s + 1, z_scale, z_offset, z_far, true);
+		CHECK(d1 > d0);
+		if (s > 0) {
+			CHECK(d0 >= prev_d);
+		}
+		float mid = 0.5f * (d0 + d1);
+		if (s == 0) {
+			mid = MAX(mid, z_near * 1.01f);
+		}
+		uint32_t mapped = ClusterBuilderRD::compute_z_slice(mid, z_scale, z_offset, true);
+		CHECK(mapped == s);
+		prev_d = d1;
+	}
+
+	// Orthographic linear slicing.
+	ClusterBuilderRD::compute_slice_params(0.05f, 200.0f, true, z_scale, z_offset, use_exp);
+	CHECK_FALSE(use_exp);
+	CHECK(ClusterBuilderRD::compute_z_slice(0.0f, z_scale, z_offset, false) == 0u);
+	CHECK(ClusterBuilderRD::compute_z_slice(100.0f, z_scale, z_offset, false) == 16u);
+	CHECK(ClusterBuilderRD::compute_z_slice(200.0f, z_scale, z_offset, false) == 31u);
+}
+
+TEST_CASE("[ClusterBuilder] 54-bin normal quantization and conservative normal-cone culling") {
+	// Verify all 54 bins are reachable across the unit sphere.
+	uint64_t seen_mask = 0;
+	for (int face = 0; face < 6; face++) {
+		for (int iv = 0; iv < 3; iv++) {
+			for (int iu = 0; iu < 3; iu++) {
+				float u = -1.0f + (float(iu) + 0.5f) * (2.0f / 3.0f);
+				float v = -1.0f + (float(iv) + 0.5f) * (2.0f / 3.0f);
+				Vector3 n;
+				if (face == 0) {
+					n = Vector3(1.0f, u, v);
+				} else if (face == 1) {
+					n = Vector3(-1.0f, u, v);
+				} else if (face == 2) {
+					n = Vector3(u, 1.0f, v);
+				} else if (face == 3) {
+					n = Vector3(u, -1.0f, v);
+				} else if (face == 4) {
+					n = Vector3(u, v, 1.0f);
+				} else {
+					n = Vector3(u, v, -1.0f);
+				}
+				n.normalize();
+				uint32_t bin = ClusterBuilderRD::quantize_normal_54(n);
+				CHECK(bin < ClusterBuilderRD::NORMAL_CONE_BINS);
+				seen_mask |= (uint64_t(1) << bin);
+			}
+		}
+	}
+	CHECK(seen_mask == ((uint64_t(1) << 54) - 1));
+
+	// Single-bin normal cone facing +Z (camera-facing wall).
+	uint32_t front_bin = ClusterBuilderRD::quantize_normal_54(Vector3(0.0f, 0.0f, 1.0f));
+	uint32_t lo = (front_bin < 32) ? (1u << front_bin) : 0u;
+	uint32_t hi = (front_bin >= 32) ? (1u << (front_bin - 32)) : 0u;
+	Vector3 cone_axis;
+	float cone_sin = 1.0f;
+	ClusterBuilderRD::build_normal_cone_54(lo, hi, cone_axis, cone_sin);
+	CHECK(cone_axis.dot(Vector3(0.0f, 0.0f, 1.0f)) > 0.99f);
+	CHECK(cone_sin < 0.7f);
+
+	const Vector3 aabb_min(-1.0f, -1.0f, -10.5f);
+	const Vector3 aabb_max(1.0f, 1.0f, -9.5f);
+
+	// Light well behind the wall (-Z side) must be rejected.
+	CHECK(ClusterBuilderRD::test_light_behind_normal_cone(Vector3(0.0f, 0.0f, -15.0f), 0.0f, aabb_min, aabb_max, cone_axis, cone_sin));
+
+	// Light in front of the wall (+Z side) must NOT be rejected.
+	CHECK_FALSE(ClusterBuilderRD::test_light_behind_normal_cone(Vector3(0.0f, 0.0f, -5.0f), 0.0f, aabb_min, aabb_max, cone_axis, cone_sin));
+
+	// Light at grazing angle (just behind the plane but within cone half-angle) must NOT be rejected.
+	CHECK_FALSE(ClusterBuilderRD::test_light_behind_normal_cone(Vector3(10.0f, 0.0f, -10.6f), 0.0f, aabb_min, aabb_max, cone_axis, cone_sin));
+
+	// Opposing normals (+Z and -Z) in the same cluster must disable normal-cone culling conservatively.
+	uint32_t back_bin = ClusterBuilderRD::quantize_normal_54(Vector3(0.0f, 0.0f, -1.0f));
+	uint32_t opp_lo = lo | ((back_bin < 32) ? (1u << back_bin) : 0u);
+	uint32_t opp_hi = hi | ((back_bin >= 32) ? (1u << (back_bin - 32)) : 0u);
+	ClusterBuilderRD::build_normal_cone_54(opp_lo, opp_hi, cone_axis, cone_sin);
+	CHECK(cone_sin >= 0.999f);
+	CHECK_FALSE(ClusterBuilderRD::test_light_behind_normal_cone(Vector3(0.0f, 0.0f, -15.0f), 0.0f, aabb_min, aabb_max, cone_axis, cone_sin));
+}
+
+TEST_CASE("[ClusterBuilder] Analytic spotlight spherical-sector cone culling across all apertures") {
+	const Vector3 apex(0.0f, 0.0f, -10.0f);
+	const Vector3 dir(0.0f, 0.0f, -1.0f);
+	const float range = 10.0f;
+
+	// Test narrow (15 deg), medium (45 deg), wide (75 deg > 60 deg threshold), hemispherical (90 deg), and ultra-wide (120 deg).
+	for (float deg : { 15.0f, 45.0f, 75.0f, 90.0f, 120.0f }) {
+		float rad = Math::deg_to_rad(deg);
+		float cos_a = Math::cos(rad);
+		float sin_a = Math::sin(rad);
+
+		// AABB directly inside the spotlight cone must always pass.
+		CHECK(ClusterBuilderRD::test_spot_cone_aabb(apex, dir, range, cos_a, sin_a, Vector3(-0.5f, -0.5f, -15.5f), Vector3(0.5f, 0.5f, -14.5f)));
+
+		// AABB touching the apex (near-plane / camera-inside-cone case) must always pass.
+		CHECK(ClusterBuilderRD::test_spot_cone_aabb(apex, dir, range, cos_a, sin_a, Vector3(-0.5f, -0.5f, -10.2f), Vector3(0.5f, 0.5f, -9.8f)));
+
+		// AABB beyond the light's range must always be rejected.
+		CHECK_FALSE(ClusterBuilderRD::test_spot_cone_aabb(apex, dir, range, cos_a, sin_a, Vector3(-0.5f, -0.5f, -22.0f), Vector3(0.5f, 0.5f, -21.0f)));
+
+		// Conservative check: any point inside the spherical sector must be accepted when wrapped in a small AABB.
+		for (int i = 0; i < 16; i++) {
+			float frac_r = 0.2f + 0.75f * (float(i % 4) / 3.0f);
+			float frac_a = 0.95f * (float(i / 4) / 3.0f);
+			float a = rad * frac_a;
+			Vector3 pt = apex + Vector3(Math::sin(a), 0.0f, -Math::cos(a)) * (range * frac_r);
+			CHECK(ClusterBuilderRD::test_spot_cone_aabb(apex, dir, range, cos_a, sin_a, pt - Vector3(0.1f, 0.1f, 0.1f), pt + Vector3(0.1f, 0.1f, 0.1f)));
+		}
+	}
+
+	// Narrow spotlight (15 deg): AABB inside bounding sphere of radius 10 but far off-axis must be rejected (no sphere flooding).
+	{
+		float rad = Math::deg_to_rad(15.0f);
+		CHECK_FALSE(ClusterBuilderRD::test_spot_cone_aabb(apex, dir, range, Math::cos(rad), Math::sin(rad), Vector3(5.0f, -0.5f, -12.0f), Vector3(6.0f, 0.5f, -11.0f)));
+		// Behind apex must be rejected.
+		CHECK_FALSE(ClusterBuilderRD::test_spot_cone_aabb(apex, dir, range, Math::cos(rad), Math::sin(rad), Vector3(-0.5f, -0.5f, -6.0f), Vector3(0.5f, 0.5f, -5.0f)));
+	}
+
+	// Wide spotlight (75 deg > old 60 deg sphere fallback): AABB behind apex must still be rejected!
+	{
+		float rad = Math::deg_to_rad(75.0f);
+		CHECK_FALSE(ClusterBuilderRD::test_spot_cone_aabb(apex, dir, range, Math::cos(rad), Math::sin(rad), Vector3(-0.5f, -0.5f, -6.0f), Vector3(0.5f, 0.5f, -5.0f)));
+	}
+
+	// Ultra-wide spotlight (120 deg): AABB directly behind apex inside the 60 deg dark complement cone must be rejected.
+	{
+		float rad = Math::deg_to_rad(120.0f);
+		CHECK_FALSE(ClusterBuilderRD::test_spot_cone_aabb(apex, dir, range, Math::cos(rad), Math::sin(rad), Vector3(-0.3f, -0.3f, -5.3f), Vector3(0.3f, 0.3f, -4.7f)));
+	}
+}
+
+TEST_CASE("[ClusterBuilder] Analytic OBB-vs-AABB SAT culling") {
+	// 45-degree rotated thin decal box around (0, 0, -10).
+	const float s = Math::sqrt(0.5f);
+	const Vector3 ax(s, s, 0.0f);
+	const Vector3 ay(-s, s, 0.0f);
+	const Vector3 az(0.0f, 0.0f, 1.0f);
+	const Vector3 ext(4.0f, 0.25f, 0.5f);
+	const Vector3 center(0.0f, 0.0f, -10.0f);
+	const float bound_r = ext.length();
+
+	// Overlapping AABB at center passes.
+	CHECK(ClusterBuilderRD::test_obb_aabb(center, bound_r, ax, ay, az, ext, Vector3(-0.5f, -0.5f, -10.5f), Vector3(0.5f, 0.5f, -9.5f)));
+
+	// AABB inside the OBB's bounding sphere and axis-aligned bounds, but separated along rotated ay axis, is rejected.
+	CHECK_FALSE(ClusterBuilderRD::test_obb_aabb(center, bound_r, ax, ay, az, ext, Vector3(-2.0f, 1.5f, -10.2f), Vector3(-1.5f, 2.0f, -9.8f)));
+}
+
+#ifdef MODULE_GLSLANG_ENABLED
+static String expand_glsl_includes(const String &p_path, int p_depth = 0) {
+	if (p_depth > 8) {
+		return String();
+	}
+	String src = FileAccess::get_file_as_string(p_path);
+	if (src.is_empty()) {
+		return src;
+	}
+	String base_dir = p_path.get_base_dir();
+	Vector<String> lines = src.split("\n");
+	String out;
+	for (int i = 0; i < lines.size(); i++) {
+		String trimmed = lines[i].strip_edges();
+		if (trimmed.begins_with("#include \"")) {
+			int end_q = trimmed.find("\"", 10);
+			if (end_q != -1) {
+				String inc_rel = trimmed.substr(10, end_q - 10);
+				String inc_path = base_dir.path_join(inc_rel).simplify_path();
+				out += expand_glsl_includes(inc_path, p_depth + 1) + "\n";
+				continue;
+			}
+		}
+		out += lines[i] + "\n";
+	}
+	return out;
+}
+
+static void check_compute_shader_compiles(const String &p_path, const String &p_defines = String()) {
+	String full_src = expand_glsl_includes(p_path);
+	REQUIRE_MESSAGE(!full_src.is_empty(), "Failed to read shader: ", p_path);
+
+	int idx = full_src.find("#[compute]");
+	REQUIRE(idx != -1);
+	String stage_src = full_src.substr(idx + 10);
+	if (stage_src.contains("#VERSION_DEFINES")) {
+		stage_src = stage_src.replace("#VERSION_DEFINES", p_defines);
+	}
+
+	String err;
+	Vector<uint8_t> spv = compile_glslang_shader(
+			RenderingDeviceCommons::SHADER_STAGE_COMPUTE,
+			stage_src,
+			RenderingDeviceCommons::SHADER_LANGUAGE_VULKAN_VERSION_1_2,
+			RenderingDeviceCommons::SHADER_SPIRV_VERSION_1_5,
+			&err);
+	if (spv.is_empty()) {
+		FAIL_CHECK("SPIR-V compile failed for ", p_path, " [", p_defines, "]:\n", err);
+	} else {
+		CHECK(spv.size() > 0);
+	}
+}
+
+TEST_CASE("[ClusterBuilder] SPIR-V compilation of compute cluster culling shaders") {
+	const String dir = "servers/rendering/renderer_rd/shaders";
+	check_compute_shader_compiles(dir.path_join("cluster_mark.glsl"));
+	check_compute_shader_compiles(dir.path_join("cluster_mark.glsl"), "#define USE_NORMAL_ROUGHNESS");
+	check_compute_shader_compiles(dir.path_join("cluster_mark.glsl"), "#define USE_MSAA");
+	check_compute_shader_compiles(dir.path_join("cluster_mark.glsl"), "#define USE_MSAA\n#define USE_NORMAL_ROUGHNESS");
+	check_compute_shader_compiles(dir.path_join("cluster_compact.glsl"));
+	check_compute_shader_compiles(dir.path_join("cluster_cull.glsl"));
+	check_compute_shader_compiles(dir.path_join("cluster_cull.glsl"), "#define MODE_SPARSE");
+	check_compute_shader_compiles(dir.path_join("cluster_debug.glsl"));
+	check_compute_shader_compiles(dir.path_join("environment/volumetric_fog_process.glsl"), "#define MODE_DENSITY\n#define MAX_DIRECTIONAL_LIGHT_DATA_STRUCTS 8\n#define MAX_SKY_LOD 4.0");
+	check_compute_shader_compiles(dir.path_join("environment/volumetric_fog_process.glsl"), "#define MODE_DENSITY\n#define ENABLE_SDFGI\n#define MAX_DIRECTIONAL_LIGHT_DATA_STRUCTS 8\n#define MAX_SKY_LOD 4.0");
+}
+#endif
+
+} // namespace TestClusterBuilder

@@ -1145,6 +1145,10 @@ void Fog::volumetric_fog_update(const VolumetricFogSettings &p_settings, const P
 
 		params.screen_size[0] = p_settings.rb_size.x;
 		params.screen_size[1] = p_settings.rb_size.y;
+
+		float z_scale = p_settings.cluster_builder->get_cluster_z_scale();
+		params.cluster_z_scale = p_settings.cluster_builder->is_exponential_z() ? z_scale : -z_scale;
+		params.cluster_z_offset = p_settings.cluster_builder->get_cluster_z_offset();
 	}
 
 	RendererRD::MaterialStorage::store_transform_3x3(p_cam_transform.basis, params.radiance_inverse_xform);
