@@ -72,7 +72,8 @@ half D_GGX_anisotropic(half cos_theta_m, half alpha_x, half alpha_y, half cos_ph
 half V_GGX_anisotropic(half alpha_x, half alpha_y, half TdotV, half TdotL, half BdotV, half BdotL, half NdotV, half NdotL) {
 	half Lambda_V = NdotL * length(hvec3(alpha_x * TdotV, alpha_y * BdotV, NdotV));
 	half Lambda_L = NdotV * length(hvec3(alpha_x * TdotL, alpha_y * BdotL, NdotL));
-	half v = half(0.5) / (Lambda_V + Lambda_L);
+	float denom = max(float(Lambda_V) + float(Lambda_L), 1e-6);
+	half v = half(0.5 / denom);
 	return saturateHalf(v);
 }
 
@@ -376,7 +377,7 @@ void light_compute(hvec3 N, hvec3 L, hvec3 V, half A, hvec3 light_color, bool is
 			diffuse_light += light_color * diffuse_brdf_NL * attenuation * cc_attenuation;
 
 #if defined(LIGHT_BACKLIGHT_USED)
-			diffuse_light += light_color * (hvec3(1.0 / M_PI) - diffuse_brdf_NL) * backlight * attenuation;
+			diffuse_light += light_color * max(hvec3(1.0 / M_PI) - diffuse_brdf_NL, hvec3(0.0)) * backlight * attenuation;
 #endif
 		}
 
