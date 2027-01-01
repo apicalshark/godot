@@ -720,7 +720,6 @@ void RendererSceneRenderRD::_render_buffers_post_process_and_tonemap(const Rende
 			tonemap.glow_map = texture_storage->texture_rd_get_default(RendererRD::TextureStorage::DEFAULT_RD_TEXTURE_WHITE);
 		}
 
-		tonemap.use_fxaa = use_fxaa;
 		tonemap.texture_size = Vector2i(color_size.x, color_size.y);
 
 		if (p_render_data->environment.is_valid()) {
@@ -768,8 +767,8 @@ void RendererSceneRenderRD::_render_buffers_post_process_and_tonemap(const Rende
 
 		RID dest_fb;
 		RD::DataFormat dest_fb_format;
-		if (using_scaling_pass || use_smaa) {
-			// If we use a spatial upscaler to upscale or SMAA to antialias we need to write our result into an intermediate buffer.
+		if (using_scaling_pass || use_smaa || use_fxaa) {
+			// If we use a spatial upscaler to upscale or FXAA / SMAA to antialias we need to write our result into an intermediate buffer.
 			// Note that this is cached so we only create the texture the first time.
 			dest_fb_format = rb->get_base_data_format();
 			RID dest_texture = rb->create_texture(SNAME("Tonemapper"), SNAME("destination"), dest_fb_format, RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_STORAGE_BIT | RD::TEXTURE_USAGE_COLOR_ATTACHMENT_BIT, RD::TEXTURE_SAMPLES_1, color_size, 0, 1, true, true);
@@ -793,8 +792,8 @@ void RendererSceneRenderRD::_render_buffers_post_process_and_tonemap(const Rende
 
 		tonemap.debanding_mode = RendererRD::ToneMapper::TonemapSettings::DebandingMode::DEBANDING_MODE_DISABLED;
 		if (rb->get_use_debanding() && !using_hdr) {
-			if (use_smaa) {
-				// SMAA will apply 8-bit debanding.
+			if (use_smaa || use_fxaa) {
+				// FXAA / SMAA will apply 8-bit debanding.
 				if (!can_use_storage) {
 					// When can_use_storage is false, the intermediate destination buffer will be 10 bit, so
 					// additional tonemap debanding is needed.
@@ -812,6 +811,39 @@ void RendererSceneRenderRD::_render_buffers_post_process_and_tonemap(const Rende
 		} else {
 			tone_mapper->tonemapper_mobile(color_texture, dest_fb, tonemap);
 		}
+
+		RD::get_singleton()->draw_command_end_label();
+	}
+
+	if (use_fxaa) {
+		RENDER_TIMESTAMP("FXAA");
+		RD::get_singleton()->draw_command_begin_label("FXAA");
+
+		bool using_hdr = texture_storage->render_target_is_using_hdr(render_target);
+		RID source_texture = rb->get_texture(SNAME("Tonemapper"), SNAME("destination"));
+
+		RID dest_fb;
+		if (using_scaling_pass) {
+			RID dest_texture = rb->create_texture(SNAME("FXAA"), SNAME("destination"), rb->get_base_data_format(), RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_STORAGE_BIT | RD::TEXTURE_USAGE_COLOR_ATTACHMENT_BIT, RD::TEXTURE_SAMPLES_1, color_size, 0, 1, true, true);
+			dest_fb = FramebufferCacheRD::get_singleton()->get_cache_multiview(rb->get_view_count(), dest_texture);
+		} else {
+			if (dest_is_msaa_2d) {
+				dest_fb = FramebufferCacheRD::get_singleton()->get_cache(texture_storage->render_target_get_rd_texture_msaa(render_target));
+				texture_storage->render_target_set_msaa_needs_resolve(render_target, true); // Make sure this gets resolved.
+			} else {
+				dest_fb = texture_storage->render_target_get_rd_framebuffer(render_target);
+			}
+		}
+
+		RendererRD::ToneMapper::FXAASettings fxaa_settings;
+		fxaa_settings.texture_size = color_size;
+		fxaa_settings.view_count = rb->get_view_count();
+		fxaa_settings.subpixel_quality = fxaa_subpixel_quality;
+		fxaa_settings.max_value = using_hdr ? p_render_data->window_output_max_value : 1.0f;
+		fxaa_settings.use_debanding = rb->get_use_debanding() && !using_hdr;
+		fxaa_settings.using_hdr = using_hdr;
+
+		tone_mapper->fxaa(source_texture, dest_fb, fxaa_settings);
 
 		RD::get_singleton()->draw_command_end_label();
 	}
@@ -864,11 +896,13 @@ void RendererSceneRenderRD::_render_buffers_post_process_and_tonemap(const Rende
 	if (rb.is_valid() && using_scaling_pass) {
 		RD::get_singleton()->draw_command_begin_label(spatial_upscaler ? spatial_upscaler->get_label() : "3D Viewport Scaling");
 
+		StringName source_context = use_smaa ? SNAME("SMAA") : (use_fxaa ? SNAME("FXAA") : SNAME("Tonemapper"));
+
 		if (spatial_upscaler) {
 			spatial_upscaler->ensure_context(rb);
 
 			for (uint32_t v = 0; v < rb->get_view_count(); v++) {
-				RID source_texture = rb->get_texture_slice(use_smaa ? SNAME("SMAA") : SNAME("Tonemapper"), SNAME("destination"), v, 0);
+				RID source_texture = rb->get_texture_slice(source_context, SNAME("destination"), v, 0);
 				RID dest_texture = texture_storage->render_target_get_rd_texture_slice(render_target, v);
 
 				spatial_upscaler->process(rb, source_texture, dest_texture);
@@ -876,7 +910,7 @@ void RendererSceneRenderRD::_render_buffers_post_process_and_tonemap(const Rende
 		} else {
 			// If no spatial upscaler is set, we are using bilinear or nearest filtering for scaling.
 			// This is only necessary if screen-space antialiasing is active, otherwise this happens automatically during tonemapping.
-			RID source_texture = rb->get_texture(use_smaa ? SNAME("SMAA") : SNAME("Tonemapper"), SNAME("destination"));
+			RID source_texture = rb->get_texture(source_context, SNAME("destination"));
 			RID dest_texture = texture_storage->render_target_get_rd_texture(render_target);
 
 			// Create an explicit pass, since the automatic pass in "framebuffer_create" can incorrectly put the texture as a resolve attachment.
@@ -1853,6 +1887,7 @@ void RendererSceneRenderRD::init() {
 	light_projectors_set_filter(RSE::LightProjectorFilter(int(GLOBAL_GET("rendering/textures/light_projectors/filter"))));
 	lightmaps_set_bicubic_filter(GLOBAL_GET("rendering/lightmapping/lightmap_gi/use_bicubic_filter"));
 	material_set_use_debanding(GLOBAL_GET("rendering/anti_aliasing/quality/use_debanding"));
+	fxaa_subpixel_quality = GLOBAL_GET("rendering/anti_aliasing/quality/fxaa_subpixel_quality");
 
 	cull_argument.set_page_pool(&cull_argument_pool);
 

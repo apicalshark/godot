@@ -31,6 +31,7 @@
 #include "render_scene_buffers_rd.h"
 #include "render_scene_buffers_rd.compat.inc"
 
+#include "core/config/project_settings.h"
 #include "core/object/class_db.h"
 #include "servers/rendering/renderer_rd/storage_rd/texture_storage.h"
 #include "servers/rendering/rendering_device_binds.h"
@@ -114,9 +115,11 @@ void RenderSceneBuffersRD::update_samplers() {
 	}
 
 	if (screen_space_aa == RSE::VIEWPORT_SCREEN_SPACE_AA_FXAA) {
-		// Use negative mipmap LOD bias when FXAA is enabled to compensate for loss of sharpness.
+		// Use negative mipmap LOD bias when FXAA is enabled to compensate for loss of sharpness,
+		// scaled by fxaa_subpixel_quality (previously hardcoded at 0.75 with a -0.25 LOD bias).
 		// If both TAA and FXAA are enabled, combine their negative LOD biases together.
-		computed_mipmap_bias -= 0.25;
+		float fxaa_subpixel_quality = CLAMP(float(GLOBAL_GET("rendering/anti_aliasing/quality/fxaa_subpixel_quality")), 0.0f, 1.0f);
+		computed_mipmap_bias -= 0.25f * (fxaa_subpixel_quality / 0.75f);
 	}
 
 	RendererRD::MaterialStorage *material_storage = RendererRD::MaterialStorage::get_singleton();
