@@ -1622,6 +1622,31 @@ float V_Kelemen(float LdotH) {
 	return 0.25 / (LdotH * LdotH + 1e-4);
 }
 
+#if defined(LIGHT_CLEARCOAT_USED) && defined(LIGHT_CLEARCOAT_ABSORPTION_USED)
+vec3 clearcoat_absorption_transmission(float clearcoat, vec3 clearcoat_tint, float clearcoat_thickness, float cos_i, float cos_o) {
+	if (clearcoat <= 0.0 || clearcoat_thickness <= 0.0) {
+		return vec3(1.0);
+	}
+	float cc_d = min(clearcoat_thickness, 1e6);
+	vec3 sigma_a = -log(clamp(clearcoat_tint, vec3(1e-4), vec3(1.0)));
+	float cos_ti = sqrt(max(1.0 - (1.0 - cos_i * cos_i) / (1.5 * 1.5), 1e-4));
+	float cos_to = sqrt(max(1.0 - (1.0 - cos_o * cos_o) / (1.5 * 1.5), 1e-4));
+	vec3 T = exp(-min(sigma_a * cc_d, vec3(100.0)) * (1.0 / cos_ti + 1.0 / cos_to));
+	return mix(vec3(1.0), T, clamp(clearcoat, 0.0, 1.0));
+}
+
+vec3 clearcoat_absorption_transmission(float clearcoat, vec3 clearcoat_tint, float clearcoat_thickness, float cos_o) {
+	if (clearcoat <= 0.0 || clearcoat_thickness <= 0.0) {
+		return vec3(1.0);
+	}
+	float cc_d = min(clearcoat_thickness, 1e6);
+	vec3 sigma_a = -log(clamp(clearcoat_tint, vec3(1e-4), vec3(1.0)));
+	float cos_to = sqrt(max(1.0 - (1.0 - cos_o * cos_o) / (1.5 * 1.5), 1e-4));
+	vec3 T = exp(-min(sigma_a * cc_d, vec3(100.0)) * (2.0 / cos_to));
+	return mix(vec3(1.0), T, clamp(clearcoat, 0.0, 1.0));
+}
+#endif
+
 void light_compute(vec3 N, vec3 L, vec3 V, float A, vec3 light_color, bool is_directional, float attenuation, vec3 f0, float roughness, float metallic, float specular_amount, vec3 albedo, inout float alpha, vec2 screen_uv,
 #ifdef LIGHT_BACKLIGHT_USED
 		vec3 backlight,
@@ -1701,14 +1726,7 @@ void light_compute(vec3 N, vec3 L, vec3 V, float A, vec3 light_color, bool is_di
 	float F_i = clamp(mix(0.04, 1.0, SchlickFresnel(ccNdotL_clamped)) * clearcoat, 0.0, 1.0);
 	float F_o = clamp(mix(0.04, 1.0, SchlickFresnel(ccNdotV)) * clearcoat, 0.0, 1.0);
 #if defined(LIGHT_CLEARCOAT_ABSORPTION_USED)
-	vec3 cc_transmission = vec3(1.0);
-	if (clearcoat_thickness > 0.0) {
-		float cc_d = min(clearcoat_thickness, 1e6);
-		vec3 sigma_a = -log(clamp(clearcoat_tint, vec3(1e-4), vec3(1.0)));
-		float cos_ti = sqrt(max(1.0 - (1.0 - ccNdotL_clamped * ccNdotL_clamped) / (1.5 * 1.5), 1e-4));
-		float cos_to = sqrt(max(1.0 - (1.0 - ccNdotV * ccNdotV) / (1.5 * 1.5), 1e-4));
-		cc_transmission = exp(-min(sigma_a * cc_d, vec3(100.0)) * (1.0 / cos_ti + 1.0 / cos_to));
-	}
+	vec3 cc_transmission = clearcoat_absorption_transmission(clearcoat, clearcoat_tint, clearcoat_thickness, ccNdotL_clamped, ccNdotV);
 	cc_attenuation = (1.0 - F_i) * (1.0 - F_o) * cc_transmission;
 #else
 	cc_attenuation = (1.0 - F_i) * (1.0 - F_o);
@@ -1981,13 +1999,7 @@ void light_process_area(uint idx, vec3 vertex, vec3 eye_vec, vec3 normal, vec3 f
 	// Fr is the view-side LTC directional-hemispherical Fresnel reflectance; (1 - Fr)(1 - F_o) approximates
 	// symmetric entry/exit attenuation for base specular, while diffuse uses Schlick hemispherical entry reflectance (~0.0857).
 #if defined(LIGHT_CLEARCOAT_ABSORPTION_USED)
-	vec3 cc_transmission = vec3(1.0);
-	if (clearcoat_thickness > 0.0) {
-		float cc_d = min(clearcoat_thickness, 1e6);
-		vec3 sigma_a = -log(clamp(clearcoat_tint, vec3(1e-4), vec3(1.0)));
-		float cos_to = sqrt(max(1.0 - (1.0 - ccNdotV * ccNdotV) / (1.5 * 1.5), 1e-4));
-		cc_transmission = exp(-min(sigma_a * cc_d, vec3(100.0)) * (2.0 / cos_to));
-	}
+	vec3 cc_transmission = clearcoat_absorption_transmission(clearcoat, clearcoat_tint, clearcoat_thickness, ccNdotV);
 	cc_attenuation = (1.0 - clamp(Fr, 0.0, 1.0)) * (1.0 - F_o) * cc_transmission;
 	cc_diffuse_attenuation = (1.0 - clamp(0.0857 * clearcoat, 0.0, 1.0)) * (1.0 - F_o) * cc_transmission;
 #else

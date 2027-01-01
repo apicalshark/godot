@@ -1988,17 +1988,7 @@ void main() {
 		half cc_attenuation = half(1.0) - clamp(F, half(0.0), half(1.0));
 
 #ifdef LIGHT_CLEARCOAT_ABSORPTION_USED
-		hvec3 cc_transmission = hvec3(1.0);
-		if (clearcoat_thickness > half(0.0)) {
-#ifdef EXPLICIT_FP16
-			half cc_d = min(clearcoat_thickness, half(2048.0));
-#else
-			half cc_d = min(clearcoat_thickness, half(1e6));
-#endif
-			hvec3 sigma_a = -log(clamp(clearcoat_tint, hvec3(1e-4), hvec3(1.0)));
-			half cos_to = sqrt(max(half(1.0) - (half(1.0) - geo_NdotV * geo_NdotV) / half(1.5 * 1.5), half(1e-4)));
-			cc_transmission = exp(-min(sigma_a * cc_d, hvec3(100.0)) * (half(2.0) / cos_to));
-		}
+		hvec3 cc_transmission = clearcoat_absorption_transmission(clearcoat, clearcoat_tint, clearcoat_thickness, geo_NdotV);
 		ambient_light *= cc_attenuation * (half(1.0) - clamp(half(0.0857) * clearcoat, half(0.0), half(1.0))) * cc_transmission;
 		indirect_specular_light *= cc_attenuation * cc_attenuation * cc_transmission;
 #else

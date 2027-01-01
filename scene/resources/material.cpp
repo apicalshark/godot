@@ -1093,11 +1093,14 @@ uniform sampler2D texture_rim : hint_default_white, %s;
 		code += vformat(R"(
 uniform float clearcoat : hint_range(0.0, 1.0, 0.01);
 uniform float clearcoat_roughness : hint_range(0.0, 1.0, 0.01);
-uniform vec4 clearcoat_tint : source_color;
-uniform float clearcoat_thickness : hint_range(0.0, 8.0, 0.01);
 uniform sampler2D texture_clearcoat : hint_default_white, %s;
 )",
 				texfilter_str);
+		if (clearcoat_thickness > 0.0f) {
+			code += R"(uniform vec4 clearcoat_tint : source_color;
+uniform float clearcoat_thickness : hint_range(0.0, 8.0, 0.01);
+)";
+		}
 	}
 	if (features[FEATURE_ANISOTROPY]) {
 		code += vformat(R"(
@@ -1912,9 +1915,12 @@ void fragment() {)";
 		}
 		code += R"(	CLEARCOAT = clearcoat * clearcoat_tex.x;
 	CLEARCOAT_ROUGHNESS = clearcoat_roughness * clearcoat_tex.y;
-	CLEARCOAT_TINT = clearcoat_tint.rgb;
+)";
+		if (clearcoat_thickness > 0.0f) {
+			code += R"(	CLEARCOAT_TINT = clearcoat_tint.rgb;
 	CLEARCOAT_THICKNESS = clearcoat_thickness;
 )";
+		}
 	}
 
 	if (features[FEATURE_ANISOTROPY]) {
@@ -2311,8 +2317,12 @@ Color BaseMaterial3D::get_clearcoat_tint() const {
 }
 
 void BaseMaterial3D::set_clearcoat_thickness(float p_clearcoat_thickness) {
+	bool prev_absorption = clearcoat_thickness > 0.0f;
 	clearcoat_thickness = p_clearcoat_thickness;
 	_material_set_param(shader_names->clearcoat_thickness, p_clearcoat_thickness);
+	if (features[FEATURE_CLEARCOAT] && prev_absorption != (clearcoat_thickness > 0.0f)) {
+		_queue_shader_change();
+	}
 }
 
 float BaseMaterial3D::get_clearcoat_thickness() const {

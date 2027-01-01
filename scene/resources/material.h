@@ -387,6 +387,7 @@ private:
 		uint64_t grow : 1;
 		uint64_t proximity_fade : 1;
 		uint64_t orm : 1;
+		uint64_t clearcoat_absorption : 1;
 
 		// flag bitfield
 		uint32_t feature_mask;
@@ -441,6 +442,7 @@ private:
 		mk.emission_op = emission_op;
 		mk.alpha_antialiasing_mode = alpha_antialiasing_mode;
 		mk.orm = orm;
+		mk.clearcoat_absorption = features[FEATURE_CLEARCOAT] && clearcoat_thickness > 0.0f;
 
 		mk.stencil_mode = stencil_mode;
 		mk.stencil_flags = stencil_flags;

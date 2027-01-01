@@ -98,6 +98,39 @@ hvec3 f0_Clear_Coat_To_Surface(hvec3 f0) {
 	return clamp(f0 * (f0 * (half(0.941892) - half(0.263008) * f0) + half(0.346479)) - half(0.0285998), half(0.0), half(1.0));
 }
 
+#if defined(LIGHT_CLEARCOAT_USED) && defined(LIGHT_CLEARCOAT_ABSORPTION_USED)
+hvec3 clearcoat_absorption_transmission(half clearcoat, hvec3 clearcoat_tint, half clearcoat_thickness, half cos_i, half cos_o) {
+	if (clearcoat <= half(0.0) || clearcoat_thickness <= half(0.0)) {
+		return hvec3(1.0);
+	}
+#ifdef EXPLICIT_FP16
+	half cc_d = min(clearcoat_thickness, half(2048.0));
+#else
+	half cc_d = min(clearcoat_thickness, half(1e6));
+#endif
+	hvec3 sigma_a = -log(clamp(clearcoat_tint, hvec3(1e-4), hvec3(1.0)));
+	half cos_ti = sqrt(max(half(1.0) - (half(1.0) - cos_i * cos_i) / half(1.5 * 1.5), half(1e-4)));
+	half cos_to = sqrt(max(half(1.0) - (half(1.0) - cos_o * cos_o) / half(1.5 * 1.5), half(1e-4)));
+	hvec3 T = exp(-min(sigma_a * cc_d, hvec3(100.0)) * (half(1.0) / cos_ti + half(1.0) / cos_to));
+	return mix(hvec3(1.0), T, clamp(clearcoat, half(0.0), half(1.0)));
+}
+
+hvec3 clearcoat_absorption_transmission(half clearcoat, hvec3 clearcoat_tint, half clearcoat_thickness, half cos_o) {
+	if (clearcoat <= half(0.0) || clearcoat_thickness <= half(0.0)) {
+		return hvec3(1.0);
+	}
+#ifdef EXPLICIT_FP16
+	half cc_d = min(clearcoat_thickness, half(2048.0));
+#else
+	half cc_d = min(clearcoat_thickness, half(1e6));
+#endif
+	hvec3 sigma_a = -log(clamp(clearcoat_tint, hvec3(1e-4), hvec3(1.0)));
+	half cos_to = sqrt(max(half(1.0) - (half(1.0) - cos_o * cos_o) / half(1.5 * 1.5), half(1e-4)));
+	hvec3 T = exp(-min(sigma_a * cc_d, hvec3(100.0)) * (half(2.0) / cos_to));
+	return mix(hvec3(1.0), T, clamp(clearcoat, half(0.0), half(1.0)));
+}
+#endif
+
 void light_compute(hvec3 N, hvec3 L, hvec3 V, half A, hvec3 light_color, bool is_directional, half attenuation, hvec3 f0, half roughness, half metallic, half specular_amount, hvec3 albedo, inout half alpha, vec2 screen_uv, hvec3 energy_compensation,
 #ifdef LIGHT_BACKLIGHT_USED
 		hvec3 backlight,
@@ -225,18 +258,7 @@ void light_compute(hvec3 N, hvec3 L, hvec3 V, half A, hvec3 light_color, bool is
 		half F_i = clamp(mix(half(0.04), half(1.0), SchlickFresnel(ccNdotL_clamped)) * clearcoat, half(0.0), half(1.0));
 		half F_o = clamp(mix(half(0.04), half(1.0), SchlickFresnel(ccNdotV)) * clearcoat, half(0.0), half(1.0));
 #if defined(LIGHT_CLEARCOAT_ABSORPTION_USED)
-		hvec3 cc_transmission = hvec3(1.0);
-		if (clearcoat_thickness > half(0.0)) {
-#ifdef EXPLICIT_FP16
-			half cc_d = min(clearcoat_thickness, half(2048.0));
-#else
-			half cc_d = min(clearcoat_thickness, half(1e6));
-#endif
-			hvec3 sigma_a = -log(clamp(clearcoat_tint, hvec3(1e-4), hvec3(1.0)));
-			half cos_ti = sqrt(max(half(1.0) - (half(1.0) - ccNdotL_clamped * ccNdotL_clamped) / half(1.5 * 1.5), half(1e-4)));
-			half cos_to = sqrt(max(half(1.0) - (half(1.0) - ccNdotV * ccNdotV) / half(1.5 * 1.5), half(1e-4)));
-			cc_transmission = exp(-min(sigma_a * cc_d, hvec3(100.0)) * (half(1.0) / cos_ti + half(1.0) / cos_to));
-		}
+		hvec3 cc_transmission = clearcoat_absorption_transmission(clearcoat, clearcoat_tint, clearcoat_thickness, ccNdotL_clamped, ccNdotV);
 		cc_attenuation = (half(1.0) - F_i) * (half(1.0) - F_o) * cc_transmission;
 #else
 		cc_attenuation = (half(1.0) - F_i) * (half(1.0) - F_o);
@@ -1319,17 +1341,7 @@ void light_process_area(uint idx, vec3 vertex, hvec3 eye_vec, hvec3 normal, vec3
 	// Fr is the view-side LTC directional-hemispherical Fresnel reflectance; (1 - Fr)(1 - F_o) approximates
 	// symmetric entry/exit attenuation for base specular, while diffuse uses Schlick hemispherical entry reflectance (~0.0857).
 #if defined(LIGHT_CLEARCOAT_ABSORPTION_USED)
-	hvec3 cc_transmission = hvec3(1.0);
-	if (clearcoat_thickness > half(0.0)) {
-#ifdef EXPLICIT_FP16
-		half cc_d = min(clearcoat_thickness, half(2048.0));
-#else
-		half cc_d = min(clearcoat_thickness, half(1e6));
-#endif
-		hvec3 sigma_a = -log(clamp(clearcoat_tint, hvec3(1e-4), hvec3(1.0)));
-		half cos_to = sqrt(max(half(1.0) - (half(1.0) - ccNdotV * ccNdotV) / half(1.5 * 1.5), half(1e-4)));
-		cc_transmission = exp(-min(sigma_a * cc_d, hvec3(100.0)) * (half(2.0) / cos_to));
-	}
+	hvec3 cc_transmission = clearcoat_absorption_transmission(clearcoat, clearcoat_tint, clearcoat_thickness, ccNdotV);
 	cc_attenuation = (half(1.0) - clamp(Fr, half(0.0), half(1.0))) * (half(1.0) - F_o) * cc_transmission;
 	cc_diffuse_attenuation = (half(1.0) - clamp(half(0.0857) * clearcoat, half(0.0), half(1.0))) * (half(1.0) - F_o) * cc_transmission;
 #else

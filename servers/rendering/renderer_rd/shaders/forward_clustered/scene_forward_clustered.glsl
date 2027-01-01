@@ -2354,13 +2354,7 @@ void fragment_shader(in SceneData scene_data) {
 		float cc_attenuation = 1.0 - clamp(F, 0.0, 1.0);
 
 #ifdef LIGHT_CLEARCOAT_ABSORPTION_USED
-		vec3 cc_transmission = vec3(1.0);
-		if (clearcoat_thickness > 0.0) {
-			float cc_d = min(clearcoat_thickness, 1e6);
-			vec3 sigma_a = -log(clamp(clearcoat_tint, vec3(1e-4), vec3(1.0)));
-			float cos_to = sqrt(max(1.0 - (1.0 - geo_NdotV * geo_NdotV) / (1.5 * 1.5), 1e-4));
-			cc_transmission = exp(-min(sigma_a * cc_d, vec3(100.0)) * (2.0 / cos_to));
-		}
+		vec3 cc_transmission = clearcoat_absorption_transmission(clearcoat, clearcoat_tint, clearcoat_thickness, geo_NdotV);
 		ambient_light *= cc_attenuation * (1.0 - clamp(0.0857 * clearcoat, 0.0, 1.0)) * cc_transmission;
 		indirect_specular_light *= cc_attenuation * cc_attenuation * cc_transmission;
 #else
