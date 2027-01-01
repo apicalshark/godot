@@ -7,7 +7,7 @@
 > **Renderer Compatibility Matrix**
 > | Feature Surface | Forward+ | Mobile | Compatibility (GLES3) |
 > | :--- | :---: | :---: | :---: |
-> | `CompositorEffect` hooks | All 5 (`PRE_OPAQUE`, `POST_OPAQUE`, `POST_SKY`, `PRE_TRANSPARENT`, `POST_TRANSPARENT`) | **3 only** (`PRE_OPAQUE`, `PRE_TRANSPARENT`, `POST_TRANSPARENT` — skips `POST_OPAQUE`/`POST_SKY`) | None |
+> | `CompositorEffect` hooks | All 5 (`PRE_OPAQUE`, `POST_OPAQUE`, `POST_SKY`, `PRE_TRANSPARENT`, `POST_TRANSPARENT`) | All 5 (PR #28; opt-in `warn_on_mobile_subpass_break` for `POST_OPAQUE`/`POST_SKY`) | None |
 > | `RenderingDevice` (compute / indirect / 4.9 HW RT APIs) | Yes | Yes | None |
 > | `SSAO` / `SSIL` / `SSR` / `SSS` | Yes | No (`render_forward_mobile.cpp:906`) | No |
 > | Reverse-Z | Yes | Yes | No |
@@ -31,33 +31,28 @@ flowchart LR
 
 ## Phase 0 — Core Bug Fixes & Quick Wins (Low Blast Radius)
 
-### 0.1 Fix built-in FXAA placement & subpixel constant
+### 0.1 Fix built-in FXAA placement & subpixel constant — Done (PR #27, #1)
 - **Priority:** P0 | **Effort:** S | **Risk:** Low | **Depends on:** —
 - **Knowledge bank:** `atlas/post-process/morphological-and-temporal-aa.md`, `vault/derivations/post_process_aa.md#L9-L11`
-- **Current Godot state:**
-  - `servers/rendering/renderer_rd/shaders/effects/tonemap.glsl:542-545,873-875`
-  - FXAA 3.11 runs **pre-tonemap in linear HDR** and hardcodes `SUBPIXEL_QUALITY = 0.75`.
-  - Violates `morphological-and-temporal-aa` vs `hdr-pre-tonemap-fxaa` (`Lottes2009`).
+- **Status:** Merged via PR #27 (`6ed015b1`), closes #1. Moved FXAA 3.11 to a dedicated shared post-tonemap sRGB pass (`servers/rendering/renderer_rd/shaders/effects/fxaa.glsl`) with `rendering/anti_aliasing/quality/fxaa_subpixel_quality` (default `0.35`).
 - **Tasks:**
-  - [ ] Move the `do_fxaa` call after tone mapping / perceptual sRGB-like luminance mapping in `tonemap.glsl`.
-  - [ ] Replace hardcoded `SUBPIXEL_QUALITY = 0.75` with a push-constant / environment parameter (default conservative value, e.g., `0.25–0.50` when sharpness matters).
-  - [ ] Ensure FXAA runs strictly **before** any post-AA chromatic aberration or film grain.
+  - [x] Move the `do_fxaa` call after tone mapping / perceptual sRGB-like luminance mapping in `tonemap.glsl`.
+  - [x] Replace hardcoded `SUBPIXEL_QUALITY = 0.75` with a push-constant / environment parameter (default conservative value, e.g., `0.25–0.50` when sharpness matters).
+  - [x] Ensure FXAA runs strictly **before** any post-AA chromatic aberration or film grain.
 - **Verification:**
   - High-contrast HDR edges (`> 1.0` linear luminance) smooth properly without ringing/broken edge detection.
   - Subpixel texture sharpness test chart shows reduced smear compared to `0.75`.
 
-### 0.2 Complete Mobile `CompositorEffect` callback parity
+### 0.2 Complete Mobile `CompositorEffect` callback parity — Done (PR #28, #2)
 - **Priority:** P0 | **Effort:** S | **Risk:** Low | **Depends on:** —
-- **Current Godot state:**
-  - `servers/rendering/renderer_rd/forward_mobile/render_forward_mobile.cpp:923-929` queries `_has_compositor_effect(POST_OPAQUE)` and warns `Post opaque rendering effect callback is not supported in the mobile renderer`.
-  - Only `PRE_OPAQUE` (`:1189`), `PRE_TRANSPARENT` (`:1370`), and `POST_TRANSPARENT` (`:1422`) execute.
+- **Status:** Merged via PR #28 (`816ac2b5`), closes #2. Wired `POST_OPAQUE` and `POST_SKY` callbacks in `render_forward_mobile.cpp` with on-demand draw-list splitting and opt-in `rendering/rendering_device/warn_on_mobile_subpass_break`.
 - **Tasks:**
-  - [ ] Wire `POST_OPAQUE` and `POST_SKY` callbacks in `render_forward_mobile.cpp` (or document/gate TBDR subpass breaks explicitly if splitting a subpass is undesirable).
-  - [ ] Add an opt-in flag warning users when a `CompositorEffect` forces a TBDR subpass resolve/store.
+  - [x] Wire `POST_OPAQUE` and `POST_SKY` callbacks in `render_forward_mobile.cpp` (or document/gate TBDR subpass breaks explicitly if splitting a subpass is undesirable).
+  - [x] Add an opt-in flag warning users when a `CompositorEffect` forces a TBDR subpass resolve/store.
 - **Verification:**
   - Verify a test `CompositorEffect` executes all 5 callbacks on Mobile without validation errors or broken depth/color resolves.
 
-### 0.3 Upgrade specular AA roughness limiter
+### 0.3 Upgrade specular AA roughness limiter — In Progress (PR #30, #3)
 - **Priority:** P1 | **Effort:** S–M | **Risk:** Low | **Depends on:** —
 - **Knowledge bank:** `atlas/shading/specular-aa.md`, `atlas/shading/pbr-filtering.md`, `vault/derivations/toksvig-kaplanyan-specular-aa.md#L19-L23`
 - **Current Godot state:**
@@ -71,19 +66,17 @@ flowchart LR
   - Check flat grazing-angle dielectric/conductor Fresnel response (no global roughness flattening).
   - Check distant high-frequency normal-mapped surfaces for reduced specular shimmer in motion.
 
-### 0.4 Improve built-in clearcoat energy conservation
+### 0.4 Improve built-in clearcoat energy conservation — Done (PR #29, PR #32, #4)
 - **Priority:** P1 | **Effort:** S | **Risk:** Low | **Depends on:** —
 - **Knowledge bank:** `atlas/shading/automotive-car-paint.md`, `vault/derivations/automotive_and_car_paint_brdf.md#L31-L45`
-- **Current Godot state:**
-  - `servers/rendering/renderer_rd/shaders/scene_forward_lights_inc.glsl:206-218` uses vertex normal + `V_Kelemen` + `Fr = mix(0.04, 1.0, cLdotH5) * clearcoat` with single-pass `cc_attenuation = 1.0 - Fr`.
-  - Missing exit `(1 - F_o)` attenuation and Beer-Lambert internal absorption `T`.
+- **Status:** Merged via PR #29 (`ccac5edb`, exit Fresnel `(1 - F_o)` attenuation across Forward+, Mobile, and GLES3 direct/area/IBL paths) and PR #32 (`5343d9c2`, optional Beer–Lambert `CLEARCOAT_TINT` / `CLEARCOAT_THICKNESS` absorption with `clearcoat` weight masking and `MaterialKey::clearcoat_absorption` gating), closes #4.
 - **Tasks:**
-  - [ ] Add exit-interface attenuation `(1 - F_o)` and optional Beer-Lambert tint/thickness absorption term to clearcoat lighting.
-  - [ ] Guard against naive additive `f_coat + f_base` exceeding `1.0` albedo at grazing angles.
+  - [x] Add exit-interface attenuation `(1 - F_o)` and optional Beer-Lambert tint/thickness absorption term to clearcoat lighting.
+  - [x] Guard against naive additive `f_coat + f_base` exceeding `1.0` albedo at grazing angles.
 - **Verification:**
   - White-furnace test at grazing angles remains energy-conserving (`<= 1.0`).
 
-### 0.5 Upgrade `tonemap.glsl` & core post-processing pipeline
+### 0.5 Upgrade `tonemap.glsl` & core post-processing pipeline — In Progress (PR #31, #5)
 - **Priority:** P1 | **Effort:** M | **Risk:** Low–Medium | **Depends on:** 0.1
 - **Knowledge bank:** `atlas/post-process/post-processing-and-color.md`, `atlas/post-process/morphological-and-temporal-aa.md`, `vault/derivations/post_processing_and_color.md#L30-L71`
 - **Current Godot state:**
@@ -395,7 +388,7 @@ flowchart LR
 
 | Subsystem | Incompatible Pair | Rule / Mitigation | Primary Key |
 | :--- | :--- | :--- | :--- |
-| **AA / Post** | `morphological-and-temporal-aa` vs `hdr-pre-tonemap-fxaa` | **Live in Godot 4.9 `tonemap.glsl:873-875`.** Move FXAA post-tonemap. | `Lottes2009` |
+| **AA / Post** | `morphological-and-temporal-aa` vs `hdr-pre-tonemap-fxaa` | **Resolved in PR #27 (`fxaa.glsl` post-tonemap sRGB pass).** Keep FXAA post-tonemap. | `Lottes2009` |
 | **AA / Post** | `morphological-and-temporal-aa` vs `unbounded-history-taa` | Do not stack SMAA T2x/4x on infinite-history EMA TAA. | `Jimenez2012` |
 | **AA / Post** | `upsampling-and-reconstruction` vs `stacked-sharpening-passes` | Do not stack custom CAS/RCAS on top of FSR 1/2 RCAS. | `AMDFidelityFXCAS` |
 | **AA / Post** | `post-processing-and-color` vs `pre-aa-chromatic-aberration` | Run CA strictly post-AA. | `Jimenez2014` |
@@ -405,7 +398,7 @@ flowchart LR
 | **Shading** | `specular-aa-ndf-filtering` vs `global-roughness-clamping` | Use variance-driven additive clamping, not global clamp. | `Kaplanyan2016` |
 | **Shading** | `specular-aa-ndf-filtering` vs `bc5-normal-compression-with-unnormalized-toksvig` | Pre-bake variance into roughness mipmaps for static BC5 assets. | `Olano2010` |
 | **Shading** | `multiple-scattering-microfacet` vs `baked-f0-in-directional-albedo-lut` | Keep `R_sF1` at `F0 = 1.0`. | `Kulla2017` |
-| **Shading** | `automotive-car-paint` vs `naive-additive-clear-coat` | Attenuate base by coat transmittance & exit `(1 - F_o)`. | `Weidlich2007` |
+| **Shading** | `automotive-car-paint` vs `naive-additive-clear-coat` | **Resolved in PR #29 / PR #32.** Attenuate base by coat transmittance & exit `(1 - F_o)`. | `Weidlich2007` |
 | **Shading** | `character-shading-and-perceptual-realism` vs `combined-diffuse-specular-sss-blur` | Blur diffuse irradiance only, never combined specular. | `Jimenez2015` |
 | **Shading** | `chiang-hair-bcsdf` vs `omitted-hair-trrt-residual-lobe` | Retain `p >= 3` `TRRT+` residual lobe for light hair. | `Chiang2016` |
 | **Lighting / GI** | `ao-on-direct-lighting` vs `physically-based-lighting` | Never multiply SSAO/GTAO onto direct light. | `Jimenez2016` |
