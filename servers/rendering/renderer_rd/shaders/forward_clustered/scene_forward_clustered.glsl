@@ -549,7 +549,8 @@ void vertex_shader(vec3 vertex_input,
 	uvec2 screen_pixel = clamp(uvec2(clip_pos * vec2(screen_size)), uvec2(0), screen_size - uvec2(1));
 	uvec2 cluster_pos = screen_pixel >> implementation_data.cluster_shift;
 	uint cluster_offset = (implementation_data.cluster_width * cluster_pos.y + cluster_pos.x) * (implementation_data.max_cluster_element_count_div_32 + 32);
-	uint cluster_z = uint(clamp((-vertex_interp.z / scene_data.z_far) * 32.0, 0.0, 31.0));
+	float cluster_z_f = (implementation_data.cluster_use_exponential != 0u) ? (log(max(-vertex_interp.z, 1e-6)) * implementation_data.cluster_z_scale + implementation_data.cluster_z_offset) : (-vertex_interp.z * implementation_data.cluster_z_scale + implementation_data.cluster_z_offset);
+	uint cluster_z = uint(clamp(floor(cluster_z_f), 0.0, 31.0));
 
 	{ //omni lights
 
@@ -1555,7 +1556,8 @@ void fragment_shader(in SceneData scene_data) {
 #endif
 	uint cluster_offset = (implementation_data.cluster_width * cluster_pos.y + cluster_pos.x) * (implementation_data.max_cluster_element_count_div_32 + 32);
 
-	uint cluster_z = uint(clamp((-vertex.z / scene_data.z_far) * 32.0, 0.0, 31.0));
+	float cluster_z_f = (implementation_data.cluster_use_exponential != 0u) ? (log(max(-vertex.z, 1e-6)) * implementation_data.cluster_z_scale + implementation_data.cluster_z_offset) : (-vertex.z * implementation_data.cluster_z_scale + implementation_data.cluster_z_offset);
+	uint cluster_z = uint(clamp(floor(cluster_z_f), 0.0, 31.0));
 
 	//used for interpolating anything cluster related
 	vec3 vertex_ddx = dFdx(vertex);

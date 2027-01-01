@@ -30,80 +30,70 @@
 
 #pragma once
 
+#include "servers/rendering/renderer_rd/shaders/cluster_compact.glsl.gen.h"
+#include "servers/rendering/renderer_rd/shaders/cluster_cull.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/cluster_debug.glsl.gen.h"
-#include "servers/rendering/renderer_rd/shaders/cluster_render.glsl.gen.h"
-#include "servers/rendering/renderer_rd/shaders/cluster_store.glsl.gen.h"
+#include "servers/rendering/renderer_rd/shaders/cluster_mark.glsl.gen.h"
 #include "servers/rendering/renderer_rd/storage_rd/material_storage.h"
 
 class ClusterBuilderSharedDataRD {
 	friend class ClusterBuilderRD;
 
-	RID sphere_vertex_buffer;
-	RID sphere_vertex_array;
-	RID sphere_index_buffer;
-	RID sphere_index_array;
-	float sphere_overfit = 0.0; // Because an icosphere is not a perfect sphere, we need to enlarge it to cover the sphere area.
-
-	RID cone_vertex_buffer;
-	RID cone_vertex_array;
-	RID cone_index_buffer;
-	RID cone_index_array;
-	float cone_overfit = 0.0; // Because an cone mesh is not a perfect cone, we need to enlarge it to cover the actual cone area.
-
-	RID box_vertex_buffer;
-	RID box_vertex_array;
-	RID box_index_buffer;
-	RID box_index_array;
-
-	enum Divisor {
-		DIVISOR_1,
-		DIVISOR_2,
-		DIVISOR_4,
-	};
-
-	struct ClusterRender {
+	struct ClusterMark {
 		struct PushConstant {
-			uint32_t base_index;
+			uint32_t screen_size[2];
+			uint32_t cluster_screen_size[2];
+
+			uint32_t cluster_shift;
+			uint32_t sample_count;
+			float z_scale;
+			float z_offset;
+
+			uint32_t use_exponential;
+			uint32_t use_normal_cone;
 			uint32_t pad0;
 			uint32_t pad1;
-			uint32_t pad2;
 		};
-
-		ClusterRenderShaderRD cluster_render_shader;
-		RID shader_version;
-		RID shader;
 
 		enum ShaderVariant {
-			SHADER_NORMAL,
-			SHADER_USE_ATTACHMENT,
+			VARIANT_DEPTH_ONLY,
+			VARIANT_DEPTH_NORMAL,
+			VARIANT_MSAA_DEPTH_ONLY,
+			VARIANT_MSAA_DEPTH_NORMAL,
+			VARIANT_MAX,
 		};
 
-		enum PipelineVersion {
-			PIPELINE_NORMAL,
-			PIPELINE_MSAA,
-			PIPELINE_MAX
-		};
+		ClusterMarkShaderRD shader_rd;
+		RID shader_version;
+		RID shaders[VARIANT_MAX];
+		RID pipelines[VARIANT_MAX];
+	} cluster_mark;
 
-		RID shader_pipelines[PIPELINE_MAX];
-	} cluster_render;
-
-	struct ClusterStore {
+	struct ClusterCompact {
 		struct PushConstant {
-			uint32_t cluster_render_data_size; // how much data for a single cluster takes
-			uint32_t max_render_element_count_div_32; // divided by 32
 			uint32_t cluster_screen_size[2];
-			uint32_t render_element_count_div_32; // divided by 32
-			uint32_t max_cluster_element_count_div_32; // divided by 32
-
-			uint32_t pad1;
-			uint32_t pad2;
+			uint32_t use_normal_cone;
+			uint32_t pad;
 		};
 
-		ClusterStoreShaderRD cluster_store_shader;
+		ClusterCompactShaderRD shader_rd;
 		RID shader_version;
 		RID shader;
-		RID shader_pipeline;
-	} cluster_store;
+		RID pipeline;
+	} cluster_compact;
+
+	struct ClusterCull {
+		enum ShaderVariant {
+			VARIANT_FRUSTUM,
+			VARIANT_SPARSE,
+			VARIANT_MAX,
+		};
+
+		ClusterCullShaderRD shader_rd;
+		RID shader_version;
+		RID shaders[VARIANT_MAX];
+		RID pipelines[VARIANT_MAX];
+	} cluster_cull;
 
 	struct ClusterDebug {
 		struct PushConstant {
@@ -117,9 +107,8 @@ class ClusterBuilderSharedDataRD {
 
 			uint32_t orthogonal;
 			uint32_t max_cluster_element_count_div_32;
-
-			uint32_t pad1;
-			uint32_t pad2;
+			float z_scale;
+			float z_offset;
 		};
 
 		ClusterDebugShaderRD cluster_debug_shader;
@@ -135,7 +124,11 @@ public:
 
 class ClusterBuilderRD {
 public:
-	static constexpr float WIDE_SPOT_ANGLE_THRESHOLD_DEG = 60.0f;
+	static constexpr uint32_t CLUSTER_Z_SLICES = 32;
+	static constexpr uint32_t NORMAL_CONE_BINS = 54;
+	static constexpr float EFFECTIVE_NEAR_MIN = 0.01f;
+	static constexpr float NORMAL_CONE_MARGIN_RAD = 0.06f;
+	static constexpr float NORMAL_CONE_MAX_HALF_ANGLE_RAD = 1.55f;
 
 	enum LightType {
 		LIGHT_TYPE_OMNI,
@@ -157,261 +150,306 @@ public:
 		ELEMENT_TYPE_MAX,
 	};
 
+	// Pure math helpers exposed for unit testing and shared CPU/GPU parity.
+	static void compute_slice_params(float p_z_near, float p_z_far, bool p_orthogonal, float &r_z_scale, float &r_z_offset, bool &r_use_exponential);
+	static uint32_t compute_z_slice(float p_depth, float p_z_scale, float p_z_offset, bool p_use_exponential);
+	static float compute_depth_from_slice(uint32_t p_slice, float p_z_scale, float p_z_offset, float p_z_far, bool p_use_exponential);
+	static uint32_t quantize_normal_54(const Vector3 &p_normal);
+	static void build_normal_cone_54(uint32_t p_mask_lo, uint32_t p_mask_hi, Vector3 &r_axis, float &r_sin_half_angle);
+	static bool test_spot_cone_aabb(const Vector3 &p_apex, const Vector3 &p_dir, float p_range, float p_cos_half_angle, float p_sin_half_angle, const Vector3 &p_aabb_min, const Vector3 &p_aabb_max);
+	static bool test_obb_aabb(const Vector3 &p_center, float p_bound_radius, const Vector3 &p_ax, const Vector3 &p_ay, const Vector3 &p_az, const Vector3 &p_extents, const Vector3 &p_aabb_min, const Vector3 &p_aabb_max);
+	static bool test_light_behind_normal_cone(const Vector3 &p_light_pos, float p_proj_bias, float p_dist_bias, const Vector3 &p_aabb_min, const Vector3 &p_aabb_max, const Vector3 &p_cone_axis, float p_cone_sin_half_angle);
+
 private:
 	ClusterBuilderSharedDataRD *shared = nullptr;
 
 	struct RenderElementData {
-		uint32_t type; // 0-4
-		uint32_t touches_near;
-		uint32_t touches_far;
-		uint32_t original_index;
-		float transform_inv[12]; // Transposed transform for less space.
-		float scale[3];
-		uint32_t has_wide_spot_angle;
-	}; // Keep aligned to 32 bytes.
+		float pos_radius[4];
+		float dir_cos_or_axis_x[4];
+		float sin_or_axis_y[4];
+		float axis_z_ext_z[4];
+	};
+	static_assert(sizeof(RenderElementData) == 64, "RenderElementData must be 64 bytes (4x vec4).");
+
+	struct MarkStateUniform {
+		float inv_projection[16];
+	};
+
+	struct CullStateUniform {
+		float inv_projection[16];
+
+		uint32_t screen_size[2];
+		uint32_t cluster_screen_size[2];
+
+		uint32_t cluster_size;
+		uint32_t max_cluster_element_count_div_32;
+		float z_scale;
+		float z_offset;
+
+		float z_far;
+		uint32_t use_exponential;
+		uint32_t use_normal_cone;
+		uint32_t total_clusters;
+
+		uint32_t type_offsets[4];
+		uint32_t type_offset_4;
+		uint32_t pad0;
+		uint32_t pad1;
+		uint32_t pad2;
+
+		uint32_t z_bins[ELEMENT_TYPE_MAX * CLUSTER_Z_SLICES];
+	};
+	static_assert(sizeof(CullStateUniform) == 64 + 48 + 32 + (ELEMENT_TYPE_MAX * CLUSTER_Z_SLICES * 4), "CullStateUniform must match std140 layout.");
 
 	uint32_t cluster_count_by_type[ELEMENT_TYPE_MAX] = {};
 	uint32_t max_elements_by_type = 0;
 
+	// CPU staging array organized as [ELEMENT_TYPE_MAX][max_elements_by_type].
 	RenderElementData *render_elements = nullptr;
 	uint32_t render_element_count = 0;
 	uint32_t render_element_max = 0;
 
-	Transform3D view_xform;
-	Projection adjusted_projection;
-	Projection projection;
-	float z_far = 0;
-	float z_near = 0;
-	bool camera_orthogonal = false;
+	// 1D Drobot Z-bins: packed min_id | (max_id << 16) per (type, z_slice).
+	uint32_t z_bins[ELEMENT_TYPE_MAX * CLUSTER_Z_SLICES] = {};
 
-	enum Divisor {
-		DIVISOR_1,
-		DIVISOR_2,
-		DIVISOR_4,
-	};
+	Transform3D view_xform;
+	Projection projection;
+	Projection inv_projection;
+	float z_far = 0.0f;
+	float z_near = 0.0f;
+	float z_scale = 0.0f;
+	float z_offset = 0.0f;
+	bool camera_orthogonal = false;
+	bool use_exponential_z = false;
 
 	uint32_t cluster_size = 32;
-	bool use_msaa = true;
-	Divisor divisor = DIVISOR_4;
 
 	Size2i screen_size;
 	Size2i cluster_screen_size;
 
-	RID framebuffer;
-	RID cluster_render_buffer; // Used for creating.
-	RID cluster_buffer; // Used for rendering.
-	RID element_buffer; // Used for storing, to hint element touches far plane or near plane.
-	uint32_t cluster_render_buffer_size = 0;
+	RID cluster_buffer; // Unfiltered frustum cluster buffer (transparent, volumetric fog, multiview, reflection probes).
+	RID opaque_cluster_buffer; // Depth-compacted + normal-cone-filtered cluster buffer (mono opaque pass).
+	RID element_buffer;
+	RID tile_occupancy_buffer;
+	RID cluster_normal_mask_buffer;
+	RID active_clusters_buffer;
+	RID active_cluster_cones_buffer;
+	RID indirect_dispatch_buffer;
+
 	uint32_t cluster_buffer_size = 0;
+	uint32_t tile_occupancy_buffer_size = 0;
+	uint32_t cluster_normal_mask_buffer_size = 0;
 
-	RID cluster_render_uniform_set;
-	RID cluster_store_uniform_set;
+	RID mark_state_uniform;
+	RID cull_state_uniform;
 
-	// Persistent data.
+	RID mark_set0_uniform_set;
+	RID compact_uniform_set;
+	RID cull_frustum_uniform_set;
+	RID cull_sparse_uniform_set;
+
+	RID debug_uniform_set;
+	RID debug_opaque_uniform_set;
+
+	bool has_opaque_cluster_buffer = false;
 
 	void _clear();
 
-	struct StateUniform {
-		float projection[16];
-		float inv_z_far;
-		uint32_t screen_to_clusters_shift; // Shift to obtain coordinates in block indices.
-		uint32_t cluster_screen_width;
-		uint32_t cluster_data_size; // How much data is needed for a single cluster.
-		uint32_t cluster_depth_offset;
-
-		uint32_t pad0;
-		uint32_t pad1;
-		uint32_t pad2;
-	};
-
-	RID state_uniform;
-
-	RID debug_uniform_set;
+	_FORCE_INLINE_ void _update_z_bins(ElementType p_type, uint32_t p_orig_index, float p_z_min, float p_z_max) {
+		if (p_z_max < 0.0f || p_z_min > z_far) {
+			return;
+		}
+		uint32_t slice_from = compute_z_slice(MAX(p_z_min, 0.0f), z_scale, z_offset, use_exponential_z);
+		uint32_t slice_to = compute_z_slice(MIN(p_z_max, z_far), z_scale, z_offset, use_exponential_z);
+		uint32_t base = uint32_t(p_type) * CLUSTER_Z_SLICES;
+		for (uint32_t s = slice_from; s <= slice_to; s++) {
+			uint32_t packed = z_bins[base + s];
+			uint32_t cur_min = packed & 0xFFFFu;
+			uint32_t cur_max = packed >> 16;
+			if (cur_max == 0) {
+				cur_min = p_orig_index;
+				cur_max = p_orig_index + 1;
+			} else {
+				cur_min = MIN(cur_min, p_orig_index);
+				cur_max = MAX(cur_max, p_orig_index + 1);
+			}
+			z_bins[base + s] = cur_min | (cur_max << 16);
+		}
+	}
 
 public:
 	void setup(Size2i p_screen_size, uint32_t p_max_elements, RID p_depth_buffer, RID p_depth_buffer_sampler, RID p_color_buffer);
 
 	void begin(const Transform3D &p_view_transform, const Projection &p_cam_projection, bool p_flip_y);
 
-	_FORCE_INLINE_ void add_light(LightType p_type, const Transform3D &p_transform, float p_radius, float p_spot_aperture, const Vector2 &p_area_size) {
-		if (p_type == LIGHT_TYPE_OMNI && cluster_count_by_type[ELEMENT_TYPE_OMNI_LIGHT] == max_elements_by_type) {
-			return; // Max number elements reached.
+	_FORCE_INLINE_ void add_light(LightType p_type, const Transform3D &p_transform, float p_radius, float p_spot_aperture, const Vector2 &p_area_size, float p_light_size = 0.0f) {
+		ElementType elem_type = ELEMENT_TYPE_OMNI_LIGHT;
+		if (p_type == LIGHT_TYPE_SPOT) {
+			elem_type = ELEMENT_TYPE_SPOT_LIGHT;
+		} else if (p_type == LIGHT_TYPE_AREA) {
+			elem_type = ELEMENT_TYPE_AREA_LIGHT;
 		}
-		if (p_type == LIGHT_TYPE_SPOT && cluster_count_by_type[ELEMENT_TYPE_SPOT_LIGHT] == max_elements_by_type) {
-			return; // Max number elements reached.
-		}
-		if (p_type == LIGHT_TYPE_AREA && cluster_count_by_type[ELEMENT_TYPE_AREA_LIGHT] == max_elements_by_type) {
+
+		uint32_t orig_index = cluster_count_by_type[elem_type];
+		if (orig_index == max_elements_by_type) {
 			return; // Max number elements reached.
 		}
 
-		RenderElementData &e = render_elements[render_element_count];
-
+		RenderElementData &e = render_elements[uint32_t(elem_type) * max_elements_by_type + orig_index];
 		Transform3D xform = view_xform * p_transform;
 
 		float radius = xform.basis.get_uniform_scale();
-		if (radius < 0.98 || radius > 1.02) {
+		if (radius < 0.98f || radius > 1.02f) {
 			xform.basis.orthonormalize();
 		}
-
 		radius *= p_radius;
 
-		// Spotlights with wide angle are trated as Omni lights.
-		// If the spot angle is above the threshold, we need a sphere instead of a cone for building the clusters
-		// since the cone gets too flat/large (spot angle close to 90 degrees) or
-		// can't even cover the affected area of the light (spot angle above 90 degrees).
-		if (p_type == LIGHT_TYPE_OMNI || (p_type == LIGHT_TYPE_SPOT && p_spot_aperture > WIDE_SPOT_ANGLE_THRESHOLD_DEG)) {
-			radius *= shared->sphere_overfit; // Overfit icosphere.
+		if (p_type == LIGHT_TYPE_OMNI) {
+			e.pos_radius[0] = xform.origin.x;
+			e.pos_radius[1] = xform.origin.y;
+			e.pos_radius[2] = xform.origin.z;
+			e.pos_radius[3] = radius;
+
+			e.dir_cos_or_axis_x[0] = 0.0f;
+			e.dir_cos_or_axis_x[1] = 0.0f;
+			e.dir_cos_or_axis_x[2] = 0.0f;
+			e.dir_cos_or_axis_x[3] = 0.0f;
+			e.sin_or_axis_y[0] = 0.0f;
+			e.sin_or_axis_y[1] = MAX(0.0f, p_light_size);
+			e.sin_or_axis_y[2] = 0.0f;
+			e.sin_or_axis_y[3] = 0.0f;
+			e.axis_z_ext_z[0] = 0.0f;
+			e.axis_z_ext_z[1] = 0.0f;
+			e.axis_z_ext_z[2] = 0.0f;
+			e.axis_z_ext_z[3] = 0.0f;
 
 			float depth = -xform.origin.z;
-			if (camera_orthogonal) {
-				e.touches_near = (depth - radius) < z_near;
-			} else {
-				// Contains camera inside light.
-				float radius2 = radius * shared->sphere_overfit; // Overfit again for outer size (camera may be outside actual sphere but behind an icosphere vertex)
-				e.touches_near = xform.origin.length_squared() < radius2 * radius2;
-			}
+			_update_z_bins(elem_type, orig_index, depth - radius, depth + radius);
+		} else if (p_type == LIGHT_TYPE_SPOT) {
+			// Exact analytic spherical-sector cone parameters for ALL apertures (0..180 deg).
+			Vector3 spot_dir = (-xform.basis.get_column(Vector3::AXIS_Z)).normalized();
+			float half_angle = Math::deg_to_rad(CLAMP(p_spot_aperture, 0.01f, 180.0f));
+			float cos_a = Math::cos(half_angle);
+			float sin_a = Math::sin(half_angle);
 
-			e.touches_far = (depth + radius) > z_far;
-			e.scale[0] = radius;
-			e.scale[1] = radius;
-			e.scale[2] = radius;
-			if (p_type == LIGHT_TYPE_OMNI) {
-				e.type = ELEMENT_TYPE_OMNI_LIGHT;
-				e.original_index = cluster_count_by_type[ELEMENT_TYPE_OMNI_LIGHT];
-				cluster_count_by_type[ELEMENT_TYPE_OMNI_LIGHT]++;
-			} else { // LIGHT_TYPE_SPOT with wide angle.
-				e.type = ELEMENT_TYPE_SPOT_LIGHT;
-				e.has_wide_spot_angle = true;
-				e.original_index = cluster_count_by_type[ELEMENT_TYPE_SPOT_LIGHT];
-				cluster_count_by_type[ELEMENT_TYPE_SPOT_LIGHT]++;
-			}
+			e.pos_radius[0] = xform.origin.x;
+			e.pos_radius[1] = xform.origin.y;
+			e.pos_radius[2] = xform.origin.z;
+			e.pos_radius[3] = radius;
 
-			RendererRD::MaterialStorage::store_transform_transposed_3x4(xform, e.transform_inv);
+			e.dir_cos_or_axis_x[0] = spot_dir.x;
+			e.dir_cos_or_axis_x[1] = spot_dir.y;
+			e.dir_cos_or_axis_x[2] = spot_dir.z;
+			e.dir_cos_or_axis_x[3] = cos_a;
 
-		} else if (p_type == LIGHT_TYPE_SPOT) { /*LIGHT_TYPE_SPOT with no wide angle*/
-			radius *= shared->cone_overfit; // Overfit cone.
+			e.sin_or_axis_y[0] = sin_a;
+			e.sin_or_axis_y[1] = MAX(0.0f, p_light_size);
+			e.sin_or_axis_y[2] = 0.0f;
+			e.sin_or_axis_y[3] = 0.0f;
 
-			real_t len = Math::tan(Math::deg_to_rad(p_spot_aperture)) * radius;
-			// Approximate, probably better to use a cone support function.
-			float max_d = -1e20;
-			float min_d = 1e20;
-#define CONE_MINMAX(m_x, m_y) \
-	{ \
-		float d = -xform.xform(Vector3(len * m_x, len * m_y, -radius)).z; \
-		min_d = MIN(d, min_d); \
-		max_d = MAX(d, max_d); \
-	}
+			e.axis_z_ext_z[0] = 0.0f;
+			e.axis_z_ext_z[1] = 0.0f;
+			e.axis_z_ext_z[2] = 0.0f;
+			e.axis_z_ext_z[3] = 0.0f;
 
-			CONE_MINMAX(1, 1);
-			CONE_MINMAX(-1, 1);
-			CONE_MINMAX(-1, -1);
-			CONE_MINMAX(1, -1);
+			// Exact view-space Z bounds of spherical sector along view-forward (0, 0, -1).
+			float cos_phi = CLAMP(-spot_dir.z, -1.0f, 1.0f);
+			float phi = Math::acos(cos_phi);
+			float sin_phi = Math::sqrt(MAX(0.0f, 1.0f - cos_phi * cos_phi));
 
-			if (camera_orthogonal) {
-				e.touches_near = min_d < z_near;
-			} else {
-				Plane base_plane(-xform.basis.get_column(Vector3::AXIS_Z), xform.origin);
-				float dist = base_plane.distance_to(Vector3());
-				if (dist >= 0 && dist < radius) {
-					// Contains camera inside light, check angle.
-					float angle = Math::rad_to_deg(Math::acos((-xform.origin.normalized()).dot(-xform.basis.get_column(Vector3::AXIS_Z))));
-					e.touches_near = angle < p_spot_aperture * 1.05; //overfit aperture a little due to cone overfit
-				} else {
-					e.touches_near = false;
-				}
-			}
+			float max_dot = (phi <= half_angle) ? 1.0f : (cos_phi * cos_a + sin_phi * sin_a);
+			float min_dot = (phi + half_angle >= float(Math::PI)) ? -1.0f : (cos_phi * cos_a - sin_phi * sin_a);
 
-			e.touches_far = max_d > z_far;
-			e.scale[0] = len * shared->cone_overfit;
-			e.scale[1] = len * shared->cone_overfit;
-			e.scale[2] = radius;
-			e.has_wide_spot_angle = false;
-			e.type = ELEMENT_TYPE_SPOT_LIGHT;
-			e.original_index = cluster_count_by_type[ELEMENT_TYPE_SPOT_LIGHT];
-
-			RendererRD::MaterialStorage::store_transform_transposed_3x4(xform, e.transform_inv);
-
-			cluster_count_by_type[ELEMENT_TYPE_SPOT_LIGHT]++;
+			float apex_depth = -xform.origin.z;
+			float elem_z_min = apex_depth + MIN(0.0f, min_dot) * radius;
+			float elem_z_max = apex_depth + MAX(0.0f, max_dot) * radius;
+			_update_z_bins(elem_type, orig_index, elem_z_min, elem_z_max);
 		} else { /* LIGHT_TYPE_AREA */
-			Vector3 scale = Vector3(p_area_size.x / 2.0 + radius, p_area_size.y / 2.0 + radius, radius / 2.0);
+			Vector3 extents = Vector3(p_area_size.x / 2.0f + radius, p_area_size.y / 2.0f + radius, radius / 2.0f);
 
-			for (uint32_t i = 0; i < 3; i++) {
-				float s = xform.basis.rows[i].length();
-				//scale[i] *= s; // lights ignore scale
-				xform.basis.rows[i] /= s;
-			}
-			xform.origin -= xform.basis.get_column(Vector3::AXIS_Z) * scale.z; // translate center to center of box
+			Vector3 ax = xform.basis.get_column(Vector3::AXIS_X).normalized();
+			Vector3 ay = xform.basis.get_column(Vector3::AXIS_Y).normalized();
+			Vector3 az = xform.basis.get_column(Vector3::AXIS_Z).normalized();
+			xform.origin -= az * extents.z; // Translate center to center of OBB.
+
+			float bound_radius = extents.length();
+			e.pos_radius[0] = xform.origin.x;
+			e.pos_radius[1] = xform.origin.y;
+			e.pos_radius[2] = xform.origin.z;
+			e.pos_radius[3] = bound_radius;
+
+			e.dir_cos_or_axis_x[0] = ax.x;
+			e.dir_cos_or_axis_x[1] = ax.y;
+			e.dir_cos_or_axis_x[2] = ax.z;
+			e.dir_cos_or_axis_x[3] = extents.x;
+
+			e.sin_or_axis_y[0] = ay.x;
+			e.sin_or_axis_y[1] = ay.y;
+			e.sin_or_axis_y[2] = ay.z;
+			e.sin_or_axis_y[3] = extents.y;
+
+			e.axis_z_ext_z[0] = az.x;
+			e.axis_z_ext_z[1] = az.y;
+			e.axis_z_ext_z[2] = az.z;
+			e.axis_z_ext_z[3] = extents.z;
 
 			float depth = -xform.origin.z;
-			float box_depth = Math::abs(xform.basis.xform_inv(Vector3(0, 0, -1)).dot(scale));
-
-			if (camera_orthogonal) {
-				e.touches_near = (depth - box_depth) < z_near;
-			} else {
-				// Contains camera inside box.
-				Vector3 inside = xform.xform_inv(Vector3(0, 0, 0)).abs();
-				e.touches_near = inside.x < scale.x && inside.y < scale.y && inside.z < scale.z;
-			}
-
-			e.touches_far = depth + box_depth > z_far;
-
-			e.scale[0] = scale.x;
-			e.scale[1] = scale.y;
-			e.scale[2] = scale.z;
-
-			e.type = ELEMENT_TYPE_AREA_LIGHT;
-			e.original_index = cluster_count_by_type[ELEMENT_TYPE_AREA_LIGHT];
-
-			RendererRD::MaterialStorage::store_transform_transposed_3x4(xform, e.transform_inv);
-
-			cluster_count_by_type[ELEMENT_TYPE_AREA_LIGHT]++;
+			float box_depth = Math::abs(ax.z) * extents.x + Math::abs(ay.z) * extents.y + Math::abs(az.z) * extents.z;
+			_update_z_bins(elem_type, orig_index, depth - box_depth, depth + box_depth);
 		}
 
+		cluster_count_by_type[elem_type]++;
 		render_element_count++;
 	}
 
 	_FORCE_INLINE_ void add_box(BoxType p_box_type, const Transform3D &p_transform, const Vector3 &p_half_size) {
-		if (p_box_type == BOX_TYPE_DECAL && cluster_count_by_type[ELEMENT_TYPE_DECAL] == max_elements_by_type) {
-			return; // Max number elements reached.
-		}
-		if (p_box_type == BOX_TYPE_REFLECTION_PROBE && cluster_count_by_type[ELEMENT_TYPE_REFLECTION_PROBE] == max_elements_by_type) {
+		ElementType elem_type = (p_box_type == BOX_TYPE_DECAL) ? ELEMENT_TYPE_DECAL : ELEMENT_TYPE_REFLECTION_PROBE;
+		uint32_t orig_index = cluster_count_by_type[elem_type];
+		if (orig_index == max_elements_by_type) {
 			return; // Max number elements reached.
 		}
 
-		RenderElementData &e = render_elements[render_element_count];
+		RenderElementData &e = render_elements[uint32_t(elem_type) * max_elements_by_type + orig_index];
 		Transform3D xform = view_xform * p_transform;
 
-		// Extract scale and scale the matrix by it, makes things simpler.
-		Vector3 scale = p_half_size;
-		for (uint32_t i = 0; i < 3; i++) {
-			float s = xform.basis.rows[i].length();
-			scale[i] *= s;
-			xform.basis.rows[i] /= s;
-		};
+		// Extract scale from basis columns to form an orthonormal OBB.
+		Vector3 ax = xform.basis.get_column(Vector3::AXIS_X);
+		Vector3 ay = xform.basis.get_column(Vector3::AXIS_Y);
+		Vector3 az = xform.basis.get_column(Vector3::AXIS_Z);
+		float sx = ax.length();
+		float sy = ay.length();
+		float sz = az.length();
+		Vector3 extents(p_half_size.x * sx, p_half_size.y * sy, p_half_size.z * sz);
+		ax = (sx > 1e-6f) ? (ax / sx) : Vector3(1, 0, 0);
+		ay = (sy > 1e-6f) ? (ay / sy) : Vector3(0, 1, 0);
+		az = (sz > 1e-6f) ? (az / sz) : Vector3(0, 0, 1);
 
-		float box_depth = Math::abs(xform.basis.xform_inv(Vector3(0, 0, -1)).dot(scale));
+		float bound_radius = extents.length();
+		e.pos_radius[0] = xform.origin.x;
+		e.pos_radius[1] = xform.origin.y;
+		e.pos_radius[2] = xform.origin.z;
+		e.pos_radius[3] = bound_radius;
+
+		e.dir_cos_or_axis_x[0] = ax.x;
+		e.dir_cos_or_axis_x[1] = ax.y;
+		e.dir_cos_or_axis_x[2] = ax.z;
+		e.dir_cos_or_axis_x[3] = extents.x;
+
+		e.sin_or_axis_y[0] = ay.x;
+		e.sin_or_axis_y[1] = ay.y;
+		e.sin_or_axis_y[2] = ay.z;
+		e.sin_or_axis_y[3] = extents.y;
+
+		e.axis_z_ext_z[0] = az.x;
+		e.axis_z_ext_z[1] = az.y;
+		e.axis_z_ext_z[2] = az.z;
+		e.axis_z_ext_z[3] = extents.z;
+
 		float depth = -xform.origin.z;
+		float box_depth = Math::abs(ax.z) * extents.x + Math::abs(ay.z) * extents.y + Math::abs(az.z) * extents.z;
+		_update_z_bins(elem_type, orig_index, depth - box_depth, depth + box_depth);
 
-		if (camera_orthogonal) {
-			e.touches_near = depth - box_depth < z_near;
-		} else {
-			// Contains camera inside box.
-			Vector3 inside = xform.xform_inv(Vector3(0, 0, 0)).abs();
-			e.touches_near = inside.x < scale.x && inside.y < scale.y && inside.z < scale.z;
-		}
-
-		e.touches_far = depth + box_depth > z_far;
-
-		e.scale[0] = scale.x;
-		e.scale[1] = scale.y;
-		e.scale[2] = scale.z;
-
-		e.type = (p_box_type == BOX_TYPE_DECAL) ? ELEMENT_TYPE_DECAL : ELEMENT_TYPE_REFLECTION_PROBE;
-		e.original_index = cluster_count_by_type[e.type];
-
-		RendererRD::MaterialStorage::store_transform_transposed_3x4(xform, e.transform_inv);
-
-		cluster_count_by_type[e.type]++;
+		cluster_count_by_type[elem_type]++;
 		render_element_count++;
 	}
 
@@ -420,12 +458,16 @@ public:
 		return cluster_count_by_type[p_element_type];
 	}
 
-	void bake_cluster();
+	void bake_cluster(RID p_depth_texture = RID(), RID p_normal_roughness_texture = RID(), uint32_t p_msaa_samples = 1, bool p_build_unfiltered_fallback = true);
 	void debug(ElementType p_element);
 
 	RID get_cluster_buffer() const;
+	RID get_opaque_cluster_buffer() const;
 	uint32_t get_cluster_size() const;
 	uint32_t get_max_cluster_elements() const;
+	float get_cluster_z_scale() const;
+	float get_cluster_z_offset() const;
+	bool is_exponential_z() const;
 
 	void set_shared(ClusterBuilderSharedDataRD *p_shared);
 

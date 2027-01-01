@@ -40,6 +40,8 @@ const vec3 usage_gradient[33] = vec3[]( // 1 (none) + 32
 		vec3(0.83, 0.22, 0.27),
 		vec3(0.83, 0.22, 0.32),
 		vec3(1.00, 0.63, 0.70));
+#include "cluster_math_inc.glsl"
+
 layout(push_constant, std430) uniform Params {
 	uvec2 screen_size;
 	uvec2 cluster_screen_size;
@@ -51,8 +53,8 @@ layout(push_constant, std430) uniform Params {
 
 	bool orthogonal;
 	uint max_cluster_element_count_div_32;
-	uint pad1;
-	uint pad2;
+	float z_scale;
+	float z_offset;
 }
 params;
 
@@ -77,17 +79,17 @@ void main() {
 	offset += params.cluster_screen_size.x * params.cluster_screen_size.y * params.cluster_type;
 	offset *= (params.max_cluster_element_count_div_32 + 32);
 
-	//depth buffers generally can't be accessed via image API
-	float depth = texelFetch(sampler2D(depth_buffer, depth_buffer_sampler), ivec2(screen_pos), 0).r * 2.0 - 1.0;
+	// Reverse-Z depth buffer: 1.0 = near plane, 0.0 = far plane.
+	float raw_depth = texelFetch(sampler2D(depth_buffer, depth_buffer_sampler), ivec2(screen_pos), 0).r;
 
+	float view_depth;
 	if (params.orthogonal) {
-		depth = ((depth + (params.z_far + params.z_near) / (params.z_far - params.z_near)) * (params.z_far - params.z_near)) / 2.0;
+		view_depth = mix(params.z_far, params.z_near, raw_depth);
 	} else {
-		depth = 2.0 * params.z_near * params.z_far / (params.z_far + params.z_near - depth * (params.z_far - params.z_near));
+		view_depth = (params.z_near * params.z_far) / max(params.z_near + raw_depth * (params.z_far - params.z_near), 1e-6);
 	}
-	depth /= params.z_far;
 
-	uint slice = uint(clamp(floor(depth * 32.0), 0.0, 31.0));
+	uint slice = cluster_slice_from_depth(view_depth, params.z_scale, params.z_offset, !params.orthogonal);
 	uint slice_minmax = cluster_data.data[offset + params.max_cluster_element_count_div_32 + slice];
 	uint item_min = slice_minmax & 0xFFFF;
 	uint item_max = slice_minmax >> 16;

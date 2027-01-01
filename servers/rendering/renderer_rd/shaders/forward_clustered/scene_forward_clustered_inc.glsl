@@ -353,7 +353,12 @@ struct ImplementationData {
 	bool volumetric_fog_enabled;
 	float volumetric_fog_inv_length;
 	float volumetric_fog_detail_spread;
-	uint volumetric_fog_pad;
+	uint cluster_use_exponential;
+
+	float cluster_z_scale;
+	float cluster_z_offset;
+	uint cluster_pad0;
+	uint cluster_pad1;
 };
 
 layout(set = 1, binding = 1, std140) uniform ImplementationDataBlock {

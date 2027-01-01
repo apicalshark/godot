@@ -67,8 +67,12 @@ public:
 	int reflection_probe_pass = 0;
 
 	RID cluster_buffer;
+	RID opaque_cluster_buffer;
 	uint32_t cluster_size = 0;
 	uint32_t cluster_max_elements = 0;
+	float cluster_z_scale = 0.0f;
+	float cluster_z_offset = 0.0f;
+	bool cluster_use_exponential = false;
 
 	uint32_t directional_light_count = 0;
 	bool directional_light_soft_shadows = false;

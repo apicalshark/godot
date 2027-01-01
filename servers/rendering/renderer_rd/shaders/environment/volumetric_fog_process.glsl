@@ -180,7 +180,8 @@ layout(set = 0, binding = 15, std140) uniform Params {
 	float temporal_blend;
 
 	vec2 sky_border_size;
-	vec2 pad;
+	float cluster_z_scale; // Positive = exponential log(z) * scale + offset, negative = linear z * (-scale) + offset
+	float cluster_z_offset;
 
 	mat3x4 cam_rotation;
 	mat4 to_prev_view;
@@ -355,7 +356,9 @@ void main() {
 		}
 	}
 
-	uint cluster_z = uint(clamp((abs(view_pos.z) / params.z_far) * 32.0, 0.0, 31.0));
+	float fog_view_depth = abs(view_pos.z);
+	float cluster_z_f = (params.cluster_z_scale > 0.0) ? (log(max(fog_view_depth, 1e-6)) * params.cluster_z_scale + params.cluster_z_offset) : (fog_view_depth * (-params.cluster_z_scale) + params.cluster_z_offset);
+	uint cluster_z = uint(clamp(floor(cluster_z_f), 0.0, 31.0));
 
 	vec3 total_light = vec3(0.0);
 

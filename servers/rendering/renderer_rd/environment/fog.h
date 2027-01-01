@@ -182,7 +182,8 @@ private:
 			float temporal_blend;
 
 			float sky_border_size[2];
-			float pad[2];
+			float cluster_z_scale;
+			float cluster_z_offset;
 
 			float cam_rotation[12];
 			float to_prev_view[16];
