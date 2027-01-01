@@ -1385,6 +1385,7 @@ public:
 	PASS3R(Ref<Image>, environment_bake_panorama, RID, bool, const Size2i &)
 
 	PASS3(screen_space_roughness_limiter_set_active, bool, float, float)
+	PASS1(screen_space_roughness_limiter_set_mode, int)
 	PASS1(sub_surface_scattering_set_quality, RSE::SubSurfaceScatteringQuality)
 	PASS2(sub_surface_scattering_set_scale, float, float)
 

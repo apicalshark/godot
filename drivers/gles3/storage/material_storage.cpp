@@ -1318,6 +1318,8 @@ MaterialStorage::MaterialStorage() {
 		actions.renames["METALLIC"] = "metallic";
 		actions.renames["SPECULAR"] = "specular";
 		actions.renames["ROUGHNESS"] = "roughness";
+		actions.renames["SPECULAR_AA_VARIANCE"] = "specular_aa_variance";
+		actions.renames["SPECULAR_AA_THRESHOLD"] = "specular_aa_threshold";
 		actions.renames["RIM"] = "rim";
 		actions.renames["RIM_TINT"] = "rim_tint";
 		actions.renames["CLEARCOAT"] = "clearcoat";
@@ -1460,6 +1462,7 @@ MaterialStorage::MaterialStorage() {
 		actions.render_mode_defines["fog_disabled"] = "#define FOG_DISABLED\n";
 
 		actions.render_mode_defines["specular_occlusion_disabled"] = "#define SPECULAR_OCCLUSION_DISABLED\n";
+		actions.render_mode_defines["specular_aa_disabled"] = "#define SPECULAR_AA_DISABLED\n";
 
 		actions.default_filter = ShaderLanguage::FILTER_LINEAR_MIPMAP;
 		actions.default_repeat = ShaderLanguage::REPEAT_ENABLE;

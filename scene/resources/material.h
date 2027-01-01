@@ -279,6 +279,8 @@ public:
 		FLAG_DISABLE_SPECULAR_OCCLUSION,
 		FLAG_USE_Z_CLIP_SCALE,
 		FLAG_USE_FOV_OVERRIDE,
+		FLAG_DISABLE_SPECULAR_AA,
+		FLAG_OVERRIDE_SPECULAR_AA,
 		FLAG_MAX
 	};
 
@@ -526,6 +528,8 @@ private:
 		StringName albedo_texture_size;
 		StringName z_clip_scale;
 		StringName fov_override;
+		StringName specular_aa_variance;
+		StringName specular_aa_threshold;
 	};
 
 	static Mutex material_mutex;
@@ -627,6 +631,8 @@ private:
 
 	float z_clip_scale = 1.0;
 	float fov_override = 75.0;
+	float specular_aa_variance = 0.25f;
+	float specular_aa_threshold = 0.18f;
 
 	StencilMode stencil_mode = STENCIL_MODE_DISABLED;
 	int stencil_flags = 0;
@@ -887,6 +893,10 @@ public:
 	float get_z_clip_scale() const;
 	void set_fov_override(float p_fov_override);
 	float get_fov_override() const;
+	void set_specular_aa_variance(float p_variance);
+	float get_specular_aa_variance() const;
+	void set_specular_aa_threshold(float p_threshold);
+	float get_specular_aa_threshold() const;
 
 	static void init_shaders();
 	static void finish_shaders();

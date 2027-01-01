@@ -2937,11 +2937,16 @@
 		</member>
 		<member name="rendering/anti_aliasing/screen_space_roughness_limiter/enabled" type="bool" setter="" getter="" default="true">
 			If [code]true[/code], enables a spatial filter to limit roughness in areas with high-frequency detail. This can help reduce specular aliasing to an extent, though not as much as enabling [member rendering/anti_aliasing/quality/use_taa]. This filter has a small performance cost, so consider disabling it if it doesn't benefit your scene noticeably.
+			[b]Note:[/b] When [code]false[/code], per-material [member BaseMaterial3D.specular_aa_override] settings also have no effect.
 			[b]Note:[/b] The screen-space roughness limiter is only supported in the Forward+ and Mobile rendering methods, not Compatibility.
 			[b]Note:[/b] This property is only read when the project starts. To control the screen-space roughness limiter at runtime, call [method RenderingServer.screen_space_roughness_limiter_set_active] instead.
 		</member>
 		<member name="rendering/anti_aliasing/screen_space_roughness_limiter/limit" type="float" setter="" getter="" default="0.18">
 			[b]Note:[/b] This property is only read when the project starts. To control the screen-space roughness limiter at runtime, call [method RenderingServer.screen_space_roughness_limiter_set_active] instead.
+		</member>
+		<member name="rendering/anti_aliasing/screen_space_roughness_limiter/mode" type="int" setter="" getter="" default="0">
+			Selects the variance multiplier used by the screen-space roughness limiter: [code]0[/code] for Conservative (Tokuyoshi Eq. 4, [code]2 * sigma^2[/code]) or [code]1[/code] for Less Conservative (Tokuyoshi Eq. 5, [code]1 * sigma^2[/code]).
+			[b]Note:[/b] This property is only read when the project starts. To change the mode at runtime, call [method RenderingServer.screen_space_roughness_limiter_set_mode] instead.
 		</member>
 		<member name="rendering/camera/depth_of_field/depth_of_field_bokeh_quality" type="int" setter="" getter="" default="1">
 			Sets the quality of the depth of field effect. Higher quality takes more samples, which is slower but looks smoother.

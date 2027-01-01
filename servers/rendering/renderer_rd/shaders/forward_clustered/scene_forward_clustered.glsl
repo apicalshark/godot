@@ -1195,6 +1195,12 @@ void fragment_shader(in SceneData scene_data) {
 	float specular = 0.5;
 	vec3 emission = vec3(0.0);
 	float roughness_highp = 1.0;
+#ifdef SPECULAR_AA_VARIANCE_USED
+	float specular_aa_variance = scene_data.roughness_limiter_amount;
+#endif
+#ifdef SPECULAR_AA_THRESHOLD_USED
+	float specular_aa_threshold = scene_data.roughness_limiter_limit;
+#endif
 	float rim = 0.0;
 	float rim_tint = 0.0;
 	float clearcoat = 0.0;
@@ -1660,21 +1666,57 @@ void fragment_shader(in SceneData scene_data) {
 #endif //not render depth
 	/////////////////////// LIGHTING //////////////////////////////
 
-#ifdef NORMAL_USED
+#if defined(NORMAL_USED) && !defined(SPECULAR_AA_DISABLED)
 	if (bool(scene_data.flags & SCENE_DATA_FLAGS_USE_ROUGHNESS_LIMITER)) {
-		//https://www.jp.square-enix.com/tech/library/pdf/ImprovedGeometricSpecularAA.pdf
-		float roughness2 = roughness * roughness;
-		vec3 dndu = dFdx(normal), dndv = dFdy(normal);
-		float variance = scene_data.roughness_limiter_amount * (dot(dndu, dndu) + dot(dndv, dndv));
-		float kernelRoughness2 = min(2.0 * variance, scene_data.roughness_limiter_limit); //limit effect
-		float filteredRoughness2 = min(1.0, roughness2 + kernelRoughness2);
-		roughness = sqrt(filteredRoughness2);
+		// Tokuyoshi & Kaplanyan (2019), "Improved Geometric Specular Antialiasing":
+		// https://www.jp.square-enix.com/tech/library/pdf/ImprovedGeometricSpecularAA.pdf
+		// Filter isotropic unit-sphere normal derivatives directly in squared linear GGX
+		// roughness space (alpha = roughness^2).
+		vec3 dndu = dFdx(normal);
+		vec3 dndv = dFdy(normal);
+
+#ifdef SPECULAR_AA_VARIANCE_USED
+		float saa_amount = max(0.0, specular_aa_variance);
+#else
+		float saa_amount = scene_data.roughness_limiter_amount;
+#endif
+#ifdef SPECULAR_AA_THRESHOLD_USED
+		float saa_limit = clamp(specular_aa_threshold, 0.0, 1.0);
+#else
+		float saa_limit = scene_data.roughness_limiter_limit;
+#endif
+		// Conservative Eq. 4 (2 * sigma^2) vs. less-conservative Eq. 5 (1 * sigma^2).
+		float saa_factor = bool(scene_data.flags & SCENE_DATA_FLAGS_ROUGHNESS_LIMITER_LESS_CONSERVATIVE) ? 1.0 : 2.0;
+
+		float variance = saa_amount * (dot(dndu, dndu) + dot(dndv, dndv));
+		float kernel_roughness2 = min(saa_factor * variance, saa_limit);
+		if (kernel_roughness2 > 0.0) {
+			float alpha_lin = roughness * roughness;
+			float filtered_alpha2 = min(1.0, alpha_lin * alpha_lin + kernel_roughness2);
+			roughness = sqrt(sqrt(filtered_alpha2));
+		}
 
 		// Reject very small roughness values. Lack of precision can collapse
 		// roughness^4 to 0 in GGX specular equations and cause divisions by zero.
 		if (roughness < 0.00000001) {
 			roughness = 0.0;
 		}
+
+#ifdef LIGHT_CLEARCOAT_USED
+		// Filter clearcoat roughness using vertex-normal (geo_normal) derivatives so base normal maps are unaffected.
+		// Godot maps clearcoat_roughness in [0, 1] to cc_alpha in [0.001, 0.1] (cc_alpha^2 <= 0.01),
+		// so scale saa_limit proportionally to the clearcoat cc_alpha^2 domain to avoid immediate saturation.
+		vec3 cc_dndu = dFdx(geo_normal);
+		vec3 cc_dndv = dFdy(geo_normal);
+		float cc_variance = saa_amount * (dot(cc_dndu, cc_dndu) + dot(cc_dndv, cc_dndv));
+		float cc_limit = saa_limit * 0.01;
+		float cc_kernel_roughness2 = min(saa_factor * cc_variance, cc_limit);
+		if (cc_kernel_roughness2 > 0.0) {
+			float cc_alpha = mix(0.001, 0.1, clearcoat_roughness);
+			float cc_filtered_alpha = sqrt(min(0.01, cc_alpha * cc_alpha + cc_kernel_roughness2));
+			clearcoat_roughness = clamp((cc_filtered_alpha - 0.001) / 0.099, 0.0, 1.0);
+		}
+#endif
 	}
 #endif
 	//apply energy conservation

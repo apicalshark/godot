@@ -156,6 +156,7 @@ private:
 
 	/* GI */
 	bool screen_space_roughness_limiter = false;
+	int screen_space_roughness_limiter_mode = 0;
 	float screen_space_roughness_limiter_amount = 0.25;
 	float screen_space_roughness_limiter_limit = 0.18;
 
@@ -266,7 +267,9 @@ public:
 	}
 
 	virtual void screen_space_roughness_limiter_set_active(bool p_enable, float p_amount, float p_limit) override;
+	virtual void screen_space_roughness_limiter_set_mode(int p_mode) override;
 	virtual bool screen_space_roughness_limiter_is_active() const override;
+	virtual int screen_space_roughness_limiter_get_mode() const;
 	virtual float screen_space_roughness_limiter_get_amount() const;
 	virtual float screen_space_roughness_limiter_get_limit() const;
 

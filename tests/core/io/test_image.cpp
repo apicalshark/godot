@@ -544,4 +544,105 @@ TEST_CASE("[Image] Convert image") {
 	CHECK_MESSAGE(image2->get_data() == image_data, "Image conversion to invalid type (Image::FORMAT_MAX + 1) should not alter image.");
 }
 
+TEST_CASE("[Image] Toksvig roughness mipmap baking") {
+	// 1. Flat normal map (0, 0, 1) must cause zero roughness inflation across mip 0 and all lower mips.
+	{
+		Ref<Image> rough = Image::create_empty(8, 8, true, Image::FORMAT_RGBAF);
+		const float base_roughness = 0.25f;
+		rough->fill(Color(base_roughness, base_roughness, base_roughness, 1.0f));
+		rough->generate_mipmaps();
+
+		Ref<Image> flat_normal = Image::create_empty(8, 8, false, Image::FORMAT_RGBAF);
+		flat_normal->fill(Color(0.5f, 0.5f, 1.0f, 1.0f));
+
+		CHECK(rough->generate_mipmap_roughness(Image::ROUGHNESS_CHANNEL_R, flat_normal, 1.0f, 0.4f) == OK);
+
+		for (int mip = 0; mip <= rough->get_mipmap_count(); mip++) {
+			Ref<Image> mip_img = rough->get_image_from_mipmap(mip);
+			for (int y = 0; y < mip_img->get_height(); y++) {
+				for (int x = 0; x < mip_img->get_width(); x++) {
+					CHECK(Math::is_equal_approx(mip_img->get_pixel(x, y).r, base_roughness, 1e-5f));
+				}
+			}
+		}
+	}
+
+	// 2. High-frequency checkerboard normal map must inflate roughness in squared linear GGX space (alpha^2)
+	//    at BOTH mip 0 (3x3 kernel) and lower mips (SAT), and respect strength and threshold options.
+	{
+		Ref<Image> normal_hf = Image::create_empty(8, 8, false, Image::FORMAT_RGBAF);
+		// Alternating +/- 0.6 in X (unit normals: (+/-0.6, 0, 0.8)).
+		for (int y = 0; y < 8; y++) {
+			for (int x = 0; x < 8; x++) {
+				float nx = ((x + y) % 2 == 0) ? 0.6f : -0.6f;
+				normal_hf->set_pixel(x, y, Color(nx * 0.5f + 0.5f, 0.5f, 0.8f * 0.5f + 0.5f, 1.0f));
+			}
+		}
+
+		// Verify BC5 normal compression channel detection strips Z (USED_CHANNELS_RG).
+		CHECK(normal_hf->detect_used_channels(Image::COMPRESS_SOURCE_NORMAL) == Image::USED_CHANNELS_RG);
+
+		const float base_roughness = 0.2f;
+		Ref<Image> rough_default = Image::create_empty(8, 8, true, Image::FORMAT_RGBAF);
+		rough_default->fill(Color(base_roughness, base_roughness, base_roughness, 1.0f));
+		rough_default->generate_mipmaps();
+
+		CHECK(rough_default->generate_mipmap_roughness(Image::ROUGHNESS_CHANNEL_R, normal_hf, 1.0f, 0.4f) == OK);
+
+		// Mip 0 must be filtered by the 3x3 binomial kernel (interior texel has non-zero variance).
+		Ref<Image> mip0 = rough_default->get_image_from_mipmap(0);
+		float mip0_r = mip0->get_pixel(4, 4).r;
+		CHECK_MESSAGE(mip0_r > base_roughness, "Mip 0 must capture bilinear filter variance via 3x3 kernel.");
+
+		// Mip 1 (2x2 block of alternating +0.6/-0.6): averaged normal is (0, 0, 0.8), so r = 0.8.
+		const float r_len = 0.8f;
+		const float r2 = r_len * r_len;
+		const float kappa = (3.0f * r_len - r_len * r2) / (1.0f - r2);
+		const float variance = 2.0f / kappa;
+		const float alpha = base_roughness * base_roughness;
+		const float expected_mip1_default = Math::sqrt(Math::sqrt(MIN(1.0f, alpha * alpha + MIN(1.0f * variance, 0.4f * 0.4f))));
+
+		Ref<Image> mip1 = rough_default->get_image_from_mipmap(1);
+		CHECK(Math::is_equal_approx(mip1->get_pixel(0, 0).r, expected_mip1_default, 1e-4f));
+
+		// Unclamped threshold (1.0): verify exact 2 / kappa vMF-to-GGX alpha^2 formula.
+		Ref<Image> rough_unclamped = Image::create_empty(8, 8, true, Image::FORMAT_RGBAF);
+		rough_unclamped->fill(Color(base_roughness, base_roughness, base_roughness, 1.0f));
+		rough_unclamped->generate_mipmaps();
+		CHECK(rough_unclamped->generate_mipmap_roughness(Image::ROUGHNESS_CHANNEL_R, normal_hf, 1.0f, 1.0f) == OK);
+		const float expected_mip1_unclamped = Math::sqrt(Math::sqrt(MIN(1.0f, alpha * alpha + variance)));
+		CHECK(Math::is_equal_approx(rough_unclamped->get_image_from_mipmap(1)->get_pixel(0, 0).r, expected_mip1_unclamped, 1e-4f));
+
+		// Configurable threshold clamp: small threshold 0.1 must clamp variance to 0.01 in alpha^2 space.
+		Ref<Image> rough_clamped = Image::create_empty(8, 8, true, Image::FORMAT_RGBAF);
+		rough_clamped->fill(Color(base_roughness, base_roughness, base_roughness, 1.0f));
+		rough_clamped->generate_mipmaps();
+		CHECK(rough_clamped->generate_mipmap_roughness(Image::ROUGHNESS_CHANNEL_R, normal_hf, 4.0f, 0.1f) == OK);
+		const float expected_clamped = Math::sqrt(Math::sqrt(alpha * alpha + 0.1f * 0.1f));
+		CHECK(Math::is_equal_approx(rough_clamped->get_image_from_mipmap(1)->get_pixel(0, 0).r, expected_clamped, 1e-4f));
+
+		// Zero strength must leave roughness untouched.
+		Ref<Image> rough_zero = Image::create_empty(8, 8, true, Image::FORMAT_RGBAF);
+		rough_zero->fill(Color(base_roughness, base_roughness, base_roughness, 1.0f));
+		rough_zero->generate_mipmaps();
+		CHECK(rough_zero->generate_mipmap_roughness(Image::ROUGHNESS_CHANNEL_R, normal_hf, 0.0f, 0.4f) == OK);
+		CHECK(Math::is_equal_approx(rough_zero->get_image_from_mipmap(1)->get_pixel(0, 0).r, base_roughness, 1e-5f));
+
+		// Opposing normals (r == 0, kappa == 0) must fall back to full threshold^2 even when strength < 1.
+		Ref<Image> normal_opposing = Image::create_empty(4, 4, false, Image::FORMAT_RGBAF);
+		for (int y = 0; y < 4; y++) {
+			for (int x = 0; x < 4; x++) {
+				float nx = ((x + y) % 2 == 0) ? 1.0f : -1.0f;
+				normal_opposing->set_pixel(x, y, Color(nx * 0.5f + 0.5f, 0.5f, 0.5f, 1.0f));
+			}
+		}
+		Ref<Image> rough_opposing = Image::create_empty(4, 4, true, Image::FORMAT_RGBAF);
+		rough_opposing->fill(Color(base_roughness, base_roughness, base_roughness, 1.0f));
+		rough_opposing->generate_mipmaps();
+		CHECK(rough_opposing->generate_mipmap_roughness(Image::ROUGHNESS_CHANNEL_R, normal_opposing, 0.5f, 0.3f) == OK);
+		const float expected_opposing = Math::sqrt(Math::sqrt(alpha * alpha + 0.3f * 0.3f));
+		CHECK(Math::is_equal_approx(rough_opposing->get_image_from_mipmap(1)->get_pixel(0, 0).r, expected_opposing, 1e-4f));
+	}
+}
+
 } // namespace TestImage

@@ -3673,6 +3673,13 @@
 				Sets the screen-space roughness limiter parameters, such as whether it should be enabled and its thresholds. Equivalent to [member ProjectSettings.rendering/anti_aliasing/screen_space_roughness_limiter/enabled], [member ProjectSettings.rendering/anti_aliasing/screen_space_roughness_limiter/amount] and [member ProjectSettings.rendering/anti_aliasing/screen_space_roughness_limiter/limit].
 			</description>
 		</method>
+		<method name="screen_space_roughness_limiter_set_mode">
+			<return type="void" />
+			<param index="0" name="mode" type="int" />
+			<description>
+				Sets the variance multiplier mode used by the screen-space roughness limiter: [code]0[/code] for Conservative (Tokuyoshi Eq. 4, [code]2 * sigma^2[/code]) or [code]1[/code] for Less Conservative (Tokuyoshi Eq. 5, [code]1 * sigma^2[/code]). Equivalent to [member ProjectSettings.rendering/anti_aliasing/screen_space_roughness_limiter/mode].
+			</description>
+		</method>
 		<method name="set_boot_image" deprecated="Use [method set_boot_image_with_stretch] instead.">
 			<return type="void" />
 			<param index="0" name="image" type="Image" />

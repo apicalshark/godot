@@ -2306,11 +2306,16 @@ Error Image::generate_mipmaps(bool p_renormalize, bool p_preserve_alpha_test_cov
 	return OK;
 }
 
-Error Image::generate_mipmap_roughness(RoughnessChannel p_roughness_channel, const Ref<Image> &p_normal_map) {
-	LocalVector<double> normal_sat_vec; //summed area table
+Error Image::generate_mipmap_roughness(RoughnessChannel p_roughness_channel, const Ref<Image> &p_normal_map, float p_strength, float p_threshold) {
+	LocalVector<double> normal_sat_vec; // Summed area table.
+	LocalVector<Vector3> decoded_normals;
 	int normal_w = 0, normal_h = 0;
 
 	ERR_FAIL_COND_V_MSG(p_normal_map.is_null() || p_normal_map->is_empty(), ERR_INVALID_PARAMETER, "Must provide a valid normal map for roughness mipmaps");
+
+	if (p_strength <= 0.0f || p_threshold <= 0.0f) {
+		return OK;
+	}
 
 	Ref<Image> nm = p_normal_map->duplicate();
 	if (nm->is_compressed()) {
@@ -2321,9 +2326,10 @@ Error Image::generate_mipmap_roughness(RoughnessChannel p_roughness_channel, con
 	normal_h = nm->get_height();
 
 	normal_sat_vec.resize(normal_w * normal_h * 3);
+	decoded_normals.resize(normal_w * normal_h);
 	double *normal_sat = normal_sat_vec.ptr();
 
-	// Create summed area table.
+	// Decode unit normals and build summed area table.
 	for (int y = 0; y < normal_h; y++) {
 		double line_sum[3] = { 0, 0, 0 };
 		for (int x = 0; x < normal_w; x++) {
@@ -2331,7 +2337,9 @@ Error Image::generate_mipmap_roughness(RoughnessChannel p_roughness_channel, con
 			Color color = nm->get_pixel(x, y);
 			normal[0] = color.r * 2.0 - 1.0;
 			normal[1] = color.g * 2.0 - 1.0;
-			normal[2] = Math::sqrt(MAX(0.0, 1.0 - (normal[0] * normal[0] + normal[1] * normal[1]))); //reconstruct if missing
+			normal[2] = Math::sqrt(MAX(0.0, 1.0 - (normal[0] * normal[0] + normal[1] * normal[1]))); // Reconstruct Z if missing.
+
+			decoded_normals[y * normal_w + x] = Vector3(normal[0], normal[1], normal[2]);
 
 			line_sum[0] += normal[0];
 			line_sum[1] += normal[1];
@@ -2352,13 +2360,22 @@ Error Image::generate_mipmap_roughness(RoughnessChannel p_roughness_channel, con
 		}
 	}
 
-	int mmcount;
-
-	_get_dst_image_size(width, height, format, mmcount);
+	int mmcount = 0;
+	if (mipmaps) {
+		_get_dst_image_size(width, height, format, mmcount);
+	}
 
 	uint8_t *base_ptr = data.ptrw();
+	const float threshold2 = p_threshold * p_threshold;
 
-	for (int i = 1; i <= mmcount; i++) {
+	// 3x3 separable binomial kernel weights (captures bilinear filter variance at mip 0).
+	static constexpr double kernel_3x3[3][3] = {
+		{ 1.0 / 16.0, 2.0 / 16.0, 1.0 / 16.0 },
+		{ 2.0 / 16.0, 4.0 / 16.0, 2.0 / 16.0 },
+		{ 1.0 / 16.0, 2.0 / 16.0, 1.0 / 16.0 },
+	};
+
+	for (int i = 0; i <= mmcount; i++) {
 		int64_t ofs;
 		int w, h;
 		_get_mipmap_offset_and_size(i, ofs, w, h);
@@ -2366,57 +2383,91 @@ Error Image::generate_mipmap_roughness(RoughnessChannel p_roughness_channel, con
 
 		for (int x = 0; x < w; x++) {
 			for (int y = 0; y < h; y++) {
-				int from_x = x * normal_w / w;
-				int from_y = y * normal_h / h;
-				int to_x = (x + 1) * normal_w / w;
-				int to_y = (y + 1) * normal_h / h;
-				to_x = MIN(to_x - 1, normal_w);
-				to_y = MIN(to_y - 1, normal_h);
+				Vector3 vec;
 
-				int size_x = (to_x - from_x) + 1;
-				int size_y = (to_y - from_y) + 1;
+				if (i == 0) {
+					// Convolve mip 0 with a small 3x3 filter kernel to capture GPU bilinear filter variance.
+					int nx = x * normal_w / w;
+					int ny = y * normal_h / h;
+					double avg[3] = { 0.0, 0.0, 0.0 };
+					for (int ky = -1; ky <= 1; ky++) {
+						int sy = CLAMP(ny + ky, 0, normal_h - 1);
+						for (int kx = -1; kx <= 1; kx++) {
+							int sx = CLAMP(nx + kx, 0, normal_w - 1);
+							double weight = kernel_3x3[ky + 1][kx + 1];
+							const Vector3 &n = decoded_normals[sy * normal_w + sx];
+							avg[0] += n.x * weight;
+							avg[1] += n.y * weight;
+							avg[2] += n.z * weight;
+						}
+					}
+					vec = Vector3(avg[0], avg[1], avg[2]);
+				} else {
+					int from_x = x * normal_w / w;
+					int from_y = y * normal_h / h;
+					int to_x = (x + 1) * normal_w / w;
+					int to_y = (y + 1) * normal_h / h;
+					to_x = CLAMP(to_x - 1, from_x, normal_w - 1);
+					to_y = CLAMP(to_y - 1, from_y, normal_h - 1);
 
-				//summed area table version (much faster)
+					int size_x = (to_x - from_x) + 1;
+					int size_y = (to_y - from_y) + 1;
 
-				double avg[3] = { 0, 0, 0 };
+					// Summed area table version (much faster).
+					double avg[3] = { 0.0, 0.0, 0.0 };
 
-				if (from_x > 0 && from_y > 0) {
-					uint32_t tofs = ((from_y - 1) * normal_w + (from_x - 1)) * 3;
-					avg[0] += normal_sat[tofs + 0];
-					avg[1] += normal_sat[tofs + 1];
-					avg[2] += normal_sat[tofs + 2];
+					uint32_t br_ofs = (to_y * normal_w + to_x) * 3;
+					avg[0] += normal_sat[br_ofs + 0];
+					avg[1] += normal_sat[br_ofs + 1];
+					avg[2] += normal_sat[br_ofs + 2];
+
+					if (from_y > 0) {
+						uint32_t tofs = ((from_y - 1) * normal_w + to_x) * 3;
+						avg[0] -= normal_sat[tofs + 0];
+						avg[1] -= normal_sat[tofs + 1];
+						avg[2] -= normal_sat[tofs + 2];
+					}
+
+					if (from_x > 0) {
+						uint32_t tofs = (to_y * normal_w + (from_x - 1)) * 3;
+						avg[0] -= normal_sat[tofs + 0];
+						avg[1] -= normal_sat[tofs + 1];
+						avg[2] -= normal_sat[tofs + 2];
+					}
+
+					if (from_x > 0 && from_y > 0) {
+						uint32_t tofs = ((from_y - 1) * normal_w + (from_x - 1)) * 3;
+						avg[0] += normal_sat[tofs + 0];
+						avg[1] += normal_sat[tofs + 1];
+						avg[2] += normal_sat[tofs + 2];
+					}
+
+					double div = double(size_x * size_y);
+					vec = Vector3(avg[0] / div, avg[1] / div, avg[2] / div);
 				}
-
-				if (from_y > 0 && to_x > 0) {
-					uint32_t tofs = ((from_y - 1) * normal_w + to_x) * 3;
-					avg[0] -= normal_sat[tofs + 0];
-					avg[1] -= normal_sat[tofs + 1];
-					avg[2] -= normal_sat[tofs + 2];
-				}
-
-				if (from_x > 0 && to_y > 0) {
-					uint32_t tofs = (to_y * normal_w + (from_x - 1)) * 3;
-					avg[0] -= normal_sat[tofs + 0];
-					avg[1] -= normal_sat[tofs + 1];
-					avg[2] -= normal_sat[tofs + 2];
-				}
-
-				if (to_y > 0 && to_x > 0) {
-					uint32_t tofs = (to_y * normal_w + to_x) * 3;
-					avg[0] += normal_sat[tofs + 0];
-					avg[1] += normal_sat[tofs + 1];
-					avg[2] += normal_sat[tofs + 2];
-				}
-
-				double div = double(size_x * size_y);
-				Vector3 vec(avg[0] / div, avg[1] / div, avg[2] / div);
 
 				float r = vec.length();
+				float filtered_variance = 0.0f;
+				if (r < 1.0f - 1e-6f) {
+					float r2 = r * r;
+					float kappa = (3.0f * r - r * r2) / MAX(1e-6f, 1.0f - r2);
+					if (kappa > 1e-6f) {
+						// vMF concentration kappa maps to squared linear GGX variance 2 / kappa
+						// (matching Toksvig 2005 in alpha^2 space).
+						filtered_variance = MIN(p_strength * (2.0f / kappa), threshold2);
+					} else {
+						filtered_variance = threshold2;
+					}
+				}
+
+				if (filtered_variance <= 0.0f) {
+					continue;
+				}
 
 				int pixel_ofs = y * w + x;
 				Color c = _get_color_at_ofs(ptr, pixel_ofs);
 
-				float roughness = 0;
+				float roughness = 0.0f;
 
 				switch (p_roughness_channel) {
 					case ROUGHNESS_CHANNEL_R: {
@@ -2436,15 +2487,11 @@ Error Image::generate_mipmap_roughness(RoughnessChannel p_roughness_channel, con
 					} break;
 				}
 
-				float variance = 0;
-				if (r < 1.0f) {
-					float r2 = r * r;
-					float kappa = (3.0f * r - r * r2) / (1.0f - r2);
-					variance = 0.25f / kappa;
-				}
-
-				float threshold = 0.4;
-				roughness = Math::sqrt(roughness * roughness + MIN(3.0f * variance, threshold * threshold));
+				// Convert perceptual roughness to linear GGX alpha = r^2, add clamped Toksvig variance
+				// in squared linear roughness space (alpha^2), and convert back to perceptual roughness.
+				float alpha = roughness * roughness;
+				float filtered_alpha2 = MIN(1.0f, alpha * alpha + filtered_variance);
+				roughness = Math::sqrt(Math::sqrt(filtered_alpha2));
 
 				switch (p_roughness_channel) {
 					case ROUGHNESS_CHANNEL_R: {

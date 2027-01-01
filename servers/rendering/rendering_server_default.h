@@ -906,6 +906,7 @@ public:
 	FUNC3R(Ref<Image>, environment_bake_panorama, RID, bool, const Size2i &)
 
 	FUNC3(screen_space_roughness_limiter_set_active, bool, float, float)
+	FUNC1(screen_space_roughness_limiter_set_mode, int)
 	FUNC1(sub_surface_scattering_set_quality, RSE::SubSurfaceScatteringQuality)
 	FUNC2(sub_surface_scattering_set_scale, float, float)
 
