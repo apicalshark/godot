@@ -367,7 +367,7 @@ private:
 
 	mutable RID_Owner<DecalInstance> decal_instance_owner;
 
-	/* DECAL DATA (UBO) */
+	/* DECAL DATA (SSBO) */
 
 	struct DecalData {
 		float pos_x;

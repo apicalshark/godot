@@ -1604,6 +1604,7 @@ void fragment_shader(in SceneData scene_data) {
 					continue; //out of decal
 				}
 
+				mat3 decal_rot = decal_quat_to_mat3(decal_quat);
 				vec2 upper_lower_fade = unpackHalf2x16(decal.upper_lower_fade);
 				float fade = pow(1.0 - (uv_local.y > 0.0 ? uv_local.y : -uv_local.y), uv_local.y > 0.0 ? upper_lower_fade.x : upper_lower_fade.y);
 
@@ -1611,13 +1612,13 @@ void fragment_shader(in SceneData scene_data) {
 				float normal_sign = decal_inv_extents.y < 0.0 ? -1.0 : 1.0;
 
 				if (normal_fade_albedo_mix.x > 0.0) {
-					vec3 decal_up = decal_quat_rotate(decal_quat, vec3(0.0, 1.0, 0.0)) * normal_sign;
-					fade *= smoothstep(normal_fade_albedo_mix.x, 1.0, dot(geo_normal, decal_up) * 0.5 + 0.5);
+					vec3 decal_up = decal_rot[1] * normal_sign;
+					fade *= smoothstep(min(normal_fade_albedo_mix.x, 0.9995), 1.0, dot(geo_normal, decal_up) * 0.5 + 0.5);
 				}
 
 				//we need ddx/ddy for mipmaps, so simulate them
-				vec2 ddx = (decal_quat_inv_rotate(decal_quat, vertex_ddx) * decal_inv_extents).xz;
-				vec2 ddy = (decal_quat_inv_rotate(decal_quat, vertex_ddy) * decal_inv_extents).xz;
+				vec2 ddx = vec2(dot(decal_rot[0], vertex_ddx), dot(decal_rot[2], vertex_ddx)) * decal_inv_extents.xz;
+				vec2 ddy = vec2(dot(decal_rot[0], vertex_ddy), dot(decal_rot[2], vertex_ddy)) * decal_inv_extents.xz;
 
 				vec4 decal_modulate = decal_get_modulate(decal);
 				uint albedo_rect_idx = decal.atlas_albedo_normal & 0xFFFFu;
@@ -1646,7 +1647,7 @@ void fragment_shader(in SceneData scene_data) {
 						decal_normal.xy = decal_normal.xy * vec2(2.0, -2.0) - vec2(1.0, -1.0); //users prefer flipped y normal maps in most authoring software
 						decal_normal.z = sqrt(max(0.0, 1.0 - dot(decal_normal.xy, decal_normal.xy)));
 						//convert to view space, use xzy because y is up
-						decal_normal = decal_quat_rotate(decal_quat, decal_normal.xzy) * normal_sign;
+						decal_normal = (decal_rot * decal_normal.xzy) * normal_sign;
 
 						normal = normalize(mix(normal, decal_normal, decal_albedo.a));
 					}

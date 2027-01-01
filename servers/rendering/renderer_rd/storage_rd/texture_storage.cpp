@@ -566,6 +566,13 @@ TextureStorage::TextureStorage() {
 			decal_atlas.texture = RD::get_singleton()->texture_create(tformat, RD::TextureView(), vpv);
 			decal_atlas.texture_srgb = decal_atlas.texture;
 		}
+
+		{
+			Vector<uint8_t> rects_bytes;
+			rects_bytes.resize(4 * sizeof(float));
+			memset(rects_bytes.ptrw(), 0, rects_bytes.size());
+			decal_atlas.rects_buffer = RD::get_singleton()->storage_buffer_create(rects_bytes.size(), rects_bytes);
+		}
 	}
 
 	{ // default area light atlas texture
@@ -4081,6 +4088,9 @@ void TextureStorage::update_decal_atlas() {
 		decal_atlas.size.width = base_size * border;
 		decal_atlas.size.height = Math::nearest_power_of_2_templated(atlas_height * border);
 
+		if (item_count > 0xFFFF) {
+			WARN_PRINT_ONCE("Decal atlas exceeded 65,535 textures; additional decal textures will not be rendered.");
+		}
 		const int max_rect_entries = MIN(item_count, 0xFFFF);
 		rects_bytes.resize((1 + max_rect_entries) * 4 * sizeof(float));
 		float *rects_ptr = reinterpret_cast<float *>(rects_bytes.ptrw());
@@ -4277,6 +4287,9 @@ void TextureStorage::set_max_decals(const uint32_t p_max_decals) {
 void TextureStorage::update_decal_buffer(const PagedArray<RID> &p_decals, const Transform3D &p_camera_xform) {
 	ForwardIDStorage *forward_id_storage = ForwardIDStorage::get_singleton();
 
+	constexpr float HALF_MAX = 65504.0f;
+	constexpr float HALF_MIN_NORMAL = 6.103515625e-5f; // 2^-14, avoids FTZ flush to 0 for small positive exponents.
+
 	auto pack_snorm16 = [](float p_value) -> uint16_t {
 		int32_t v = (int32_t)Math::round(CLAMP(p_value, -1.0f, 1.0f) * 32767.0f);
 		return (uint16_t)(int16_t)v;
@@ -4285,7 +4298,15 @@ void TextureStorage::update_decal_buffer(const PagedArray<RID> &p_decals, const 
 		return uint32_t(pack_snorm16(p_x)) | (uint32_t(pack_snorm16(p_y)) << 16);
 	};
 	auto pack_half2x16 = [](float p_x, float p_y) -> uint32_t {
-		return uint32_t(Math::make_half_float(p_x)) | (uint32_t(Math::make_half_float(p_y)) << 16);
+		const float cx = CLAMP(p_x, -HALF_MAX, HALF_MAX);
+		const float cy = CLAMP(p_y, -HALF_MAX, HALF_MAX);
+		return uint32_t(Math::make_half_float(cx)) | (uint32_t(Math::make_half_float(cy)) << 16);
+	};
+	auto clamp_fade_exp = [](float p_fade) -> float {
+		if (p_fade <= 0.0f) {
+			return 0.0f;
+		}
+		return CLAMP(p_fade, HALF_MIN_NORMAL, HALF_MAX);
 	};
 
 	uint32_t decals_size = p_decals.size();
@@ -4367,18 +4388,37 @@ void TextureStorage::update_decal_buffer(const PagedArray<RID> &p_decals, const 
 		Transform3D camera_inverse_xform = p_camera_xform.affine_inverse();
 		Transform3D view_xform = camera_inverse_xform * xform;
 
+		// Note: Compacting the transform to quaternion + extents discards non-orthogonal shear.
+		const real_t det = view_xform.basis.determinant();
+		Vector3 ext = view_xform.basis.get_scale() * decal_extents;
+		if (!view_xform.origin.is_finite() || !Math::is_finite(det) || det == 0 ||
+				!ext.is_finite() || Math::is_zero_approx(ext.x) || Math::is_zero_approx(ext.y) || Math::is_zero_approx(ext.z)) {
+			memset(&dd, 0, sizeof(DecalData));
+			continue;
+		}
+
+		Basis rot_basis = view_xform.basis.orthonormalized();
+		const real_t rot_det = rot_basis.determinant();
+		if (!Math::is_finite(rot_det) || Math::is_zero_approx(rot_det)) {
+			memset(&dd, 0, sizeof(DecalData));
+			continue;
+		}
+		if (rot_det < 0) {
+			rot_basis.scale(Vector3(-1, -1, -1));
+		}
+		Quaternion q = rot_basis.get_quaternion().normalized();
+
 		dd.pos_x = view_xform.origin.x;
 		dd.pos_y = view_xform.origin.y;
 		dd.pos_z = view_xform.origin.z;
 		dd.mask = decal->cull_mask;
 
-		Vector3 ext = view_xform.basis.get_scale() * decal_extents;
-		dd.inv_ext_x = (ext.x != 0.0f) ? (0.5f / ext.x) : 0.0f;
-		dd.inv_ext_y = (ext.y != 0.0f) ? (1.0f / ext.y) : 0.0f;
-		dd.inv_ext_z = (ext.z != 0.0f) ? (0.5f / ext.z) : 0.0f;
-		dd.packed_normal_fade_albedo_mix = pack_half2x16(decal->normal_fade, decal->albedo_mix);
+		dd.inv_ext_x = 0.5f / ext.x;
+		dd.inv_ext_y = 1.0f / ext.y;
+		dd.inv_ext_z = 0.5f / ext.z;
+		// Clamp normal_fade below 0.99975586 so fp16 does not round up to 1.0 (smoothstep(1.0, 1.0, x) UB).
+		dd.packed_normal_fade_albedo_mix = pack_half2x16(CLAMP(decal->normal_fade, 0.0f, 0.9995f), decal->albedo_mix);
 
-		Quaternion q = view_xform.basis.get_rotation_quaternion().normalized();
 		dd.quat_xy = pack_snorm2x16(q.x, q.y);
 		dd.quat_zw = pack_snorm2x16(q.z, q.w);
 
@@ -4395,7 +4435,7 @@ void TextureStorage::update_decal_buffer(const PagedArray<RID> &p_decals, const 
 		Color modulate = decal->modulate.srgb_to_linear();
 		dd.modulate_rg = pack_half2x16(modulate.r, modulate.g);
 		dd.modulate_ba = pack_half2x16(modulate.b, modulate.a * fade);
-		dd.upper_lower_fade = pack_half2x16(decal->upper_fade, decal->lower_fade);
+		dd.upper_lower_fade = pack_half2x16(clamp_fade_exp(decal->upper_fade), clamp_fade_exp(decal->lower_fade));
 		dd.emission_energy = decal->emission_energy * fade;
 
 		// hook for subclass to do further processing.

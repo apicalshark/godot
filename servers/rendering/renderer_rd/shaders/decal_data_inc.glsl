@@ -35,6 +35,21 @@ vec3 decal_quat_inv_rotate(vec4 q, vec3 v) {
 	return v - q.w * t + cross(q.xyz, t);
 }
 
+mat3 decal_quat_to_mat3(vec4 q) {
+	vec3 q2 = q.xyz + q.xyz;
+	vec3 xx_yy_zz = q.xyz * q2;
+	float xy = q.x * q2.y;
+	float xz = q.x * q2.z;
+	float yz = q.y * q2.z;
+	float wx = q.w * q2.x;
+	float wy = q.w * q2.y;
+	float wz = q.w * q2.z;
+	return mat3(
+			vec3(1.0 - (xx_yy_zz.y + xx_yy_zz.z), xy + wz, xz - wy),
+			vec3(xy - wz, 1.0 - (xx_yy_zz.x + xx_yy_zz.z), yz + wx),
+			vec3(xz + wy, yz - wx, 1.0 - (xx_yy_zz.x + xx_yy_zz.y)));
+}
+
 vec3 decal_get_position(DecalData d) {
 	return vec3(d.pos_x, d.pos_y, d.pos_z);
 }
