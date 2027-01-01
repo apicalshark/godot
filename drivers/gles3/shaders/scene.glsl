@@ -1681,14 +1681,18 @@ void light_compute(vec3 N, vec3 L, vec3 V, float A, vec3 light_color, bool is_di
 
 #if defined(LIGHT_CLEARCOAT_USED)
 	// Clearcoat ignores normal_map, use vertex normal instead
-	float ccNdotL = clamp(A + dot(vertex_normal, L), 0.0, 1.0);
+	float ccNdotL_raw = dot(vertex_normal, L);
+	float ccNdotL = clamp(A + ccNdotL_raw, 0.0, 1.0);
+	float ccNdotV = clamp(dot(vertex_normal, V), 1e-4, 1.0);
 	float ccNdotH = clamp(A + dot(vertex_normal, H), 0.0, 1.0);
 	float cLdotH5 = SchlickFresnel(cLdotH);
 
 	float Dr = D_GGX(ccNdotH, mix(0.001, 0.1, clearcoat_roughness));
 	float Gr = V_Kelemen(cLdotH);
 	float Fr = mix(0.04, 1.0, cLdotH5) * clearcoat;
-	cc_attenuation = 1.0 - Fr;
+	float F_i = clamp(mix(0.04, 1.0, SchlickFresnel(clamp(ccNdotL_raw, 1e-4, 1.0))) * clearcoat, 0.0, 1.0);
+	float F_o = clamp(mix(0.04, 1.0, SchlickFresnel(ccNdotV)) * clearcoat, 0.0, 1.0);
+	cc_attenuation = (1.0 - F_i) * (1.0 - F_o);
 	float clearcoat_specular_brdf_NL = Dr * Gr * Fr * ccNdotL;
 
 	specular_light += clearcoat_specular_brdf_NL * light_color * attenuation * specular_amount;
@@ -1927,6 +1931,7 @@ void light_process_area(uint idx, vec3 vertex, vec3 eye_vec, vec3 normal, vec3 f
 #else
 	float area = a_len * b_len;
 	float cc_attenuation = 1.0;
+	float cc_diffuse_attenuation = 1.0;
 
 #if defined(LIGHT_BACKLIGHT_USED) || defined(LIGHT_RIM_USED) || defined(DIFFUSE_TOON) || defined(SPECULAR_TOON)
 	float solid_angle = quad_solid_angle(points);
@@ -1937,7 +1942,12 @@ void light_process_area(uint idx, vec3 vertex, vec3 eye_vec, vec3 normal, vec3 f
 	vec2 cc_fresnel = vec2(0.0);
 	ltc_evaluate_specular(vertex_normal, eye_vec, sqrt(mix(0.001, 0.1, float(clearcoat_roughness))), points, ltc_lut1, ltc_lut2, cc_specular_ltc, cc_fresnel);
 	float Fr = (0.04 * max(cc_fresnel.x, 0.0) + (1.0 - 0.04) * max(cc_fresnel.y, 0.0)) * clearcoat;
-	cc_attenuation = 1.0 - Fr;
+	float ccNdotV = clamp(dot(vertex_normal, eye_vec), 1e-4, 1.0);
+	float F_o = clamp(mix(0.04, 1.0, SchlickFresnel(ccNdotV)) * clearcoat, 0.0, 1.0);
+	// Fr is the view-side LTC directional-hemispherical Fresnel reflectance; (1 - Fr)(1 - F_o) approximates
+	// symmetric entry/exit attenuation for base specular, while diffuse uses Schlick hemispherical entry reflectance (~0.0857).
+	cc_attenuation = (1.0 - clamp(Fr, 0.0, 1.0)) * (1.0 - F_o);
+	cc_diffuse_attenuation = (1.0 - clamp(0.0857 * clearcoat, 0.0, 1.0)) * (1.0 - F_o);
 	specular_light += cc_specular_ltc * Fr * light_color * light_attenuation_ltc * specular_amount;
 #endif // LIGHT_CLEARCOAT_USED
 
@@ -1947,9 +1957,9 @@ void light_process_area(uint idx, vec3 vertex, vec3 eye_vec, vec3 normal, vec3 f
 		ltc_evaluate(vec3(-normal), vec3(eye_vec), mat3(1), points, backface_ltc_diffuse);
 		float NdotL = (ltc_diffuse - backface_ltc_diffuse) / (max(solid_angle, 0.001) / M_PI);
 		float diffuse_brdf_NL = smoothstep(-roughness, max(roughness, 0.01), NdotL) * (1.0 / M_PI);
-		diffuse_light += diffuse_brdf_NL * light_color * area * light_attenuation * cc_attenuation;
+		diffuse_light += diffuse_brdf_NL * light_color * area * light_attenuation * cc_diffuse_attenuation;
 #else
-		diffuse_light += ltc_diffuse * light_color * light_attenuation_ltc * cc_attenuation;
+		diffuse_light += ltc_diffuse * light_color * light_attenuation_ltc * cc_diffuse_attenuation;
 #endif // DIFFUSE_TOON
 
 #if defined(LIGHT_BACKLIGHT_USED)

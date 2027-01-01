@@ -1969,15 +1969,15 @@ void main() {
 		indirect_specular_light *= env.x * f0 + env.y * clamp(half(50.0) * f0.g, metallic, half(1.0));
 
 #ifdef LIGHT_CLEARCOAT_USED
-		half geo_NdotV = max(dot(geo_normal, view), half(0.0001)); // We want to use geometric normal, not normal_map
-		// The clearcoat layer assumes an IOR of 1.5 (4% reflectance).
-		// Attenuate underlying diffuse/specular by clearcoat fresnel (ONLY fresnel, hence we don't just invert the BRDF below).
+		half geo_NdotV = clamp(dot(geo_normal, view), half(0.0001), half(1.0)); // We want to use geometric normal, not normal_map
+		// The clearcoat layer assumes an IOR of 1.5 (4% reflectance, ~0.0857 Schlick hemispherical reflectance).
+		// Attenuate underlying diffuse/specular by entry and exit clearcoat fresnel (ONLY fresnel, hence we don't just invert the BRDF below).
 		half NdotV5 = SchlickFresnel(geo_NdotV);
 		half F = mix(half(0.04), half(1.0), NdotV5) * clearcoat;
-		half cc_attenuation = half(1.0) - F;
+		half cc_attenuation = half(1.0) - clamp(F, half(0.0), half(1.0));
 
-		ambient_light *= cc_attenuation;
-		indirect_specular_light *= cc_attenuation;
+		ambient_light *= cc_attenuation * (half(1.0) - clamp(half(0.0857) * clearcoat, half(0.0), half(1.0)));
+		indirect_specular_light *= cc_attenuation * cc_attenuation;
 
 		// We don't need a BRDF approximation for clearcoat, so we can use the fresnel directly.
 		indirect_specular_light += cc_specular_light * F;
