@@ -4298,12 +4298,12 @@ void TextureStorage::update_decal_buffer(const PagedArray<RID> &p_decals, const 
 		return uint32_t(pack_snorm16(p_x)) | (uint32_t(pack_snorm16(p_y)) << 16);
 	};
 	auto pack_half2x16 = [](float p_x, float p_y) -> uint32_t {
-		const float cx = CLAMP(p_x, -HALF_MAX, HALF_MAX);
-		const float cy = CLAMP(p_y, -HALF_MAX, HALF_MAX);
+		const float cx = Math::is_nan(p_x) ? 0.0f : CLAMP(p_x, -HALF_MAX, HALF_MAX);
+		const float cy = Math::is_nan(p_y) ? 0.0f : CLAMP(p_y, -HALF_MAX, HALF_MAX);
 		return uint32_t(Math::make_half_float(cx)) | (uint32_t(Math::make_half_float(cy)) << 16);
 	};
 	auto clamp_fade_exp = [](float p_fade) -> float {
-		if (p_fade <= 0.0f) {
+		if (!(p_fade > 0.0f)) {
 			return 0.0f;
 		}
 		return CLAMP(p_fade, HALF_MIN_NORMAL, HALF_MAX);
