@@ -3741,6 +3741,9 @@ void RenderingServer::init() {
 
 	GLOBAL_DEF_RST("rendering/driver/depth_prepass/enable", true);
 	GLOBAL_DEF_RST("rendering/driver/depth_prepass/disable_for_vendors", "PowerVR,Mali,Adreno,Apple");
+	GLOBAL_DEF("rendering/driver/depth_prepass/partial_prepass", true);
+	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/driver/depth_prepass/prepass_min_screen_coverage", PROPERTY_HINT_RANGE, "0.0,1.0,0.01"), 0.10f);
+	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/driver/depth_prepass/near_alpha_test_screen_coverage", PROPERTY_HINT_RANGE, "0.0,1.0,0.01"), 0.08f);
 	GLOBAL_DEF("rendering/renderer/mobile/warn_on_subpass_break", false);
 
 	GLOBAL_DEF_RST("rendering/textures/default_filters/use_nearest_mipmap_filter", false);

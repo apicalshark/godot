@@ -1,0 +1,330 @@
+/**************************************************************************/
+/*  test_hiz_culling.cpp                                                  */
+/**************************************************************************/
+/*                         This file is part of:                          */
+/*                             GODOT ENGINE                               */
+/*                        https://godotengine.org                         */
+/**************************************************************************/
+/* Copyright (c) 2014-present Godot Engine contributors (see AUTHORS.md). */
+/* Copyright (c) 2007-2014 Juan Linietsky, Ariel Manzur.                  */
+/*                                                                        */
+/* Permission is hereby granted, free of charge, to any person obtaining  */
+/* a copy of this software and associated documentation files (the        */
+/* "Software"), to deal in the Software without restriction, including    */
+/* without limitation the rights to use, copy, modify, merge, publish,    */
+/* distribute, sublicense, and/or sell copies of the Software, and to     */
+/* permit persons to whom the Software is furnished to do so, subject to  */
+/* the following conditions:                                              */
+/*                                                                        */
+/* The above copyright notice and this permission notice shall be         */
+/* included in all copies or substantial portions of the Software.        */
+/*                                                                        */
+/* THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,        */
+/* EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF     */
+/* MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. */
+/* IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY   */
+/* CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,   */
+/* TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE      */
+/* SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.                 */
+/**************************************************************************/
+
+#include "tests/test_macros.h"
+
+TEST_FORCE_LINK(test_hiz_culling)
+
+#include "core/io/file_access.h"
+#include "core/math/aabb.h"
+#include "core/math/math_funcs.h"
+#include "core/math/projection.h"
+#include "core/math/transform_3d.h"
+#include "core/math/vector3.h"
+
+#include "modules/modules_enabled.gen.h"
+#ifdef MODULE_GLSLANG_ENABLED
+#include "modules/glslang/shader_compile.h"
+#endif
+#include "servers/rendering/renderer_rd/forward_clustered/hiz_culling_rd.h"
+#include "servers/rendering/renderer_rd/storage_rd/render_scene_buffers_rd.h"
+
+namespace TestHiZCulling {
+
+using RendererRD::HiZCullingRD;
+
+static Vector<Vector<float>> build_cpu_hiz_pyramid(const Vector<float> &p_mip0, const Size2i &p_size) {
+	Vector<Vector<float>> mips;
+	uint32_t mip_count = HiZCullingRD::compute_hiz_mipmap_count(p_size);
+	mips.resize(mip_count);
+	mips.write[0] = p_mip0;
+
+	int src_w = p_size.x;
+	int src_h = p_size.y;
+	for (uint32_t m = 1; m < mip_count; m++) {
+		int dst_w = MAX(1, src_w >> 1);
+		int dst_h = MAX(1, src_h >> 1);
+		Vector<float> dst;
+		dst.resize(dst_w * dst_h);
+		const float *src_ptr = mips[m - 1].ptr();
+		float *dst_ptr = dst.ptrw();
+		for (int y = 0; y < dst_h; y++) {
+			for (int x = 0; x < dst_w; x++) {
+				dst_ptr[y * dst_w + x] = HiZCullingRD::downsample_hiz_2x2_reverse_z(src_ptr, src_w, src_h, x, y);
+			}
+		}
+		mips.write[m] = dst;
+		src_w = dst_w;
+		src_h = dst_h;
+	}
+	return mips;
+}
+
+static float project_reverse_z_depth(const Projection &p_proj, float p_view_z) {
+	Vector4 clip = p_proj.xform(Vector4(0.0f, 0.0f, p_view_z, 1.0f));
+	return clip.z / clip.w;
+}
+
+TEST_CASE("[HiZCulling] Mipmap count calculation") {
+	CHECK(RenderSceneBuffersRD::compute_hiz_mipmap_count(Size2i(0, 0)) == 0u);
+	CHECK(RenderSceneBuffersRD::compute_hiz_mipmap_count(Size2i(1, 1)) == 1u);
+	CHECK(RenderSceneBuffersRD::compute_hiz_mipmap_count(Size2i(2, 2)) == 2u);
+	CHECK(RenderSceneBuffersRD::compute_hiz_mipmap_count(Size2i(16, 16)) == 5u);
+	CHECK(RenderSceneBuffersRD::compute_hiz_mipmap_count(Size2i(1920, 1080)) == 11u);
+	CHECK(RenderSceneBuffersRD::compute_hiz_mipmap_count(Size2i(1281, 721)) == 11u);
+	CHECK(HiZCullingRD::compute_hiz_mipmap_count(Size2i(1920, 1080)) == RenderSceneBuffersRD::compute_hiz_mipmap_count(Size2i(1920, 1080)));
+}
+
+TEST_CASE("[HiZCulling] Reverse-Z min-depth 2x2 downsample with odd dimensions") {
+	// Standard 2x2 even reduction: Reverse-Z conservative occluder depth is the MINIMUM (farthest).
+	const float even_src[4] = { 0.8f, 0.5f, 0.9f, 0.3f };
+	CHECK(Math::is_equal_approx(HiZCullingRD::downsample_hiz_2x2_reverse_z(even_src, 2, 2, 0, 0), 0.3f));
+
+	// Odd width 3x2: must include column x=2 (0.1f) when downsampling to 1x1.
+	const float odd_w_src[6] = {
+		0.8f, 0.7f, 0.1f,
+		0.9f, 0.6f, 0.5f
+	};
+	CHECK(Math::is_equal_approx(HiZCullingRD::downsample_hiz_2x2_reverse_z(odd_w_src, 3, 2, 0, 0), 0.1f));
+
+	// Odd height 2x3: must include row y=2 (0.15f) when downsampling to 1x1.
+	const float odd_h_src[6] = {
+		0.8f, 0.7f,
+		0.9f, 0.6f,
+		0.4f, 0.15f
+	};
+	CHECK(Math::is_equal_approx(HiZCullingRD::downsample_hiz_2x2_reverse_z(odd_h_src, 2, 3, 0, 0), 0.15f));
+
+	// Odd width and height 3x3: must include corner (2, 2) = 0.05f.
+	const float odd_wh_src[9] = {
+		0.8f, 0.7f, 0.6f,
+		0.9f, 0.6f, 0.5f,
+		0.4f, 0.3f, 0.05f
+	};
+	CHECK(Math::is_equal_approx(HiZCullingRD::downsample_hiz_2x2_reverse_z(odd_wh_src, 3, 3, 0, 0), 0.05f));
+}
+
+TEST_CASE("[HiZCulling] Reverse-Z AABB visibility and two-pass disocclusion") {
+	// Reverse-Z perspective projection (near = 0.1 -> depth 1.0, far = 100.0 -> depth 0.0).
+	Projection proj;
+	proj.set_perspective(90.0f, 1.0f, 0.1f, 100.0f);
+	// Convert to Vulkan Reverse-Z NDC [0, 1] matching Godot RD's scene projection.
+	Projection reverse_z;
+	reverse_z.columns[2][2] = -0.5f;
+	reverse_z.columns[3][2] = 0.5f;
+	Projection view_proj = reverse_z * proj;
+
+	const Size2i hiz_size(16, 16);
+	const float wall_depth = project_reverse_z_depth(view_proj, -5.0f);
+	REQUIRE(wall_depth > 0.0f);
+	REQUIRE(wall_depth < 1.0f);
+
+	// Frame N-1: full-screen occluder wall at z = -5.0.
+	Vector<float> prev_mip0;
+	prev_mip0.resize(hiz_size.x * hiz_size.y);
+	prev_mip0.fill(wall_depth);
+	Vector<Vector<float>> prev_hiz = build_cpu_hiz_pyramid(prev_mip0, hiz_size);
+
+	// Object behind the wall (z = -12..-10) must be occluded (culled).
+	const AABB behind_wall(Vector3(-0.5f, -0.5f, -12.0f), Vector3(1.0f, 1.0f, 2.0f));
+	CHECK_FALSE(HiZCullingRD::test_aabb_visible_reverse_z(behind_wall, view_proj, prev_hiz, hiz_size, true));
+
+	// Object in front of the wall (z = -3..-2) must be visible.
+	const AABB in_front_of_wall(Vector3(-0.5f, -0.5f, -3.0f), Vector3(1.0f, 1.0f, 1.0f));
+	CHECK(HiZCullingRD::test_aabb_visible_reverse_z(in_front_of_wall, view_proj, prev_hiz, hiz_size, true));
+
+	// Object intersecting the near plane must conservatively stay visible.
+	const AABB near_plane_aabb(Vector3(-0.5f, -0.5f, -1.0f), Vector3(1.0f, 1.0f, 1.05f));
+	CHECK(HiZCullingRD::test_aabb_visible_reverse_z(near_plane_aabb, view_proj, prev_hiz, hiz_size, true));
+
+	// Object behind camera must conservatively stay visible (never clipped incorrectly).
+	const AABB behind_camera_aabb(Vector3(-0.5f, -0.5f, 2.0f), Vector3(1.0f, 1.0f, 1.0f));
+	CHECK(HiZCullingRD::test_aabb_visible_reverse_z(behind_camera_aabb, view_proj, prev_hiz, hiz_size, true));
+
+	// Offscreen object: Pass 1 defers (culled with treat_offscreen_as_culled = true),
+	// Pass 2 keeps conservatively visible (treat_offscreen_as_culled = false).
+	const AABB offscreen_aabb(Vector3(50.0f, 0.0f, -10.0f), Vector3(1.0f, 1.0f, 1.0f));
+	CHECK_FALSE(HiZCullingRD::test_aabb_visible_reverse_z(offscreen_aabb, view_proj, prev_hiz, hiz_size, true));
+	CHECK(HiZCullingRD::test_aabb_visible_reverse_z(offscreen_aabb, view_proj, prev_hiz, hiz_size, false));
+
+	// Two-Pass disocclusion recovery:
+	// In Frame N, the occluder wall moves away, so current Hi-Z contains only background depth (0.0).
+	Vector<float> cur_mip0;
+	cur_mip0.resize(hiz_size.x * hiz_size.y);
+	cur_mip0.fill(0.0f);
+	Vector<Vector<float>> cur_hiz = build_cpu_hiz_pyramid(cur_mip0, hiz_size);
+
+	// Pass 1 culled `behind_wall` against `prev_hiz`; Pass 2 re-tests it against `cur_hiz` and recovers it with zero popping.
+	bool pass1_visible = HiZCullingRD::test_aabb_visible_reverse_z(behind_wall, view_proj, prev_hiz, hiz_size, true);
+	CHECK_FALSE(pass1_visible);
+	bool pass2_visible = !pass1_visible && HiZCullingRD::test_aabb_visible_reverse_z(behind_wall, view_proj, cur_hiz, hiz_size, false);
+	CHECK(pass2_visible);
+}
+
+TEST_CASE("[HiZCulling] Camera cut and temporal history invalidation") {
+	Transform3D cam_prev;
+	Transform3D cam_cur = cam_prev;
+	cam_cur.origin = Vector3(0.2f, 0.0f, 0.0f);
+	cam_cur.basis = Basis(Vector3(0.0f, 1.0f, 0.0f), 0.05f);
+
+	Projection proj;
+	proj.set_perspective(75.0f, 16.0f / 9.0f, 0.05f, 1000.0f);
+
+	// Smooth frame-to-frame camera motion keeps history valid.
+	CHECK_FALSE(HiZCullingRD::detect_camera_cut(true, 10, 9, cam_cur, cam_prev, cam_prev, proj, proj, false, false, 1, 1));
+
+	// Invalid history (e.g. first frame or viewport resize).
+	CHECK(HiZCullingRD::detect_camera_cut(false, 10, 9, cam_cur, cam_prev, cam_prev, proj, proj, false, false, 1, 1));
+
+	// Non-consecutive frame gap.
+	CHECK(HiZCullingRD::detect_camera_cut(true, 12, 9, cam_cur, cam_prev, cam_prev, proj, proj, false, false, 1, 1));
+
+	// Camera teleport (> 5m).
+	Transform3D cam_teleport = cam_prev;
+	cam_teleport.origin = Vector3(12.0f, 0.0f, 0.0f);
+	CHECK(HiZCullingRD::detect_camera_cut(true, 10, 9, cam_teleport, cam_prev, cam_prev, proj, proj, false, false, 1, 1));
+
+	// Sudden camera snap (> 90 degrees).
+	Transform3D cam_snap = cam_prev;
+	cam_snap.basis = Basis(Vector3(0.0f, 1.0f, 0.0f), Math::PI * 0.75f);
+	CHECK(HiZCullingRD::detect_camera_cut(true, 10, 9, cam_snap, cam_prev, cam_prev, proj, proj, false, false, 1, 1));
+
+	// Projection / FOV jump.
+	Projection proj_zoom;
+	proj_zoom.set_perspective(25.0f, 16.0f / 9.0f, 0.05f, 1000.0f);
+	CHECK(HiZCullingRD::detect_camera_cut(true, 10, 9, cam_cur, cam_prev, cam_prev, proj_zoom, proj, false, false, 1, 1));
+
+	// Perspective <-> Orthographic switch.
+	CHECK(HiZCullingRD::detect_camera_cut(true, 10, 9, cam_cur, cam_prev, cam_prev, proj, proj, true, false, 1, 1));
+
+	// View count change (mono <-> stereo).
+	CHECK(HiZCullingRD::detect_camera_cut(true, 10, 9, cam_cur, cam_prev, cam_prev, proj, proj, false, false, 2, 1));
+
+	// Stored previous transform mismatch (e.g., camera swapped to a different Camera3D).
+	Transform3D other_prev;
+	other_prev.origin = Vector3(1.0f, 0.0f, 0.0f);
+	CHECK(HiZCullingRD::detect_camera_cut(true, 10, 9, cam_cur, cam_prev, other_prev, proj, proj, false, false, 1, 1));
+}
+
+TEST_CASE("[HiZCulling] 4-Tier basepass classification and ordering") {
+	const float prepass_min_cov = 0.04f;
+	const float near_alpha_cov = 0.02f;
+
+	// Partial depth prepass active:
+	// Tier 1: near alpha-tested
+	HiZCullingRD::BasepassTier t_near_alpha = HiZCullingRD::classify_basepass_tier(true, true, 0.05f, prepass_min_cov, near_alpha_cov, true);
+	CHECK(t_near_alpha == HiZCullingRD::BASEPASS_TIER_NEAR_ALPHA_TEST);
+
+	// Tier 2: small or distant solid opaque
+	HiZCullingRD::BasepassTier t_small_opaque = HiZCullingRD::classify_basepass_tier(false, false, 0.01f, prepass_min_cov, near_alpha_cov, true);
+	CHECK(t_small_opaque == HiZCullingRD::BASEPASS_TIER_SMALL_OPAQUE);
+
+	// Tier 2: large near opaque that is excluded from partial prepass (e.g., vertex displacement or depth_test_disabled)
+	HiZCullingRD::BasepassTier t_displaced_opaque = HiZCullingRD::classify_basepass_tier(false, true, 0.50f, prepass_min_cov, near_alpha_cov, true);
+	CHECK(t_displaced_opaque == HiZCullingRD::BASEPASS_TIER_SMALL_OPAQUE);
+
+	// Tier 3: distant alpha-tested
+	HiZCullingRD::BasepassTier t_far_alpha = HiZCullingRD::classify_basepass_tier(true, true, 0.005f, prepass_min_cov, near_alpha_cov, true);
+	CHECK(t_far_alpha == HiZCullingRD::BASEPASS_TIER_FAR_ALPHA_TEST);
+
+	// Tier 4: large near solid opaque (rendered in Tier 0 partial prepass, then EQUAL/no-write in Tier 4)
+	HiZCullingRD::BasepassTier t_prepassed = HiZCullingRD::classify_basepass_tier(false, false, 0.15f, prepass_min_cov, near_alpha_cov, true);
+	CHECK(t_prepassed == HiZCullingRD::BASEPASS_TIER_PREPASSED_OPAQUE);
+
+	// Strict 4-tier basepass ordering: Tier 1 < Tier 2 < Tier 3 < Tier 4.
+	CHECK(uint8_t(t_near_alpha) < uint8_t(t_small_opaque));
+	CHECK(uint8_t(t_small_opaque) < uint8_t(t_far_alpha));
+	CHECK(uint8_t(t_far_alpha) < uint8_t(t_prepassed));
+
+	// Full depth prepass fallback (use_partial_prepass == false):
+	// All eligible non-alpha opaque goes to Tier 4 (EQUAL, depth write OFF), even if small.
+	CHECK(HiZCullingRD::classify_basepass_tier(false, false, 0.001f, prepass_min_cov, near_alpha_cov, false) == HiZCullingRD::BASEPASS_TIER_PREPASSED_OPAQUE);
+	CHECK(HiZCullingRD::classify_basepass_tier(true, true, 0.05f, prepass_min_cov, near_alpha_cov, false) == HiZCullingRD::BASEPASS_TIER_NEAR_ALPHA_TEST);
+	CHECK(HiZCullingRD::classify_basepass_tier(true, true, 0.005f, prepass_min_cov, near_alpha_cov, false) == HiZCullingRD::BASEPASS_TIER_FAR_ALPHA_TEST);
+}
+
+#ifdef MODULE_GLSLANG_ENABLED
+static String expand_glsl_includes(const String &p_path, int p_depth = 0) {
+	if (p_depth > 8) {
+		return String();
+	}
+	String src = FileAccess::get_file_as_string(p_path);
+	if (src.is_empty()) {
+		return src;
+	}
+	String base_dir = p_path.get_base_dir();
+	Vector<String> lines = src.split("\n");
+	String out;
+	for (int i = 0; i < lines.size(); i++) {
+		String trimmed = lines[i].strip_edges();
+		if (trimmed.begins_with("#include \"")) {
+			int end_q = trimmed.find("\"", 10);
+			if (end_q != -1) {
+				String inc_rel = trimmed.substr(10, end_q - 10);
+				String inc_path = base_dir.path_join(inc_rel).simplify_path();
+				out += expand_glsl_includes(inc_path, p_depth + 1) + "\n";
+				continue;
+			}
+		}
+		out += lines[i] + "\n";
+	}
+	return out;
+}
+
+static void check_compute_shader_compiles(const String &p_path, const String &p_defines = String()) {
+	String full_src = expand_glsl_includes(p_path);
+	REQUIRE_MESSAGE(!full_src.is_empty(), "Failed to read shader: ", p_path);
+
+	int idx = full_src.find("#[compute]");
+	REQUIRE(idx != -1);
+	String stage_src = full_src.substr(idx + 10);
+	if (stage_src.contains("#VERSION_DEFINES")) {
+		stage_src = stage_src.replace("#VERSION_DEFINES", p_defines);
+	}
+
+	String err;
+	Vector<uint8_t> spv = compile_glslang_shader(
+			RenderingDeviceCommons::SHADER_STAGE_COMPUTE,
+			stage_src,
+			RenderingDeviceCommons::SHADER_LANGUAGE_VULKAN_VERSION_1_2,
+			RenderingDeviceCommons::SHADER_SPIRV_VERSION_1_5,
+			&err);
+	if (spv.is_empty()) {
+		FAIL_CHECK("SPIR-V compile failed for ", p_path, " [", p_defines, "]:\n", err);
+	} else {
+		CHECK(spv.size() > 0);
+	}
+}
+
+TEST_CASE("[HiZCulling] SPIR-V compilation of Hi-Z downsample and two-pass cull shaders") {
+	String dir = "servers/rendering/renderer_rd/shaders";
+	if (!FileAccess::exists(dir.path_join("hiz_downsample.glsl"))) {
+		dir = String(__FILE__).get_base_dir().path_join("../../../servers/rendering/renderer_rd/shaders").simplify_path();
+	}
+	check_compute_shader_compiles(dir.path_join("hiz_downsample.glsl"), "#define MODE_COPY_DEPTH");
+	check_compute_shader_compiles(dir.path_join("hiz_downsample.glsl"), "#define MODE_DEFAULT");
+	check_compute_shader_compiles(dir.path_join("hiz_downsample.glsl"), "#define MODE_ODD_WIDTH");
+	check_compute_shader_compiles(dir.path_join("hiz_downsample.glsl"), "#define MODE_ODD_HEIGHT");
+	check_compute_shader_compiles(dir.path_join("hiz_downsample.glsl"), "#define MODE_ODD_WIDTH\n#define MODE_ODD_HEIGHT");
+	check_compute_shader_compiles(dir.path_join("hiz_cull.glsl"));
+}
+#endif
+
+} // namespace TestHiZCulling
