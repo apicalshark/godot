@@ -2270,6 +2270,8 @@ void main() {
 	float specular = 0.5;
 	vec3 emission = vec3(0.0);
 	float roughness = 1.0;
+	float specular_aa_variance = 0.0;
+	float specular_aa_threshold = 0.0;
 	float rim = 0.0;
 	float rim_tint = 0.0;
 	float clearcoat = 0.0;

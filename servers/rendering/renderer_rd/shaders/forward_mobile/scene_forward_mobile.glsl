@@ -1122,6 +1122,12 @@ void main() {
 	float specular_highp = 0.5;
 	vec3 emission_highp = vec3(0.0);
 	float roughness_highp = 1.0;
+#ifdef SPECULAR_AA_VARIANCE_USED
+	float specular_aa_variance_highp = scene_data.roughness_limiter_amount;
+#endif
+#ifdef SPECULAR_AA_THRESHOLD_USED
+	float specular_aa_threshold_highp = scene_data.roughness_limiter_limit;
+#endif
 	float rim_highp = 0.0;
 	float rim_tint_highp = 0.0;
 	float clearcoat_highp = 0.0;
@@ -1563,19 +1569,57 @@ void main() {
 
 	/////////////////////// LIGHTING //////////////////////////////
 
-#ifdef NORMAL_USED
+#if defined(NORMAL_USED) && !defined(SPECULAR_AA_DISABLED)
 	if (sc_scene_roughness_limiter_enabled()) {
-		//https://www.jp.square-enix.com/tech/library/pdf/ImprovedGeometricSpecularAA.pdf
+		// Tokuyoshi & Kaplanyan (2019), "Improved Geometric Specular Antialiasing":
+		// https://www.jp.square-enix.com/tech/library/pdf/ImprovedGeometricSpecularAA.pdf
 		// SPIR-V Validation claims that derivatives of FP16 vectors are not valid code generation (see #108009).
+		// Compute derivatives and squared linear GGX roughness (alpha^2) in FP32 to avoid FP16 underflow.
 		vec3 dn = vec3(normal);
-		vec3 dndu = dFdx(dn), dndv = dFdy(dn);
-		half roughness2 = roughness * roughness;
-		half variance = half(scene_data.roughness_limiter_amount) * half(dot(dndu, dndu) + dot(dndv, dndv));
-		half kernelRoughness2 = min(half(2.0) * variance, half(scene_data.roughness_limiter_limit));
-		half filteredRoughness2 = min(half(1.0), roughness2 + kernelRoughness2);
-		roughness = sqrt(filteredRoughness2);
+		vec3 dndu = dFdx(dn);
+		vec3 dndv = dFdy(dn);
+		dndu -= dn * dot(dndu, dn);
+		dndv -= dn * dot(dndv, dn);
+
+#ifdef SPECULAR_AA_VARIANCE_USED
+		float saa_amount = max(0.0, specular_aa_variance_highp);
+#else
+		float saa_amount = scene_data.roughness_limiter_amount;
+#endif
+#ifdef SPECULAR_AA_THRESHOLD_USED
+		float saa_limit = clamp(specular_aa_threshold_highp, 0.0, 1.0);
+#else
+		float saa_limit = scene_data.roughness_limiter_limit;
+#endif
+		// Conservative Eq. 4 (2 * sigma^2) vs. less-conservative Eq. 5 (1 * sigma^2).
+		float saa_factor = bool(scene_data.flags & SCENE_DATA_FLAGS_ROUGHNESS_LIMITER_LESS_CONSERVATIVE) ? 1.0 : 2.0;
+
+		float variance = saa_amount * (dot(dndu, dndu) + dot(dndv, dndv));
+		float kernel_roughness2 = min(saa_factor * variance, saa_limit);
+		if (kernel_roughness2 > 0.0) {
+			float r_fp32 = float(roughness);
+			float alpha_lin = r_fp32 * r_fp32;
+			float filtered_alpha2 = min(1.0, alpha_lin * alpha_lin + kernel_roughness2);
+			roughness = half(max(sqrt(sqrt(filtered_alpha2)), 0.045));
+		}
+
+#ifdef LIGHT_CLEARCOAT_USED
+		// Filter clearcoat roughness using vertex-normal (geo_normal) derivatives so base normal maps are unaffected.
+		vec3 cc_dn = vec3(geo_normal);
+		vec3 cc_dndu = dFdx(cc_dn);
+		vec3 cc_dndv = dFdy(cc_dn);
+		cc_dndu -= cc_dn * dot(cc_dndu, cc_dn);
+		cc_dndv -= cc_dn * dot(cc_dndv, cc_dn);
+		float cc_variance = saa_amount * (dot(cc_dndu, cc_dndu) + dot(cc_dndv, cc_dndv));
+		float cc_kernel_roughness2 = min(saa_factor * cc_variance, saa_limit);
+		if (cc_kernel_roughness2 > 0.0) {
+			float cc_alpha = mix(0.001, 0.1, float(clearcoat_roughness));
+			float cc_filtered_alpha = sqrt(min(0.01, cc_alpha * cc_alpha + cc_kernel_roughness2));
+			clearcoat_roughness = half(clamp((cc_filtered_alpha - 0.001) / 0.099, 0.0, 1.0));
+		}
+#endif
 	}
-#endif // NORMAL_USED
+#endif // NORMAL_USED && !SPECULAR_AA_DISABLED
 	//apply energy conservation
 
 	hvec3 indirect_specular_light = hvec3(0.0);

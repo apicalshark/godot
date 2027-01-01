@@ -758,6 +758,8 @@ void SceneShaderForwardClustered::init(const String p_defines) {
 		actions.renames["METALLIC"] = "metallic_highp";
 		actions.renames["SPECULAR"] = "specular";
 		actions.renames["ROUGHNESS"] = "roughness_highp";
+		actions.renames["SPECULAR_AA_VARIANCE"] = "specular_aa_variance";
+		actions.renames["SPECULAR_AA_THRESHOLD"] = "specular_aa_threshold";
 		actions.renames["RIM"] = "rim";
 		actions.renames["RIM_TINT"] = "rim_tint";
 		actions.renames["CLEARCOAT"] = "clearcoat";
@@ -867,6 +869,8 @@ void SceneShaderForwardClustered::init(const String p_defines) {
 		actions.usage_defines["DEPTH"] = "#define DEPTH_USED\n";
 
 		actions.usage_defines["STREAMING_LOD"] = "#define STREAMING_LOD_USED\n";
+		actions.usage_defines["SPECULAR_AA_VARIANCE"] = "#define SPECULAR_AA_VARIANCE_USED\n";
+		actions.usage_defines["SPECULAR_AA_THRESHOLD"] = "#define SPECULAR_AA_THRESHOLD_USED\n";
 
 		actions.render_mode_defines["skip_vertex_transform"] = "#define SKIP_TRANSFORM_USED\n";
 		actions.render_mode_defines["world_vertex_coords"] = "#define VERTEX_WORLD_COORDS_USED\n";
@@ -912,6 +916,7 @@ void SceneShaderForwardClustered::init(const String p_defines) {
 		actions.render_mode_defines["fog_disabled"] = "#define FOG_DISABLED\n";
 
 		actions.render_mode_defines["specular_occlusion_disabled"] = "#define SPECULAR_OCCLUSION_DISABLED\n";
+		actions.render_mode_defines["specular_aa_disabled"] = "#define SPECULAR_AA_DISABLED\n";
 
 		actions.base_texture_binding_index = 1;
 		actions.texture_layout_set = RenderForwardClustered::MATERIAL_UNIFORM_SET;

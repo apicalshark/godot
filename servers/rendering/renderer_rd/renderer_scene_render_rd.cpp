@@ -1579,8 +1579,16 @@ void RendererSceneRenderRD::screen_space_roughness_limiter_set_active(bool p_ena
 	screen_space_roughness_limiter_limit = p_limit;
 }
 
+void RendererSceneRenderRD::screen_space_roughness_limiter_set_mode(int p_mode) {
+	screen_space_roughness_limiter_mode = CLAMP(p_mode, 0, 1);
+}
+
 bool RendererSceneRenderRD::screen_space_roughness_limiter_is_active() const {
 	return screen_space_roughness_limiter;
+}
+
+int RendererSceneRenderRD::screen_space_roughness_limiter_get_mode() const {
+	return screen_space_roughness_limiter_mode;
 }
 
 float RendererSceneRenderRD::screen_space_roughness_limiter_get_amount() const {
@@ -1834,6 +1842,7 @@ void RendererSceneRenderRD::init() {
 	use_physical_light_units = GLOBAL_GET("rendering/lights_and_shadows/use_physical_light_units");
 
 	screen_space_roughness_limiter = GLOBAL_GET("rendering/anti_aliasing/screen_space_roughness_limiter/enabled");
+	screen_space_roughness_limiter_mode = CLAMP(int(GLOBAL_GET("rendering/anti_aliasing/screen_space_roughness_limiter/mode")), 0, 1);
 	screen_space_roughness_limiter_amount = GLOBAL_GET("rendering/anti_aliasing/screen_space_roughness_limiter/amount");
 	screen_space_roughness_limiter_limit = GLOBAL_GET("rendering/anti_aliasing/screen_space_roughness_limiter/limit");
 	glow_bicubic_upscale = int(GLOBAL_GET("rendering/environment/glow/upscale_mode")) > 0;

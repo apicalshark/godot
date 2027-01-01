@@ -1318,6 +1318,8 @@ MaterialStorage::MaterialStorage() {
 		actions.renames["METALLIC"] = "metallic";
 		actions.renames["SPECULAR"] = "specular";
 		actions.renames["ROUGHNESS"] = "roughness";
+		actions.renames["SPECULAR_AA_VARIANCE"] = "specular_aa_variance";
+		actions.renames["SPECULAR_AA_THRESHOLD"] = "specular_aa_threshold";
 		actions.renames["RIM"] = "rim";
 		actions.renames["RIM_TINT"] = "rim_tint";
 		actions.renames["CLEARCOAT"] = "clearcoat";

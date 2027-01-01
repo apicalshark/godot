@@ -643,6 +643,8 @@ void BaseMaterial3D::init_shaders() {
 	shader_names->albedo_texture_size = "albedo_texture_size";
 	shader_names->z_clip_scale = "z_clip_scale";
 	shader_names->fov_override = "fov_override";
+	shader_names->specular_aa_variance = "specular_aa_variance";
+	shader_names->specular_aa_threshold = "specular_aa_threshold";
 }
 
 HashMap<uint64_t, Ref<StandardMaterial3D>> BaseMaterial3D::materials_for_2d;
@@ -873,6 +875,9 @@ void BaseMaterial3D::_update_shader() {
 	}
 	if (flags[FLAG_DISABLE_SPECULAR_OCCLUSION]) {
 		code += ", specular_occlusion_disabled";
+	}
+	if (flags[FLAG_DISABLE_SPECULAR_AA]) {
+		code += ", specular_aa_disabled";
 	}
 	if (transparency == TRANSPARENCY_ALPHA_DEPTH_PRE_PASS) {
 		code += ", depth_prepass_alpha";
@@ -1188,6 +1193,11 @@ uniform vec3 uv2_offset;
 
 	if (flags[FLAG_USE_FOV_OVERRIDE]) {
 		code += "uniform float fov_override : hint_range(1.0, 179.0, 0.1);\n";
+	}
+
+	if (!flags[FLAG_DISABLE_SPECULAR_AA] && flags[FLAG_OVERRIDE_SPECULAR_AA]) {
+		code += "uniform float specular_aa_variance : hint_range(0.0, 4.0, 0.01);\n";
+		code += "uniform float specular_aa_threshold : hint_range(0.0, 1.0, 0.01);\n";
 	}
 
 	// Generate vertex shader.
@@ -1741,6 +1751,14 @@ void fragment() {)";
 			code += "	NORMAL_MAP = texture(texture_normal, base_uv).rgb;\n";
 		}
 		code += "	NORMAL_MAP_DEPTH = normal_scale;\n";
+	}
+
+	if (!flags[FLAG_DISABLE_SPECULAR_AA] && flags[FLAG_OVERRIDE_SPECULAR_AA]) {
+		code += R"(
+	// Specular AA Override: Enabled
+	SPECULAR_AA_VARIANCE = specular_aa_variance;
+	SPECULAR_AA_THRESHOLD = specular_aa_threshold;
+)";
 	}
 
 	if (features[FEATURE_BENT_NORMAL_MAPPING]) {
@@ -2527,6 +2545,8 @@ void BaseMaterial3D::set_flag(Flags p_flag, bool p_enabled) {
 			p_flag == FLAG_UV2_USE_TRIPLANAR ||
 			p_flag == FLAG_USE_Z_CLIP_SCALE ||
 			p_flag == FLAG_USE_FOV_OVERRIDE ||
+			p_flag == FLAG_DISABLE_SPECULAR_AA ||
+			p_flag == FLAG_OVERRIDE_SPECULAR_AA ||
 			p_flag == FLAG_DISABLE_DEPTH_TEST) {
 		notify_property_list_changed();
 	}
@@ -2655,6 +2675,14 @@ void BaseMaterial3D::_validate_property(PropertyInfo &p_property) const {
 		}
 
 		if (p_property.name == "fov_override" && !flags[FLAG_USE_FOV_OVERRIDE]) {
+			p_property.usage = PROPERTY_USAGE_NO_EDITOR;
+		}
+
+		if (p_property.name == "specular_aa_override" && flags[FLAG_DISABLE_SPECULAR_AA]) {
+			p_property.usage = PROPERTY_USAGE_NO_EDITOR;
+		}
+
+		if ((p_property.name == "specular_aa_variance" || p_property.name == "specular_aa_threshold") && (flags[FLAG_DISABLE_SPECULAR_AA] || !flags[FLAG_OVERRIDE_SPECULAR_AA])) {
 			p_property.usage = PROPERTY_USAGE_NO_EDITOR;
 		}
 	}
@@ -3047,6 +3075,24 @@ void BaseMaterial3D::set_fov_override(float p_fov_override) {
 
 float BaseMaterial3D::get_fov_override() const {
 	return fov_override;
+}
+
+void BaseMaterial3D::set_specular_aa_variance(float p_variance) {
+	specular_aa_variance = p_variance;
+	_material_set_param(shader_names->specular_aa_variance, p_variance);
+}
+
+float BaseMaterial3D::get_specular_aa_variance() const {
+	return specular_aa_variance;
+}
+
+void BaseMaterial3D::set_specular_aa_threshold(float p_threshold) {
+	specular_aa_threshold = p_threshold;
+	_material_set_param(shader_names->specular_aa_threshold, p_threshold);
+}
+
+float BaseMaterial3D::get_specular_aa_threshold() const {
+	return specular_aa_threshold;
 }
 
 Ref<Material> BaseMaterial3D::get_material_for_2d(bool p_shaded, Transparency p_transparency, bool p_double_sided, bool p_billboard, bool p_billboard_y, bool p_msdf, bool p_no_depth, bool p_fixed_size, TextureFilter p_filter, AlphaAntiAliasing p_alpha_antialiasing_mode, bool p_texture_repeat, RID *r_shader_rid) {
@@ -3597,6 +3643,12 @@ void BaseMaterial3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_fov_override", "scale"), &BaseMaterial3D::set_fov_override);
 	ClassDB::bind_method(D_METHOD("get_fov_override"), &BaseMaterial3D::get_fov_override);
 
+	ClassDB::bind_method(D_METHOD("set_specular_aa_variance", "variance"), &BaseMaterial3D::set_specular_aa_variance);
+	ClassDB::bind_method(D_METHOD("get_specular_aa_variance"), &BaseMaterial3D::get_specular_aa_variance);
+
+	ClassDB::bind_method(D_METHOD("set_specular_aa_threshold", "threshold"), &BaseMaterial3D::set_specular_aa_threshold);
+	ClassDB::bind_method(D_METHOD("get_specular_aa_threshold"), &BaseMaterial3D::get_specular_aa_threshold);
+
 	ClassDB::bind_method(D_METHOD("set_stencil_mode", "stencil_mode"), &BaseMaterial3D::set_stencil_mode);
 	ClassDB::bind_method(D_METHOD("get_stencil_mode"), &BaseMaterial3D::get_stencil_mode);
 
@@ -3634,6 +3686,10 @@ void BaseMaterial3D::_bind_methods() {
 	ADD_PROPERTYI(PropertyInfo(Variant::BOOL, "disable_ambient_light"), "set_flag", "get_flag", FLAG_DISABLE_AMBIENT_LIGHT);
 	ADD_PROPERTYI(PropertyInfo(Variant::BOOL, "disable_fog"), "set_flag", "get_flag", FLAG_DISABLE_FOG);
 	ADD_PROPERTYI(PropertyInfo(Variant::BOOL, "disable_specular_occlusion"), "set_flag", "get_flag", FLAG_DISABLE_SPECULAR_OCCLUSION);
+	ADD_PROPERTYI(PropertyInfo(Variant::BOOL, "disable_specular_aa"), "set_flag", "get_flag", FLAG_DISABLE_SPECULAR_AA);
+	ADD_PROPERTYI(PropertyInfo(Variant::BOOL, "specular_aa_override"), "set_flag", "get_flag", FLAG_OVERRIDE_SPECULAR_AA);
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "specular_aa_variance", PROPERTY_HINT_RANGE, "0.0,4.0,0.01"), "set_specular_aa_variance", "get_specular_aa_variance");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "specular_aa_threshold", PROPERTY_HINT_RANGE, "0.0,1.0,0.01"), "set_specular_aa_threshold", "get_specular_aa_threshold");
 
 	ADD_GROUP("Vertex Color", "vertex_color");
 	ADD_PROPERTYI(PropertyInfo(Variant::BOOL, "vertex_color_use_as_albedo"), "set_flag", "get_flag", FLAG_ALBEDO_FROM_VERTEX_COLOR);
@@ -3917,6 +3973,8 @@ void BaseMaterial3D::_bind_methods() {
 	BIND_ENUM_CONSTANT(FLAG_ALBEDO_TEXTURE_MSDF);
 	BIND_ENUM_CONSTANT(FLAG_DISABLE_FOG);
 	BIND_ENUM_CONSTANT(FLAG_DISABLE_SPECULAR_OCCLUSION);
+	BIND_ENUM_CONSTANT(FLAG_DISABLE_SPECULAR_AA);
+	BIND_ENUM_CONSTANT(FLAG_OVERRIDE_SPECULAR_AA);
 	BIND_ENUM_CONSTANT(FLAG_USE_Z_CLIP_SCALE);
 	BIND_ENUM_CONSTANT(FLAG_USE_FOV_OVERRIDE);
 	BIND_ENUM_CONSTANT(FLAG_MAX);
@@ -4032,6 +4090,8 @@ BaseMaterial3D::BaseMaterial3D(bool p_orm) :
 
 	set_z_clip_scale(1.0);
 	set_fov_override(75.0);
+	set_specular_aa_variance(0.25f);
+	set_specular_aa_threshold(0.18f);
 
 	set_stencil_mode(STENCIL_MODE_DISABLED);
 
