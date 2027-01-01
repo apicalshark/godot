@@ -103,6 +103,22 @@ flowchart LR
   - Confirm bloom preserves highlight contrast without washing dark regions.
   - Confirm CA (if enabled) runs strictly post-AA.
 
+### 0.6 Add multiscattering diffuse BRDF modes (`CHAN`, `HAMMON`, `EON`)
+- **Priority:** P1 | **Effort:** S–M | **Risk:** Low | **Depends on:** —
+- **Knowledge bank:** `atlas/shading/pbr-filtering.md`, `vault/derivations/pbr_perceptual_response.md#L143-L167`
+- **Current Godot state:**
+  - `servers/rendering/renderer_rd/shaders/scene_forward_lights_inc.glsl:55-59` **already implements** Hammon (2017) fast Smith–GGX visibility (`V_GGX`). No change needed for visibility.
+  - `scene_forward_lights_inc.glsl:223-242` only supports `DIFFUSE_LAMBERT` (default), `DIFFUSE_LAMBERT_WRAP`, `DIFFUSE_TOON`, and `DIFFUSE_BURLEY`.
+  - `scene/resources/material.h:286,608`, `scene/resources/material.cpp:807,3924`, `scene_shader_forward_clustered.cpp:888`, and `scene_shader_forward_mobile.cpp:823` wire `DiffuseMode` and `render_mode_defines`.
+- **Tasks:**
+  - [ ] Add `DIFFUSE_CHAN` (`diffuse_chan`), `DIFFUSE_HAMMON` (`diffuse_hammon`), and `DIFFUSE_EON` (`diffuse_eon`) to `BaseMaterial3D::DiffuseMode`, `render_mode_defines` (Forward+ and Mobile), and `scene_forward_lights_inc.glsl`.
+  - [ ] Implement Chan (2018) multiscattering diffuse + grazing retroreflective bump `f_b` (UE5 Substrate opaque slab baseline).
+  - [ ] Implement Hammon (2017) GGX+Smith diffuse matched to the primary specular microsurface.
+  - [ ] Implement EON (2025) Fujii Oren–Nayar + analytical multiple-scattering compensation `f_ms` using directional albedos `E_F` / `E_F_avg`.
+- **Verification:**
+  - White-furnace test across roughness `0.0–1.0` confirms energy conservation (`<= 1.0`, no high-roughness darkening for EON/Chan).
+  - Compare grazing retroreflection against Burley/Lambert on rough dielectric swatches.
+
 ---
 
 ## Phase 1 — Moderate Engine Enhancements (Forward+ / Storage / Importers)
@@ -363,7 +379,7 @@ flowchart LR
 
 | Subsystem | Items | Mechanism | Hook / Flags |
 | :--- | :--- | :--- | :--- |
-| **Material BRDFs** | Automotive car paint (Beer-Lambert, Belcour 2/3-lobe, orange peel, flakes/glints), dual-lobe skin, Chiang `R/TT/TRT/TRRT+` hair BCSDF, Snell eye, KSK diffuse, Charlie sheen, Ashikhmin velvet, thin-film iridescence (`<= 1 um`), exact Fresnel/TIR/BTDF, slope-space `(x/z, y/z, 1)` detail normals, wet porosity/puddles/ripples/streaks | `SHADER_SPATIAL` (`fragment` / `light`) | Per-material shader override |
+| **Material BRDFs** | Automotive car paint (Beer-Lambert, Belcour 2/3-lobe, orange peel, flakes/glints), dual-lobe skin, Chiang `R/TT/TRT/TRRT+` hair BCSDF, Snell eye, KSK diffuse, Chan (2018) / Hammon (2017) / EON (2025) diffuse (per-material override), Charlie sheen, Ashikhmin velvet, thin-film iridescence (`<= 1 um`), exact Fresnel/TIR/BTDF, slope-space `(x/z, y/z, 1)` detail normals, wet porosity/puddles/ripples/streaks | `SHADER_SPATIAL` (`fragment` / `light`) | Per-material shader override |
 | **Sky / Fog / Math** | Analytic solar disk, volumetric clouds, local fog volumes, Monte Carlo / MIS / QMC helpers, tight cutouts, ordered-dither LODs, oblique near-plane / frustum-extraction math | `SHADER_SKY` / `SHADER_FOG` / GDScript / C# | Standard scene resources |
 | **Asset Pipeline** | Coverage-preserving alpha-mip generator (premultiply/dilate RGB), Texture Sets packer | EditorImportPlugin | Offline import |
 | **Adaptive Control** | Closed-loop DRS hysteresis (`Viewport.scaling_3d_scale`), VR 3-rule quality ladder (1.4× cap), amortized 1–2 face/frame cubemap scheduler, geometry clipmaps, headlight volumetric cones | GDScript / C# Addon | Runtime node/controller |
