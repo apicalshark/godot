@@ -80,9 +80,13 @@ void SceneShaderForwardClustered::ShaderData::set_code(const String &p_code) {
 	uses_transmittance = false;
 	uses_backlight = false;
 	uses_clearcoat = false;
+	uses_rim = false;
 	uses_lambert_wrap = false;
+	uses_diffuse_toon = false;
+	uses_specular_toon = false;
 	uses_custom_light = false;
 	uses_vertex_lighting = false;
+	uses_light_vertex = false;
 	uses_time = false;
 	writes_modelview_or_projection = false;
 	uses_world_coordinates = false;
@@ -127,6 +131,8 @@ void SceneShaderForwardClustered::ShaderData::set_code(const String &p_code) {
 	actions.render_mode_flags["particle_trails"] = &uses_particle_trails;
 	actions.render_mode_flags["world_vertex_coords"] = &uses_world_coordinates;
 	actions.render_mode_flags["diffuse_lambert_wrap"] = &uses_lambert_wrap;
+	actions.render_mode_flags["diffuse_toon"] = &uses_diffuse_toon;
+	actions.render_mode_flags["specular_toon"] = &uses_specular_toon;
 	actions.render_mode_flags["vertex_lighting"] = &uses_vertex_lighting;
 
 	actions.usage_flag_pointers["ALPHA"] = &uses_alpha;
@@ -141,6 +147,9 @@ void SceneShaderForwardClustered::ShaderData::set_code(const String &p_code) {
 	actions.usage_flag_pointers["BACKLIGHT"] = &uses_backlight;
 	actions.usage_flag_pointers["CLEARCOAT"] = &uses_clearcoat;
 	actions.usage_flag_pointers["CLEARCOAT_ROUGHNESS"] = &uses_clearcoat;
+	actions.usage_flag_pointers["RIM"] = &uses_rim;
+	actions.usage_flag_pointers["RIM_TINT"] = &uses_rim;
+	actions.usage_flag_pointers["LIGHT_VERTEX"] = &uses_light_vertex;
 
 	actions.usage_flag_pointers["DISCARD"] = &uses_discard;
 	actions.usage_flag_pointers["TIME"] = &uses_time;

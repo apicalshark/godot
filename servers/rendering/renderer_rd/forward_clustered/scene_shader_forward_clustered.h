@@ -263,9 +263,13 @@ public:
 		bool uses_transmittance = false;
 		bool uses_backlight = false;
 		bool uses_clearcoat = false;
+		bool uses_rim = false;
 		bool uses_lambert_wrap = false;
+		bool uses_diffuse_toon = false;
+		bool uses_specular_toon = false;
 		bool uses_custom_light = false;
 		bool uses_vertex_lighting = false;
+		bool uses_light_vertex = false;
 		bool uses_screen_texture = false;
 		bool uses_depth_texture = false;
 		bool uses_normal_texture = false;

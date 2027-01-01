@@ -282,7 +282,7 @@ public:
 
 	void begin(const Transform3D &p_view_transform, const Projection &p_cam_projection, bool p_flip_y);
 
-	_FORCE_INLINE_ void add_light(LightType p_type, const Transform3D &p_transform, float p_radius, float p_spot_aperture, const Vector2 &p_area_size) {
+	_FORCE_INLINE_ void add_light(LightType p_type, const Transform3D &p_transform, float p_radius, float p_spot_aperture, const Vector2 &p_area_size, float p_light_size = 0.0f) {
 		ElementType elem_type = ELEMENT_TYPE_OMNI_LIGHT;
 		if (p_type == LIGHT_TYPE_SPOT) {
 			elem_type = ELEMENT_TYPE_SPOT_LIGHT;
@@ -315,7 +315,7 @@ public:
 			e.dir_cos_or_axis_x[2] = 0.0f;
 			e.dir_cos_or_axis_x[3] = 0.0f;
 			e.sin_or_axis_y[0] = 0.0f;
-			e.sin_or_axis_y[1] = 0.0f;
+			e.sin_or_axis_y[1] = MAX(0.0f, p_light_size);
 			e.sin_or_axis_y[2] = 0.0f;
 			e.sin_or_axis_y[3] = 0.0f;
 			e.axis_z_ext_z[0] = 0.0f;
@@ -343,7 +343,7 @@ public:
 			e.dir_cos_or_axis_x[3] = cos_a;
 
 			e.sin_or_axis_y[0] = sin_a;
-			e.sin_or_axis_y[1] = 0.0f;
+			e.sin_or_axis_y[1] = MAX(0.0f, p_light_size);
 			e.sin_or_axis_y[2] = 0.0f;
 			e.sin_or_axis_y[3] = 0.0f;
 

@@ -21,7 +21,8 @@ struct ClusterRenderElement {
 	// Spot: xyz = view-space unit direction, w = cos(half_angle)
 	// OBB:  xyz = view-space unit axis X, w = half_extent.x
 	vec4 dir_cos_or_axis_x;
-	// Spot: x = sin(half_angle), yzw = unused
+	// Omni: y = soft-shadow light size, xzw = unused
+	// Spot: x = sin(half_angle), y = soft-shadow light size, zw = unused
 	// OBB:  xyz = view-space unit axis Y, w = half_extent.y
 	vec4 sin_or_axis_y;
 	// Spot: unused

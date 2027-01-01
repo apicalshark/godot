@@ -157,7 +157,16 @@ TEST_CASE("[ClusterBuilder] 54-bin normal quantization and conservative normal-c
 	// An area light genuinely far behind the wall (e.g. centered at z = -30, ext = (2, 2, 1), bound_radius = 3) must still be culled.
 	CHECK(ClusterBuilderRD::test_light_behind_normal_cone(Vector3(0.0f, 0.0f, -30.0f), 1.0f, 3.0f, wall_pt, wall_pt, Vector3(0.0f, 0.0f, 1.0f), 0.5f));
 
-	// Seeded deterministic Monte Carlo conservativeness check for point and area lights (0 false negatives).
+	// Soft-shadow omni/spot light counterexample: size = 1.0, light_length = 1.0, dot(N, L) = -0.2, tight cone sin_half_angle = 0.0.
+	// Shading computes A = 1 - 1/sqrt(1 + (1/1)^2) = 0.2929, NdotL = A + dot(N, L) = +0.0929 > 0 (lit).
+	// Passing light_size as proj_bias guarantees it is NOT culled, while a light far behind (z = -15) is still culled.
+	{
+		const Vector3 soft_light_pos = wall_pt + Vector3(Math::sqrt(1.0f - 0.04f), 0.0f, -0.2f);
+		CHECK_FALSE(ClusterBuilderRD::test_light_behind_normal_cone(soft_light_pos, 1.0f, 0.0f, wall_pt, wall_pt, Vector3(0.0f, 0.0f, 1.0f), 0.0f));
+		CHECK(ClusterBuilderRD::test_light_behind_normal_cone(Vector3(0.0f, 0.0f, -15.0f), 1.0f, 0.0f, wall_pt, wall_pt, Vector3(0.0f, 0.0f, 1.0f), 0.0f));
+	}
+
+	// Seeded deterministic Monte Carlo conservativeness check (10,000 trials) for point, soft-shadow, and rotated area lights (0 false negatives).
 	uint32_t rng_state = 0x12345678u;
 	auto next_f = [&rng_state]() -> float {
 		rng_state = rng_state * 1664525u + 1013904223u;
@@ -168,7 +177,9 @@ TEST_CASE("[ClusterBuilder] 54-bin normal quantization and conservative normal-c
 	};
 
 	uint32_t point_culled = 0;
-	for (int trial = 0; trial < 2000; trial++) {
+	uint32_t soft_culled = 0;
+	uint32_t area_culled = 0;
+	for (int trial = 0; trial < 10000; trial++) {
 		Vector3 n(next_range(-1.0f, 1.0f), next_range(-1.0f, 1.0f), next_range(-1.0f, 1.0f));
 		if (n.length_squared() < 1e-4f) {
 			continue;
@@ -193,23 +204,52 @@ TEST_CASE("[ClusterBuilder] 54-bin normal quantization and conservative normal-c
 			CHECK(n.dot(light_pos - p) <= 1e-4f);
 		}
 
-		// Area light OBB test (axis-aligned or rotated extents).
+		// Soft-shadow omni/spot light test (size > 0 passed as proj_bias).
+		float light_size = next_range(0.05f, 3.0f);
+		if (ClusterBuilderRD::test_light_behind_normal_cone(light_pos, light_size, 0.0f, c_min, c_max, axis, sin_ha)) {
+			soft_culled++;
+			Vector3 rel = light_pos - p;
+			float d = rel.length();
+			if (d > 1e-5f) {
+				float t = light_size / MAX(0.001f, d);
+				float a = MAX(1.0f - 1.0f / Math::sqrt(1.0f + t * t), 0.0f);
+				CHECK(a + n.dot(rel / d) <= 1e-4f);
+			}
+		}
+
+		// Rotated area light OBB test (random orthonormal basis).
+		Vector3 ax(next_range(-1.0f, 1.0f), next_range(-1.0f, 1.0f), next_range(-1.0f, 1.0f));
+		Vector3 tmp(next_range(-1.0f, 1.0f), next_range(-1.0f, 1.0f), next_range(-1.0f, 1.0f));
+		if (ax.length_squared() < 1e-4f || tmp.length_squared() < 1e-4f) {
+			continue;
+		}
+		ax.normalize();
+		Vector3 az = ax.cross(tmp);
+		if (az.length_squared() < 1e-4f) {
+			continue;
+		}
+		az.normalize();
+		Vector3 ay = az.cross(ax);
+
 		Vector3 ext(next_range(0.2f, 6.0f), next_range(0.2f, 6.0f), next_range(0.1f, 2.0f));
-		float proj_bias = Math::abs(axis.x) * ext.x + Math::abs(axis.y) * ext.y + Math::abs(axis.z) * ext.z;
+		float proj_bias = Math::abs(ax.dot(axis)) * ext.x + Math::abs(ay.dot(axis)) * ext.y + Math::abs(az.dot(axis)) * ext.z;
 		float dist_bias = ext.length();
 		if (ClusterBuilderRD::test_light_behind_normal_cone(light_pos, proj_bias, dist_bias, c_min, c_max, axis, sin_ha)) {
-			// Every OBB corner q must have dot(n, q - p) <= 0.
+			area_culled++;
+			// Every rotated OBB corner q must have dot(n, q - p) <= 0.
 			for (int cx = -1; cx <= 1; cx += 2) {
 				for (int cy = -1; cy <= 1; cy += 2) {
 					for (int cz = -1; cz <= 1; cz += 2) {
-						Vector3 q = light_pos + Vector3(cx * ext.x, cy * ext.y, cz * ext.z);
+						Vector3 q = light_pos + ax * (cx * ext.x) + ay * (cy * ext.y) + az * (cz * ext.z);
 						CHECK(n.dot(q - p) <= 1e-4f);
 					}
 				}
 			}
 		}
 	}
-	CHECK(point_culled > 100u);
+	CHECK(point_culled > 500u);
+	CHECK(soft_culled > 200u);
+	CHECK(area_culled > 50u);
 }
 
 TEST_CASE("[ClusterBuilder] Analytic spotlight spherical-sector cone culling across all apertures") {
