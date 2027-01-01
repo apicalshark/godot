@@ -890,6 +890,9 @@ void SceneShaderForwardClustered::init(const String p_defines) {
 
 		if (!force_lambert) {
 			actions.render_mode_defines["diffuse_burley"] = "#define DIFFUSE_BURLEY\n";
+			actions.render_mode_defines["diffuse_chan"] = "#define DIFFUSE_CHAN\n";
+			actions.render_mode_defines["diffuse_hammon"] = "#define DIFFUSE_HAMMON\n";
+			actions.render_mode_defines["diffuse_eon"] = "#define DIFFUSE_EON\n";
 		}
 
 		actions.render_mode_defines["diffuse_lambert_wrap"] = "#define DIFFUSE_LAMBERT_WRAP\n";
