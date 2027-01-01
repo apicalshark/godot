@@ -2447,14 +2447,20 @@ Error Image::generate_mipmap_roughness(RoughnessChannel p_roughness_channel, con
 				}
 
 				float r = vec.length();
-				float variance = 0.0f;
+				float filtered_variance = 0.0f;
 				if (r < 1.0f - 1e-6f) {
 					float r2 = r * r;
 					float kappa = (3.0f * r - r * r2) / MAX(1e-6f, 1.0f - r2);
-					variance = (kappa > 1e-6f) ? (0.25f / kappa) : threshold2;
+					if (kappa > 1e-6f) {
+						// vMF concentration kappa maps to squared linear GGX variance 2 / kappa
+						// (matching Toksvig 2005 in alpha^2 space).
+						filtered_variance = MIN(p_strength * (2.0f / kappa), threshold2);
+					} else {
+						filtered_variance = threshold2;
+					}
 				}
 
-				if (variance <= 0.0f) {
+				if (filtered_variance <= 0.0f) {
 					continue;
 				}
 
@@ -2484,7 +2490,7 @@ Error Image::generate_mipmap_roughness(RoughnessChannel p_roughness_channel, con
 				// Convert perceptual roughness to linear GGX alpha = r^2, add clamped Toksvig variance
 				// in squared linear roughness space (alpha^2), and convert back to perceptual roughness.
 				float alpha = roughness * roughness;
-				float filtered_alpha2 = MIN(1.0f, alpha * alpha + MIN(p_strength * variance, threshold2));
+				float filtered_alpha2 = MIN(1.0f, alpha * alpha + filtered_variance);
 				roughness = Math::sqrt(Math::sqrt(filtered_alpha2));
 
 				switch (p_roughness_channel) {

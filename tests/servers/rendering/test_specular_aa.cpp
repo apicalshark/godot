@@ -35,17 +35,16 @@ TEST_FORCE_LINK(test_specular_aa)
 #include "core/config/project_settings.h"
 #include "core/math/vector3.h"
 #include "scene/resources/material.h"
+#include "servers/rendering/shader_compiler.h"
 #include "servers/rendering/shader_types.h"
 
 namespace TestSpecularAA {
 
-// Matches Forward+ and Mobile shader NDF variance filtering in squared linear GGX roughness space
-// with unit-disk orthographic projection of normal derivatives.
-static float filter_ndf_roughness(float p_roughness, const Vector3 &p_normal, const Vector3 &p_dndu, const Vector3 &p_dndv, float p_amount, float p_limit, bool p_less_conservative) {
-	Vector3 dndu = p_dndu - p_normal * p_dndu.dot(p_normal);
-	Vector3 dndv = p_dndv - p_normal * p_dndv.dot(p_normal);
+// Reference math matching Forward+ and Mobile shader isotropic normal-derivative NDF filtering
+// in squared linear GGX roughness space (alpha^2).
+static float filter_ndf_roughness(float p_roughness, const Vector3 &p_dndu, const Vector3 &p_dndv, float p_amount, float p_limit, bool p_less_conservative) {
 	float factor = p_less_conservative ? 1.0f : 2.0f;
-	float variance = p_amount * (dndu.dot(dndu) + dndv.dot(dndv));
+	float variance = p_amount * (p_dndu.dot(p_dndu) + p_dndv.dot(p_dndv));
 	float kernel_roughness2 = MIN(factor * variance, p_limit);
 	if (kernel_roughness2 > 0.0f) {
 		float alpha_lin = p_roughness * p_roughness;
@@ -55,12 +54,11 @@ static float filter_ndf_roughness(float p_roughness, const Vector3 &p_normal, co
 	return p_roughness;
 }
 
-static float filter_clearcoat_roughness(float p_cc_roughness, const Vector3 &p_geo_normal, const Vector3 &p_dndu, const Vector3 &p_dndv, float p_amount, float p_limit, bool p_less_conservative) {
-	Vector3 dndu = p_dndu - p_geo_normal * p_dndu.dot(p_geo_normal);
-	Vector3 dndv = p_dndv - p_geo_normal * p_dndv.dot(p_geo_normal);
+static float filter_clearcoat_roughness(float p_cc_roughness, const Vector3 &p_dndu, const Vector3 &p_dndv, float p_amount, float p_limit, bool p_less_conservative) {
 	float factor = p_less_conservative ? 1.0f : 2.0f;
-	float variance = p_amount * (dndu.dot(dndu) + dndv.dot(dndv));
-	float kernel_roughness2 = MIN(factor * variance, p_limit);
+	float variance = p_amount * (p_dndu.dot(p_dndu) + p_dndv.dot(p_dndv));
+	float cc_limit = p_limit * 0.01f;
+	float kernel_roughness2 = MIN(factor * variance, cc_limit);
 	if (kernel_roughness2 > 0.0f) {
 		float cc_alpha = Math::lerp(0.001f, 0.1f, p_cc_roughness);
 		float cc_filtered_alpha = Math::sqrt(MIN(0.01f, cc_alpha * cc_alpha + kernel_roughness2));
@@ -79,34 +77,35 @@ static float eval_d_ggx(float p_ndoth, float p_roughness) {
 
 TEST_CASE("[SpecularAA] Flat plane grazing invariance") {
 	// Flat plane has zero screen-space normal derivatives regardless of view/grazing angle.
-	const Vector3 flat_n(0.0f, 1.0f, 0.0f);
 	const Vector3 zero_dn(0.0f, 0.0f, 0.0f);
 
 	for (float base_r : { 0.0f, 0.05f, 0.1f, 0.25f, 0.5f, 1.0f }) {
-		float r_eq4 = filter_ndf_roughness(base_r, flat_n, zero_dn, zero_dn, 0.25f, 0.18f, false);
-		float r_eq5 = filter_ndf_roughness(base_r, flat_n, zero_dn, zero_dn, 0.25f, 0.18f, true);
+		float r_eq4 = filter_ndf_roughness(base_r, zero_dn, zero_dn, 0.25f, 0.18f, false);
+		float r_eq5 = filter_ndf_roughness(base_r, zero_dn, zero_dn, 0.25f, 0.18f, true);
 		CHECK_MESSAGE(r_eq4 == base_r, "Flat plane must have exact zero roughness inflation in Eq. 4 mode.");
 		CHECK_MESSAGE(r_eq5 == base_r, "Flat plane must have exact zero roughness inflation in Eq. 5 mode.");
 	}
 }
 
-TEST_CASE("[SpecularAA] Unit-disk projection bounds grazing variance and Eq. 4 vs Eq. 5") {
-	// Low-roughness surface (alpha = 0.01 -> perceptual roughness = 0.1) with steep curvature.
+TEST_CASE("[SpecularAA] Monotonic variance beyond 90 degrees and Eq. 4 vs Eq. 5") {
 	const float base_r = 0.1f;
-	const Vector3 n = Vector3(0.0f, 0.0f, 1.0f);
-	// Large finite difference between grazing/steep neighboring normals (angle ~ 85 deg).
-	const Vector3 n_neighbor = Vector3(Math::sin(1.48f), 0.0f, Math::cos(1.48f)).normalized();
-	const Vector3 dn = n_neighbor - n;
+	const Vector3 n(0.0f, 0.0f, 1.0f);
 
-	// Unit-disk orthographic projection removes radial component along n, keeping ||dn_disk||^2 <= 1.0.
-	const Vector3 dn_disk = dn - n * dn.dot(n);
-	CHECK(dn_disk.length_squared() <= 1.0f + 1e-5f);
-	CHECK(dn_disk.length_squared() < dn.length_squared());
+	// Direct unit-sphere normal differences remain monotonic for theta > 90 deg (no tangent-plane collapse).
+	const Vector3 n_90 = Vector3(1.0f, 0.0f, 0.0f);
+	const Vector3 n_150 = Vector3(Math::sin(2.618f), 0.0f, Math::cos(2.618f)).normalized();
+	const Vector3 n_180 = Vector3(0.0f, 0.0f, -1.0f);
+	const float d90_sq = (n_90 - n).length_squared();
+	const float d150_sq = (n_150 - n).length_squared();
+	const float d180_sq = (n_180 - n).length_squared();
+	CHECK(d150_sq > d90_sq);
+	CHECK(d180_sq > d150_sq);
+	CHECK(Math::is_equal_approx(d180_sq, 4.0f, 1e-5f));
 
 	// Filter in Eq. 4 (2*sigma^2) vs Eq. 5 (1*sigma^2) using unclamped small variance.
 	const Vector3 small_dn(0.2f, 0.0f, 0.0f);
-	float r_eq4 = filter_ndf_roughness(base_r, n, small_dn, Vector3(), 0.25f, 0.18f, false);
-	float r_eq5 = filter_ndf_roughness(base_r, n, small_dn, Vector3(), 0.25f, 0.18f, true);
+	float r_eq4 = filter_ndf_roughness(base_r, small_dn, Vector3(), 0.25f, 0.18f, false);
+	float r_eq5 = filter_ndf_roughness(base_r, small_dn, Vector3(), 0.25f, 0.18f, true);
 	CHECK(r_eq5 > base_r);
 	CHECK(r_eq4 > r_eq5);
 
@@ -118,21 +117,22 @@ TEST_CASE("[SpecularAA] Unit-disk projection bounds grazing variance and Eq. 4 v
 	CHECK(Math::is_equal_approx(r_eq4, Math::sqrt(Math::sqrt(expected_alpha2_eq4)), 1e-5f));
 }
 
-TEST_CASE("[SpecularAA] Clearcoat filters from vertex normal independently of normal map") {
-	const Vector3 flat_vertex_n(0.0f, 1.0f, 0.0f);
+TEST_CASE("[SpecularAA] Clearcoat filters from vertex normal without premature saturation") {
 	const Vector3 zero_dn(0.0f, 0.0f, 0.0f);
 	const Vector3 bumpy_dn(0.4f, 0.0f, 0.3f);
 
 	// Flat geometry with bumpy normal map: base roughness increases, clearcoat_roughness stays exact.
-	float base_filtered = filter_ndf_roughness(0.15f, flat_vertex_n, bumpy_dn, zero_dn, 0.25f, 0.18f, false);
-	float cc_flat = filter_clearcoat_roughness(0.1f, flat_vertex_n, zero_dn, zero_dn, 0.25f, 0.18f, false);
+	float base_filtered = filter_ndf_roughness(0.15f, bumpy_dn, zero_dn, 0.25f, 0.18f, false);
+	float cc_flat = filter_clearcoat_roughness(0.1f, zero_dn, zero_dn, 0.25f, 0.18f, false);
 	CHECK(base_filtered > 0.15f);
 	CHECK(cc_flat == 0.1f);
 
-	// Curved geometry: clearcoat_roughness increases monotonically and stays in [0, 1].
-	float cc_curved = filter_clearcoat_roughness(0.1f, flat_vertex_n, Vector3(0.08f, 0.0f, 0.0f), zero_dn, 0.25f, 0.18f, false);
-	CHECK(cc_curved > 0.1f);
-	CHECK(cc_curved <= 1.0f);
+	// Moderate curvature (~8 deg normal delta -> ||dn||^2 ~ 0.02): scaled cc_limit = saa_limit * 0.01
+	// prevents immediate saturation to 1.0 under default saa_limit = 0.18.
+	const Vector3 moderate_dn(0.14f, 0.0f, 0.0f);
+	float cc_moderate = filter_clearcoat_roughness(0.0f, moderate_dn, zero_dn, 0.25f, 0.18f, false);
+	CHECK(cc_moderate > 0.0f);
+	CHECK(cc_moderate < 0.5f);
 }
 
 TEST_CASE("[SpecularAA] Reduced temporal pixel variance on high-frequency normal-mapped mesh in motion") {
@@ -161,7 +161,7 @@ TEST_CASE("[SpecularAA] Reduced temporal pixel variance on high-frequency normal
 
 		float ndoth = MAX(0.0f, n.dot(half_vec));
 		float d_unfiltered = eval_d_ggx(ndoth, base_roughness);
-		float r_filtered = filter_ndf_roughness(base_roughness, n, dndu, dndv, 0.25f, 0.18f, false);
+		float r_filtered = filter_ndf_roughness(base_roughness, dndu, dndv, 0.25f, 0.18f, false);
 		float d_filtered = eval_d_ggx(ndoth, r_filtered);
 
 		sum_unfiltered += d_unfiltered;
@@ -178,7 +178,7 @@ TEST_CASE("[SpecularAA] Reduced temporal pixel variance on high-frequency normal
 	CHECK_MESSAGE(var_f < var_u * 0.25, "Screen-space NDF filtering must substantially reduce temporal specular variance on moving high-frequency normal maps.");
 }
 
-TEST_CASE("[SpecularAA] Shader types, ProjectSettings, and BaseMaterial3D controls") {
+TEST_CASE("[SpecularAA] Shader types, ShaderCompiler, ProjectSettings, and BaseMaterial3D controls") {
 	// Verify spatial shader built-ins and render mode.
 	ShaderTypes *st = ShaderTypes::get_singleton();
 	REQUIRE(st != nullptr);
@@ -196,11 +196,52 @@ TEST_CASE("[SpecularAA] Shader types, ProjectSettings, and BaseMaterial3D contro
 	}
 	CHECK(found_mode);
 
+	// Verify ShaderCompiler compiles spatial shaders using the new render mode and built-ins.
+	{
+		ShaderCompiler::DefaultIdentifierActions default_actions;
+		default_actions.render_mode_defines["specular_aa_disabled"] = "#define SPECULAR_AA_DISABLED\n";
+		default_actions.renames["SPECULAR_AA_VARIANCE"] = "specular_aa_variance";
+		default_actions.renames["SPECULAR_AA_THRESHOLD"] = "specular_aa_threshold";
+		default_actions.usage_defines["SPECULAR_AA_VARIANCE"] = "#define SPECULAR_AA_VARIANCE_USED\n";
+		default_actions.usage_defines["SPECULAR_AA_THRESHOLD"] = "#define SPECULAR_AA_THRESHOLD_USED\n";
+
+		ShaderCompiler compiler;
+		compiler.initialize(default_actions);
+
+		ShaderCompiler::IdentifierActions actions;
+		ShaderCompiler::GeneratedCode gen_code;
+		const String shader_override =
+				"shader_type spatial;\n"
+				"void fragment() {\n"
+				"	SPECULAR_AA_VARIANCE = 0.5;\n"
+				"	SPECULAR_AA_THRESHOLD = 0.12;\n"
+				"}\n";
+		CHECK(compiler.compile(RSE::SHADER_SPATIAL, shader_override, &actions, "", gen_code) == OK);
+		CHECK(gen_code.defines.has("#define SPECULAR_AA_VARIANCE_USED\n"));
+		CHECK(gen_code.defines.has("#define SPECULAR_AA_THRESHOLD_USED\n"));
+
+		ShaderCompiler::GeneratedCode gen_disabled;
+		const String shader_disabled =
+				"shader_type spatial;\n"
+				"render_mode specular_aa_disabled;\n"
+				"void fragment() {\n"
+				"	ROUGHNESS = 0.2;\n"
+				"}\n";
+		CHECK(compiler.compile(RSE::SHADER_SPATIAL, shader_disabled, &actions, "", gen_disabled) == OK);
+		CHECK(gen_disabled.defines.has("#define SPECULAR_AA_DISABLED\n"));
+	}
+
 	// Verify ProjectSettings registration.
 	ProjectSettings *ps = ProjectSettings::get_singleton();
 	REQUIRE(ps != nullptr);
 	CHECK(ps->has_setting("rendering/anti_aliasing/screen_space_roughness_limiter/mode"));
 	CHECK(int(ps->get_setting("rendering/anti_aliasing/screen_space_roughness_limiter/mode")) == 0);
+
+	// Verify BaseMaterial3D::Flags enum compatibility (existing enum values must not shift).
+	CHECK(int(BaseMaterial3D::FLAG_USE_Z_CLIP_SCALE) == 23);
+	CHECK(int(BaseMaterial3D::FLAG_USE_FOV_OVERRIDE) == 24);
+	CHECK(int(BaseMaterial3D::FLAG_DISABLE_SPECULAR_AA) == 25);
+	CHECK(int(BaseMaterial3D::FLAG_OVERRIDE_SPECULAR_AA) == 26);
 
 	// Verify BaseMaterial3D per-material controls.
 	Ref<StandardMaterial3D> mat = memnew(StandardMaterial3D);

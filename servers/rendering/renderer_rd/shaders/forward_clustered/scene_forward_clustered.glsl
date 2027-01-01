@@ -1668,12 +1668,10 @@ void fragment_shader(in SceneData scene_data) {
 	if (bool(scene_data.flags & SCENE_DATA_FLAGS_USE_ROUGHNESS_LIMITER)) {
 		// Tokuyoshi & Kaplanyan (2019), "Improved Geometric Specular Antialiasing":
 		// https://www.jp.square-enix.com/tech/library/pdf/ImprovedGeometricSpecularAA.pdf
-		// Filter in squared linear GGX roughness space (alpha = roughness^2) with unit-disk
-		// orthographic projection of normal derivatives to bound grazing error (det J <= 1).
+		// Filter isotropic unit-sphere normal derivatives directly in squared linear GGX
+		// roughness space (alpha = roughness^2).
 		vec3 dndu = dFdx(normal);
 		vec3 dndv = dFdy(normal);
-		dndu -= normal * dot(dndu, normal);
-		dndv -= normal * dot(dndv, normal);
 
 #ifdef SPECULAR_AA_VARIANCE_USED
 		float saa_amount = max(0.0, specular_aa_variance);
@@ -1704,12 +1702,13 @@ void fragment_shader(in SceneData scene_data) {
 
 #ifdef LIGHT_CLEARCOAT_USED
 		// Filter clearcoat roughness using vertex-normal (geo_normal) derivatives so base normal maps are unaffected.
+		// Godot maps clearcoat_roughness in [0, 1] to cc_alpha in [0.001, 0.1] (cc_alpha^2 <= 0.01),
+		// so scale saa_limit proportionally to the clearcoat cc_alpha^2 domain to avoid immediate saturation.
 		vec3 cc_dndu = dFdx(geo_normal);
 		vec3 cc_dndv = dFdy(geo_normal);
-		cc_dndu -= geo_normal * dot(cc_dndu, geo_normal);
-		cc_dndv -= geo_normal * dot(cc_dndv, geo_normal);
 		float cc_variance = saa_amount * (dot(cc_dndu, cc_dndu) + dot(cc_dndv, cc_dndv));
-		float cc_kernel_roughness2 = min(saa_factor * cc_variance, saa_limit);
+		float cc_limit = saa_limit * 0.01;
+		float cc_kernel_roughness2 = min(saa_factor * cc_variance, cc_limit);
 		if (cc_kernel_roughness2 > 0.0) {
 			float cc_alpha = mix(0.001, 0.1, clearcoat_roughness);
 			float cc_filtered_alpha = sqrt(min(0.01, cc_alpha * cc_alpha + cc_kernel_roughness2));

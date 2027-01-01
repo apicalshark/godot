@@ -1578,8 +1578,6 @@ void main() {
 		vec3 dn = vec3(normal);
 		vec3 dndu = dFdx(dn);
 		vec3 dndv = dFdy(dn);
-		dndu -= dn * dot(dndu, dn);
-		dndv -= dn * dot(dndv, dn);
 
 #ifdef SPECULAR_AA_VARIANCE_USED
 		float saa_amount = max(0.0, specular_aa_variance_highp);
@@ -1600,18 +1598,19 @@ void main() {
 			float r_fp32 = float(roughness);
 			float alpha_lin = r_fp32 * r_fp32;
 			float filtered_alpha2 = min(1.0, alpha_lin * alpha_lin + kernel_roughness2);
-			roughness = half(max(sqrt(sqrt(filtered_alpha2)), 0.045));
+			roughness = half(sqrt(sqrt(filtered_alpha2)));
 		}
 
 #ifdef LIGHT_CLEARCOAT_USED
 		// Filter clearcoat roughness using vertex-normal (geo_normal) derivatives so base normal maps are unaffected.
+		// Godot maps clearcoat_roughness in [0, 1] to cc_alpha in [0.001, 0.1] (cc_alpha^2 <= 0.01),
+		// so scale saa_limit proportionally to the clearcoat cc_alpha^2 domain to avoid immediate saturation.
 		vec3 cc_dn = vec3(geo_normal);
 		vec3 cc_dndu = dFdx(cc_dn);
 		vec3 cc_dndv = dFdy(cc_dn);
-		cc_dndu -= cc_dn * dot(cc_dndu, cc_dn);
-		cc_dndv -= cc_dn * dot(cc_dndv, cc_dn);
 		float cc_variance = saa_amount * (dot(cc_dndu, cc_dndu) + dot(cc_dndv, cc_dndv));
-		float cc_kernel_roughness2 = min(saa_factor * cc_variance, saa_limit);
+		float cc_limit = saa_limit * 0.01;
+		float cc_kernel_roughness2 = min(saa_factor * cc_variance, cc_limit);
 		if (cc_kernel_roughness2 > 0.0) {
 			float cc_alpha = mix(0.001, 0.1, float(clearcoat_roughness));
 			float cc_filtered_alpha = sqrt(min(0.01, cc_alpha * cc_alpha + cc_kernel_roughness2));

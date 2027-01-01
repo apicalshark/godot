@@ -195,6 +195,9 @@
 		<member name="disable_receive_shadows" type="bool" setter="set_flag" getter="get_flag" default="false">
 			If [code]true[/code], the object receives no shadow that would otherwise be cast onto it.
 		</member>
+		<member name="disable_specular_aa" type="bool" setter="set_flag" getter="get_flag" default="false">
+			If [code]true[/code], disables screen-space specular antialiasing (roughness limiting) for this material.
+		</member>
 		<member name="disable_specular_occlusion" type="bool" setter="set_flag" getter="get_flag" default="false">
 			If [code]true[/code], disables specular occlusion even if [member ProjectSettings.rendering/reflections/specular_occlusion/enabled] is [code]false[/code].
 		</member>
@@ -380,6 +383,16 @@
 		</member>
 		<member name="shadow_to_opacity" type="bool" setter="set_flag" getter="get_flag" default="false">
 			If [code]true[/code], enables the "shadow to opacity" render mode where lighting modifies the alpha so shadowed areas are opaque and non-shadowed areas are transparent. Useful for overlaying shadows onto a camera feed in AR.
+		</member>
+		<member name="specular_aa_override" type="bool" setter="set_flag" getter="get_flag" default="false">
+			If [code]true[/code], overrides the global screen-space roughness limiter variance and threshold with [member specular_aa_variance] and [member specular_aa_threshold].
+			[b]Note:[/b] Has no effect when [member ProjectSettings.rendering/anti_aliasing/screen_space_roughness_limiter/enabled] is [code]false[/code] or [member disable_specular_aa] is [code]true[/code].
+		</member>
+		<member name="specular_aa_threshold" type="float" setter="set_specular_aa_threshold" getter="get_specular_aa_threshold" default="0.18">
+			Maximum clamped variance in squared linear roughness space ([code]alpha^2[/code]) when [member specular_aa_override] is [code]true[/code].
+		</member>
+		<member name="specular_aa_variance" type="float" setter="set_specular_aa_variance" getter="get_specular_aa_variance" default="0.25">
+			Screen-space normal derivative variance scale when [member specular_aa_override] is [code]true[/code].
 		</member>
 		<member name="specular_mode" type="int" setter="set_specular_mode" getter="get_specular_mode" enum="BaseMaterial3D.SpecularMode" default="0">
 			The method for rendering the specular blob.
@@ -785,7 +798,13 @@
 		<constant name="FLAG_USE_FOV_OVERRIDE" value="24" enum="Flags">
 			Enables using [member fov_override].
 		</constant>
-		<constant name="FLAG_MAX" value="25" enum="Flags">
+		<constant name="FLAG_DISABLE_SPECULAR_AA" value="25" enum="Flags">
+			Disables screen-space specular antialiasing (roughness limiting) for this material.
+		</constant>
+		<constant name="FLAG_OVERRIDE_SPECULAR_AA" value="26" enum="Flags">
+			Overrides the global screen-space roughness limiter variance and threshold with [member specular_aa_variance] and [member specular_aa_threshold].
+		</constant>
+		<constant name="FLAG_MAX" value="27" enum="Flags">
 			Represents the size of the [enum Flags] enum.
 		</constant>
 		<constant name="DIFFUSE_BURLEY" value="0" enum="DiffuseMode">
