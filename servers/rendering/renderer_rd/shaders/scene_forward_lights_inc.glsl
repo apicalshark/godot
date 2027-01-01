@@ -62,8 +62,11 @@ half D_GGX_anisotropic(half cos_theta_m, half alpha_x, half alpha_y, half cos_ph
 	half alpha2 = alpha_x * alpha_y;
 	vec3 v = vec3(alpha_y * cos_phi, alpha_x * sin_phi, alpha2 * cos_theta_m);
 	float v2 = dot(v, v);
+	if (v2 <= 0.0) {
+		return half(0.0);
+	}
 	half w2 = half(float(alpha2) / v2);
-	return alpha2 * w2 * w2 * half(1.0 / M_PI);
+	return saturateHalf(alpha2 * w2 * w2 * half(1.0 / M_PI));
 }
 
 half V_GGX_anisotropic(half alpha_x, half alpha_y, half TdotV, half TdotL, half BdotV, half BdotL, half NdotV, half NdotL) {
@@ -275,7 +278,7 @@ void light_compute(hvec3 N, hvec3 L, hvec3 V, half A, hvec3 light_color, bool is
 		half ccNdotH = clamp(A + dot(vertex_normal, H), half(0.0), half(1.0));
 		half cLdotH5 = SchlickFresnel(cLdotH);
 
-		half Dr = D_GGX(ccNdotH, half(mix(half(0.001), half(0.1), clearcoat_roughness)), vertex_normal, H);
+		half Dr = (H_len2 > 1e-12) ? D_GGX(ccNdotH, half(mix(half(0.001), half(0.1), clearcoat_roughness)), vertex_normal, H) : half(0.0);
 		half Gr = V_Kelemen(cLdotH);
 		half Fr = mix(half(0.04), half(1.0), cLdotH5) * clearcoat;
 		half F_i = clamp(mix(half(0.04), half(1.0), SchlickFresnel(ccNdotL_clamped)) * clearcoat, half(0.0), half(1.0));
@@ -400,10 +403,10 @@ void light_compute(hvec3 N, hvec3 L, hvec3 V, half A, hvec3 light_color, bool is
 		half ay = alpha_ggx * aspect;
 		half XdotH = dot(T, H);
 		half YdotH = dot(B, H);
-		half D = D_GGX_anisotropic(cNdotH, ax, ay, XdotH, YdotH);
+		half D = (H_len2 > 1e-12) ? D_GGX_anisotropic(cNdotH, ax, ay, XdotH, YdotH) : half(0.0);
 		half G = V_GGX_anisotropic(ax, ay, dot(T, V), dot(T, L), dot(B, V), dot(B, L), cNdotV, cNdotL);
 #else // LIGHT_ANISOTROPY_USED
-		half D = D_GGX(cNdotH, alpha_ggx, N, H);
+		half D = (H_len2 > 1e-12) ? D_GGX(cNdotH, alpha_ggx, N, H) : half(0.0);
 		half G = V_GGX(cNdotL, cNdotV, alpha_ggx);
 #endif // LIGHT_ANISOTROPY_USED
 	   // F

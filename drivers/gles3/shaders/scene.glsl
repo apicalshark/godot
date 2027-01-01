@@ -1600,6 +1600,9 @@ float D_GGX_anisotropic(float cos_theta_m, float alpha_x, float alpha_y, float c
 	float alpha2 = alpha_x * alpha_y;
 	highp vec3 v = vec3(alpha_y * cos_phi, alpha_x * sin_phi, alpha2 * cos_theta_m);
 	highp float v2 = dot(v, v);
+	if (v2 <= 0.0) {
+		return 0.0;
+	}
 	float w2 = alpha2 / v2;
 	float D = alpha2 * w2 * w2 * (1.0 / M_PI);
 	return D;
@@ -1738,7 +1741,7 @@ void light_compute(vec3 N, vec3 L, vec3 V, float A, vec3 light_color, bool is_di
 	float ccNdotH = clamp(A + dot(vertex_normal, H), 0.0, 1.0);
 	float cLdotH5 = SchlickFresnel(cLdotH);
 
-	float Dr = D_GGX(ccNdotH, mix(0.001, 0.1, clearcoat_roughness));
+	float Dr = (H_len2 > 1e-12) ? D_GGX(ccNdotH, mix(0.001, 0.1, clearcoat_roughness)) : 0.0;
 	float Gr = V_Kelemen(cLdotH);
 	float Fr = mix(0.04, 1.0, cLdotH5) * clearcoat;
 	float F_i = clamp(mix(0.04, 1.0, SchlickFresnel(ccNdotL_clamped)) * clearcoat, 0.0, 1.0);
@@ -1866,10 +1869,10 @@ void light_compute(vec3 N, vec3 L, vec3 V, float A, vec3 light_color, bool is_di
 	float ay = alpha_ggx * aspect;
 	float XdotH = dot(T, H);
 	float YdotH = dot(B, H);
-	float D = D_GGX_anisotropic(cNdotH, ax, ay, XdotH, YdotH);
+	float D = (H_len2 > 1e-12) ? D_GGX_anisotropic(cNdotH, ax, ay, XdotH, YdotH) : 0.0;
 	float G = V_GGX_anisotropic(ax, ay, dot(T, V), dot(T, L), dot(B, V), dot(B, L), cNdotV, cNdotL);
 #else
-	float D = D_GGX(cNdotH, alpha_ggx);
+	float D = (H_len2 > 1e-12) ? D_GGX(cNdotH, alpha_ggx) : 0.0;
 	float G = V_GGX(cNdotL, cNdotV, alpha_ggx);
 #endif // LIGHT_ANISOTROPY_USED
 	// F
