@@ -52,16 +52,14 @@ flowchart LR
 - **Verification:**
   - Verify a test `CompositorEffect` executes all 5 callbacks on Mobile without validation errors or broken depth/color resolves.
 
-### 0.3 Upgrade specular AA roughness limiter — In Progress (PR #30, #3)
+### 0.3 Upgrade specular AA roughness limiter — Done (PR #30, #3)
 - **Priority:** P1 | **Effort:** S–M | **Risk:** Low | **Depends on:** —
 - **Knowledge bank:** `atlas/shading/specular-aa.md`, `atlas/shading/pbr-filtering.md`, `vault/derivations/toksvig-kaplanyan-specular-aa.md#L19-L23`
-- **Current Godot state:**
-  - `servers/rendering/renderer_rd/shaders/effects/roughness_limiter.glsl:28-69` computes `acos(max(0, r)) / HALF_PI` (threshold `0.4`).
-  - Does not implement Kaplanyan/Tokuyoshi Eq. 4/5 NDF variance filtering or offline Toksvig mipmaps.
+- **Status:** Merged via PR #30 (`4bc7d636`), closes #3. Removed legacy `effects/roughness_limiter.{h,cpp,glsl}` and implemented inline Tokuyoshi & Kaplanyan (2019) squared linear GGX roughness (`alpha^2`) NDF filtering in Forward+ and Mobile (including vertex-normal `geo_normal` clearcoat filtering), `rendering/anti_aliasing/screen_space_roughness_limiter/mode` (Conservative Eq. 4 `2 * sigma^2` vs. Less Conservative Eq. 5 `1 * sigma^2`), per-material overrides (`disable_specular_aa`, `specular_aa_override`, `specular_aa_variance`, `specular_aa_threshold`, `SPECULAR_AA_VARIANCE`/`SPECULAR_AA_THRESHOLD`/`specular_aa_disabled`), and BC5 Toksvig mipmap baking controls (`roughness/strength`, `roughness/threshold`) in `ResourceImporterTexture` / `Image::generate_mipmap_roughness`.
 - **Tasks:**
-  - [ ] Add a variance-driven additive clamping mode (screen-space normal derivatives using unit-disk projection, avoiding `1/h_z^3` grazing divergence).
-  - [ ] Add an editor import option to pre-bake normal-map variance into roughness mipmaps for static BC5 assets (BC5 destroys `||n_bar|| < 1`).
-  - [ ] Expose shader toggle / threshold via ProjectSettings or material flag.
+  - [x] Add a variance-driven additive clamping mode (screen-space normal derivatives using unit-disk projection, avoiding `1/h_z^3` grazing divergence).
+  - [x] Add an editor import option to pre-bake normal-map variance into roughness mipmaps for static BC5 assets (BC5 destroys `||n_bar|| < 1`).
+  - [x] Expose shader toggle / threshold via ProjectSettings or material flag.
 - **Verification:**
   - Check flat grazing-angle dielectric/conductor Fresnel response (no global roughness flattening).
   - Check distant high-frequency normal-mapped surfaces for reduced specular shimmer in motion.
@@ -76,38 +74,31 @@ flowchart LR
 - **Verification:**
   - White-furnace test at grazing angles remains energy-conserving (`<= 1.0`).
 
-### 0.5 Upgrade `tonemap.glsl` & core post-processing pipeline — In Progress (PR #31, #5)
+### 0.5 Upgrade `tonemap.glsl` & core post-processing pipeline — Done (PR #31, #5)
 - **Priority:** P1 | **Effort:** M | **Risk:** Low–Medium | **Depends on:** 0.1
 - **Knowledge bank:** `atlas/post-process/post-processing-and-color.md`, `atlas/post-process/morphological-and-temporal-aa.md`, `vault/derivations/post_processing_and_color.md#L30-L71`
-- **Current Godot state:**
-  - Tonemappers in `rendering_server_enums.h:685-691` & `tonemap.glsl:93-262`: `LINEAR`, `REINHARD`, `FILMIC`, `ACES`, `AGX`.
-  - Glow is Gaussian (`renderer_scene_render_rd.cpp:602-670`); dither is Iestyn RGB (`tonemap.glsl:843-851`).
-  - SMAA is `1x` only (`effects/smaa.h:47-55`, `renderer_scene_render_rd.cpp:841-858`).
-  - Motion blur is absent (`0` hits in `servers/rendering/`).
+- **Status:** Merged via PR #31 (`e3b32573`), closes #5. Added `TONE_MAPPER_KHRONOS_PBR_NEUTRAL` and `TONE_MAPPER_GT_UCHIMURA`, 6-mip normalized Karis dual-filter bloom (`karis_bloom.glsl`), TPDF dithering (`tpdf_dither_inc.glsl`), three-pass McGuire (2012) tile-based motion blur (`motion_blur.cpp`, `motion_blur_{tile_max,neighbor_max,gather}.glsl` with shutter bias), `VIEWPORT_SCREEN_SPACE_AA_SMAA_S2X` / `SMAA_4X` (2-frame diagonal jitter, finite 2-frame velocity-weighted resolve, YCoCg 3×3 clamp, responsive AA mask, TAA mutual-exclusion guardrail, XR fallback), 5-reference photometric auto-exposure, `ICtCp` highlight display mapping (`tonemap_shared_inc.glsl`), and strictly post-AA chromatic aberration (`chromatic_aberration.glsl`).
 - **Tasks:**
-  - [ ] Add `KHRONOS_PBR_NEUTRAL` and `GT_UCHIMURA` to `Environment::ToneMapper` enum and `tonemap.glsl`.
-  - [ ] Add normalized Karis dual-filter bloom option replacing/augmenting Gaussian glow (avoid `raw-additive-bloom`).
-  - [ ] Add TPDF (triangular PDF) dithering option alongside Iestyn RGB dither.
-  - [ ] Add optional tile-based motion blur pass (`McGuire2012` velocity dilation).
-  - [ ] Extend SMAA with optional `S2x` / `4x`, synchronized UV jitter, and responsive AA stencil mask (avoid stacking with unbounded EMA TAA).
-  - [ ] Add optional 5-ref auto-exposure / `ICtCp` grading path.
+  - [x] Add `KHRONOS_PBR_NEUTRAL` and `GT_UCHIMURA` to `Environment::ToneMapper` enum and `tonemap.glsl`.
+  - [x] Add normalized Karis dual-filter bloom option replacing/augmenting Gaussian glow (avoid `raw-additive-bloom`).
+  - [x] Add TPDF (triangular PDF) dithering option alongside Iestyn RGB dither.
+  - [x] Add optional tile-based motion blur pass (`McGuire2012` velocity dilation).
+  - [x] Extend SMAA with optional `S2x` / `4x`, synchronized UV jitter, and responsive AA stencil mask (avoid stacking with unbounded EMA TAA).
+  - [x] Add optional 5-ref auto-exposure / `ICtCp` grading path.
 - **Verification:**
   - Confirm 8-bit/10-bit gradient ramps show reduced banding with TPDF dither.
   - Confirm bloom preserves highlight contrast without washing dark regions.
   - Confirm CA (if enabled) runs strictly post-AA.
 
-### 0.6 Add multiscattering diffuse BRDF modes (`CHAN`, `HAMMON`, `EON`)
+### 0.6 Add multiscattering diffuse BRDF modes (`CHAN`, `HAMMON`, `EON`) — Done (PR #33, #26)
 - **Priority:** P1 | **Effort:** S–M | **Risk:** Low | **Depends on:** —
 - **Knowledge bank:** `atlas/shading/pbr-filtering.md`, `vault/derivations/pbr_perceptual_response.md#L143-L167`
-- **Current Godot state:**
-  - `servers/rendering/renderer_rd/shaders/scene_forward_lights_inc.glsl:55-59` **already implements** Hammon (2017) fast Smith–GGX visibility (`V_GGX`). No change needed for visibility.
-  - `scene_forward_lights_inc.glsl:223-242` only supports `DIFFUSE_LAMBERT` (default), `DIFFUSE_LAMBERT_WRAP`, `DIFFUSE_TOON`, and `DIFFUSE_BURLEY`.
-  - `scene/resources/material.h:286,608`, `scene/resources/material.cpp:807,3924`, `scene_shader_forward_clustered.cpp:888`, and `scene_shader_forward_mobile.cpp:823` wire `DiffuseMode` and `render_mode_defines`.
+- **Status:** Merged via PR #33 (`05c79ff5`), closes #26. Added `DIFFUSE_CHAN` (`diffuse_chan`), `DIFFUSE_HAMMON` (`diffuse_hammon`), and `DIFFUSE_EON` (`diffuse_eon`) to `BaseMaterial3D::DiffuseMode`, `render_mode_defines` (Forward+, Mobile, and GLES3), `scene_forward_lights_inc.glsl`, and `drivers/gles3/shaders/scene.glsl` (with `SHADING_MODE_PER_VERTEX` fallback to `DIFFUSE_LAMBERT` and divide-by-zero/non-negativity guards across `D_GGX`/`V_GGX_anisotropic` and `LIGHT_BACKLIGHT_USED`). Hammon (2017) fast Smith–GGX visibility (`V_GGX`) was already present.
 - **Tasks:**
-  - [ ] Add `DIFFUSE_CHAN` (`diffuse_chan`), `DIFFUSE_HAMMON` (`diffuse_hammon`), and `DIFFUSE_EON` (`diffuse_eon`) to `BaseMaterial3D::DiffuseMode`, `render_mode_defines` (Forward+ and Mobile), and `scene_forward_lights_inc.glsl`.
-  - [ ] Implement Chan (2018) multiscattering diffuse + grazing retroreflective bump `f_b` (UE5 Substrate opaque slab baseline).
-  - [ ] Implement Hammon (2017) GGX+Smith diffuse matched to the primary specular microsurface.
-  - [ ] Implement EON (2025) Fujii Oren–Nayar + analytical multiple-scattering compensation `f_ms` using directional albedos `E_F` / `E_F_avg`.
+  - [x] Add `DIFFUSE_CHAN` (`diffuse_chan`), `DIFFUSE_HAMMON` (`diffuse_hammon`), and `DIFFUSE_EON` (`diffuse_eon`) to `BaseMaterial3D::DiffuseMode`, `render_mode_defines` (Forward+ and Mobile), and `scene_forward_lights_inc.glsl`.
+  - [x] Implement Chan (2018) multiscattering diffuse + grazing retroreflective bump `f_b` (UE5 Substrate opaque slab baseline).
+  - [x] Implement Hammon (2017) GGX+Smith diffuse matched to the primary specular microsurface.
+  - [x] Implement EON (2025) Fujii Oren–Nayar + analytical multiple-scattering compensation `f_ms` using directional albedos `E_F` / `E_F_avg`.
 - **Verification:**
   - White-furnace test across roughness `0.0–1.0` confirms energy conservation (`<= 1.0`, no high-roughness darkening for EON/Chan).
   - Compare grazing retroreflection against Burley/Lambert on rough dielectric swatches.
@@ -389,14 +380,14 @@ flowchart LR
 | Subsystem | Incompatible Pair | Rule / Mitigation | Primary Key |
 | :--- | :--- | :--- | :--- |
 | **AA / Post** | `morphological-and-temporal-aa` vs `hdr-pre-tonemap-fxaa` | **Resolved in PR #27 (`fxaa.glsl` post-tonemap sRGB pass).** Keep FXAA post-tonemap. | `Lottes2009` |
-| **AA / Post** | `morphological-and-temporal-aa` vs `unbounded-history-taa` | Do not stack SMAA T2x/4x on infinite-history EMA TAA. | `Jimenez2012` |
+| **AA / Post** | `morphological-and-temporal-aa` vs `unbounded-history-taa` | **Resolved in PR #31 (finite 2-frame SMAA S2x/4x resolve + TAA mutual-exclusion guardrail).** Do not stack SMAA T2x/4x on infinite-history EMA TAA. | `Jimenez2012` |
 | **AA / Post** | `upsampling-and-reconstruction` vs `stacked-sharpening-passes` | Do not stack custom CAS/RCAS on top of FSR 1/2 RCAS. | `AMDFidelityFXCAS` |
-| **AA / Post** | `post-processing-and-color` vs `pre-aa-chromatic-aberration` | Run CA strictly post-AA. | `Jimenez2014` |
-| **AA / Post** | `post-processing-and-color` vs `raw-additive-bloom` | Use energy-normalized dual-filter bloom. | `Jimenez2014` |
+| **AA / Post** | `post-processing-and-color` vs `pre-aa-chromatic-aberration` | **Resolved in PR #31 (`chromatic_aberration.glsl` post-AA pass).** Run CA strictly post-AA. | `Jimenez2014` |
+| **AA / Post** | `post-processing-and-color` vs `raw-additive-bloom` | **Resolved in PR #31 (`karis_bloom.glsl` optional energy-normalized dual-filter bloom).** Use energy-normalized dual-filter bloom. | `Jimenez2014` |
 | **AA / Post** | `stochastic-dither-alpha` vs `native-edge-sharpness-zero-taa` | Dithered foliage requires TAA/FSR2 enabled. | `Karis2014` |
 | **AA / Post** | `zero-taa-pipeline` vs `undersampled-stochastic-ssr` | Stochastic SSR requires temporal accumulation. | `Kaplanyan2016` |
-| **Shading** | `specular-aa-ndf-filtering` vs `global-roughness-clamping` | Use variance-driven additive clamping, not global clamp. | `Kaplanyan2016` |
-| **Shading** | `specular-aa-ndf-filtering` vs `bc5-normal-compression-with-unnormalized-toksvig` | Pre-bake variance into roughness mipmaps for static BC5 assets. | `Olano2010` |
+| **Shading** | `specular-aa-ndf-filtering` vs `global-roughness-clamping` | **Resolved in PR #30 (Tokuyoshi Eq. 4/5 inline `alpha^2` filtering).** Use variance-driven additive clamping, not global clamp. | `Kaplanyan2016` |
+| **Shading** | `specular-aa-ndf-filtering` vs `bc5-normal-compression-with-unnormalized-toksvig` | **Resolved in PR #30 (`roughness/strength` + `roughness/threshold` pre-bake in `ResourceImporterTexture`).** Pre-bake variance into roughness mipmaps for static BC5 assets. | `Olano2010` |
 | **Shading** | `multiple-scattering-microfacet` vs `baked-f0-in-directional-albedo-lut` | Keep `R_sF1` at `F0 = 1.0`. | `Kulla2017` |
 | **Shading** | `automotive-car-paint` vs `naive-additive-clear-coat` | **Resolved in PR #29 / PR #32.** Attenuate base by coat transmittance & exit `(1 - F_o)`. | `Weidlich2007` |
 | **Shading** | `character-shading-and-perceptual-realism` vs `combined-diffuse-specular-sss-blur` | Blur diffuse irradiance only, never combined specular. | `Jimenez2015` |
