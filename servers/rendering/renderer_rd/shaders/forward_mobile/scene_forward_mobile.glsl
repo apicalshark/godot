@@ -1126,6 +1126,8 @@ void main() {
 	float rim_tint_highp = 0.0;
 	float clearcoat_highp = 0.0;
 	float clearcoat_roughness_highp = 0.0;
+	vec3 clearcoat_tint_highp = vec3(1.0);
+	float clearcoat_thickness_highp = 0.0;
 	float anisotropy_highp = 0.0;
 	vec2 anisotropy_flow_highp = vec2(1.0, 0.0);
 #ifdef PREMUL_ALPHA_USED
@@ -1260,6 +1262,12 @@ void main() {
 	half rim_tint = half(rim_tint_highp);
 	half clearcoat = half(clearcoat_highp);
 	half clearcoat_roughness = half(clearcoat_roughness_highp);
+	hvec3 clearcoat_tint = hvec3(clamp(clearcoat_tint_highp, vec3(0.0), vec3(1.0)));
+#ifdef EXPLICIT_FP16
+	half clearcoat_thickness = half(clamp(clearcoat_thickness_highp, 0.0, 2048.0));
+#else
+	half clearcoat_thickness = half(clamp(clearcoat_thickness_highp, 0.0, 1e6));
+#endif
 	half anisotropy = half(anisotropy_highp);
 	hvec2 anisotropy_flow = hvec2(anisotropy_flow_highp);
 	half ao = half(ao_highp);
@@ -1809,6 +1817,9 @@ void main() {
 #endif
 #ifdef LIGHT_CLEARCOAT_USED
 								clearcoat, clearcoat_roughness, geo_normal,
+#ifdef LIGHT_CLEARCOAT_ABSORPTION_USED
+								clearcoat_tint, clearcoat_thickness,
+#endif
 #endif
 #ifdef LIGHT_ANISOTROPY_USED
 								binormal, tangent, anisotropy,
@@ -1976,8 +1987,24 @@ void main() {
 		half F = mix(half(0.04), half(1.0), NdotV5) * clearcoat;
 		half cc_attenuation = half(1.0) - clamp(F, half(0.0), half(1.0));
 
+#ifdef LIGHT_CLEARCOAT_ABSORPTION_USED
+		hvec3 cc_transmission = hvec3(1.0);
+		if (clearcoat_thickness > half(0.0)) {
+#ifdef EXPLICIT_FP16
+			half cc_d = min(clearcoat_thickness, half(2048.0));
+#else
+			half cc_d = min(clearcoat_thickness, half(1e6));
+#endif
+			hvec3 sigma_a = -log(clamp(clearcoat_tint, hvec3(1e-4), hvec3(1.0)));
+			half cos_to = sqrt(max(half(1.0) - (half(1.0) - geo_NdotV * geo_NdotV) / half(1.5 * 1.5), half(1e-4)));
+			cc_transmission = exp(-min(sigma_a * cc_d, hvec3(100.0)) * (half(2.0) / cos_to));
+		}
+		ambient_light *= cc_attenuation * (half(1.0) - clamp(half(0.0857) * clearcoat, half(0.0), half(1.0))) * cc_transmission;
+		indirect_specular_light *= cc_attenuation * cc_attenuation * cc_transmission;
+#else
 		ambient_light *= cc_attenuation * (half(1.0) - clamp(half(0.0857) * clearcoat, half(0.0), half(1.0)));
 		indirect_specular_light *= cc_attenuation * cc_attenuation;
+#endif // LIGHT_CLEARCOAT_ABSORPTION_USED
 
 		// We don't need a BRDF approximation for clearcoat, so we can use the fresnel directly.
 		indirect_specular_light += cc_specular_light * F;
@@ -2224,6 +2251,9 @@ void main() {
 #endif
 #ifdef LIGHT_CLEARCOAT_USED
 					clearcoat, clearcoat_roughness, geo_normal,
+#ifdef LIGHT_CLEARCOAT_ABSORPTION_USED
+					clearcoat_tint, clearcoat_thickness,
+#endif
 #endif // LIGHT_CLEARCOAT_USED
 #ifdef LIGHT_ANISOTROPY_USED
 					binormal, tangent, anisotropy,
@@ -2260,6 +2290,9 @@ void main() {
 #endif
 #ifdef LIGHT_CLEARCOAT_USED
 				clearcoat, clearcoat_roughness, geo_normal,
+#ifdef LIGHT_CLEARCOAT_ABSORPTION_USED
+				clearcoat_tint, clearcoat_thickness,
+#endif
 #endif // LIGHT_CLEARCOAT_USED
 #ifdef LIGHT_ANISOTROPY_USED
 				binormal, tangent, anisotropy,
@@ -2292,6 +2325,9 @@ void main() {
 #endif
 #ifdef LIGHT_CLEARCOAT_USED
 				clearcoat, clearcoat_roughness, geo_normal,
+#ifdef LIGHT_CLEARCOAT_ABSORPTION_USED
+				clearcoat_tint, clearcoat_thickness,
+#endif
 #endif // LIGHT_CLEARCOAT_USED
 #ifdef LIGHT_ANISOTROPY_USED
 				binormal, tangent, anisotropy,
@@ -2324,6 +2360,9 @@ void main() {
 #endif
 #ifdef LIGHT_CLEARCOAT_USED
 				clearcoat, clearcoat_roughness, geo_normal,
+#ifdef LIGHT_CLEARCOAT_ABSORPTION_USED
+				clearcoat_tint, clearcoat_thickness,
+#endif
 #endif // LIGHT_CLEARCOAT_USED
 #ifdef LIGHT_ANISOTROPY_USED
 				binormal, tangent, anisotropy,

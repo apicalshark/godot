@@ -168,6 +168,7 @@ HashMap<String, String> TextShaderPreview::builtin_spatial_types = {
 	{ "RIM_TINT", "float" },
 	{ "CLEARCOAT", "float" },
 	{ "CLEARCOAT_ROUGHNESS", "float" },
+	{ "CLEARCOAT_THICKNESS", "float" },
 	{ "ANISOTROPY", "float" },
 	{ "SSS_STRENGTH", "float" },
 	{ "SSS_TRANSMITTANCE_DEPTH", "float" },
@@ -185,6 +186,7 @@ HashMap<String, String> TextShaderPreview::builtin_spatial_types = {
 	{ "BINORMAL", "vec3" },
 	{ "ALBEDO", "vec3" },
 	{ "BACKLIGHT", "vec3" },
+	{ "CLEARCOAT_TINT", "vec3" },
 	{ "EMISSION", "vec3" },
 	{ "BENT_NORMAL_MAP", "vec3" },
 
