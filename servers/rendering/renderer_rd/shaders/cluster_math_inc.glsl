@@ -268,9 +268,10 @@ bool cluster_obb_intersects_aabb(vec3 p_center, float p_bound_radius, vec3 p_ax,
 	return true;
 }
 
-// Returns true iff a point light at p_light_pos lies wholly behind all normals in p_normal_cone
-// for every point inside the cluster AABB [p_aabb_min, p_aabb_max].
-bool cluster_light_behind_normal_cone(vec3 p_light_pos, float p_light_proj_bias, vec3 p_aabb_min, vec3 p_aabb_max, vec4 p_normal_cone) {
+// Returns true iff a light at p_light_pos (with axial projection bias p_light_proj_bias and
+// radial extent p_light_dist_bias) lies wholly behind all normals in p_normal_cone for every
+// point inside the cluster AABB [p_aabb_min, p_aabb_max].
+bool cluster_light_behind_normal_cone(vec3 p_light_pos, float p_light_proj_bias, float p_light_dist_bias, vec3 p_aabb_min, vec3 p_aabb_max, vec4 p_normal_cone) {
 	float sin_half_angle = p_normal_cone.w;
 	if (sin_half_angle >= 0.999) {
 		return false;
@@ -284,7 +285,7 @@ bool cluster_light_behind_normal_cone(vec3 p_light_pos, float p_light_proj_bias,
 	}
 
 	vec3 far_delta = max(abs(p_light_pos - p_aabb_min), abs(p_light_pos - p_aabb_max));
-	float max_dist = length(far_delta);
+	float max_dist = length(far_delta) + p_light_dist_bias;
 	return max_proj < -sin_half_angle * max_dist;
 }
 

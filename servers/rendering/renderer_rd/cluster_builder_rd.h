@@ -158,7 +158,7 @@ public:
 	static void build_normal_cone_54(uint32_t p_mask_lo, uint32_t p_mask_hi, Vector3 &r_axis, float &r_sin_half_angle);
 	static bool test_spot_cone_aabb(const Vector3 &p_apex, const Vector3 &p_dir, float p_range, float p_cos_half_angle, float p_sin_half_angle, const Vector3 &p_aabb_min, const Vector3 &p_aabb_max);
 	static bool test_obb_aabb(const Vector3 &p_center, float p_bound_radius, const Vector3 &p_ax, const Vector3 &p_ay, const Vector3 &p_az, const Vector3 &p_extents, const Vector3 &p_aabb_min, const Vector3 &p_aabb_max);
-	static bool test_light_behind_normal_cone(const Vector3 &p_light_pos, float p_proj_bias, const Vector3 &p_aabb_min, const Vector3 &p_aabb_max, const Vector3 &p_cone_axis, float p_cone_sin_half_angle);
+	static bool test_light_behind_normal_cone(const Vector3 &p_light_pos, float p_proj_bias, float p_dist_bias, const Vector3 &p_aabb_min, const Vector3 &p_aabb_max, const Vector3 &p_cone_axis, float p_cone_sin_half_angle);
 
 private:
 	ClusterBuilderSharedDataRD *shared = nullptr;
@@ -367,12 +367,6 @@ public:
 		} else { /* LIGHT_TYPE_AREA */
 			Vector3 extents = Vector3(p_area_size.x / 2.0f + radius, p_area_size.y / 2.0f + radius, radius / 2.0f);
 
-			for (uint32_t i = 0; i < 3; i++) {
-				float s = xform.basis.rows[i].length();
-				if (s > 1e-6f) {
-					xform.basis.rows[i] /= s;
-				}
-			}
 			Vector3 ax = xform.basis.get_column(Vector3::AXIS_X).normalized();
 			Vector3 ay = xform.basis.get_column(Vector3::AXIS_Y).normalized();
 			Vector3 az = xform.basis.get_column(Vector3::AXIS_Z).normalized();

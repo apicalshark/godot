@@ -133,13 +133,13 @@ TEST_CASE("[ClusterBuilder] 54-bin normal quantization and conservative normal-c
 	const Vector3 aabb_max(1.0f, 1.0f, -9.5f);
 
 	// Light well behind the wall (-Z side) must be rejected.
-	CHECK(ClusterBuilderRD::test_light_behind_normal_cone(Vector3(0.0f, 0.0f, -15.0f), 0.0f, aabb_min, aabb_max, cone_axis, cone_sin));
+	CHECK(ClusterBuilderRD::test_light_behind_normal_cone(Vector3(0.0f, 0.0f, -15.0f), 0.0f, 0.0f, aabb_min, aabb_max, cone_axis, cone_sin));
 
 	// Light in front of the wall (+Z side) must NOT be rejected.
-	CHECK_FALSE(ClusterBuilderRD::test_light_behind_normal_cone(Vector3(0.0f, 0.0f, -5.0f), 0.0f, aabb_min, aabb_max, cone_axis, cone_sin));
+	CHECK_FALSE(ClusterBuilderRD::test_light_behind_normal_cone(Vector3(0.0f, 0.0f, -5.0f), 0.0f, 0.0f, aabb_min, aabb_max, cone_axis, cone_sin));
 
 	// Light at grazing angle (just behind the plane but within cone half-angle) must NOT be rejected.
-	CHECK_FALSE(ClusterBuilderRD::test_light_behind_normal_cone(Vector3(10.0f, 0.0f, -10.6f), 0.0f, aabb_min, aabb_max, cone_axis, cone_sin));
+	CHECK_FALSE(ClusterBuilderRD::test_light_behind_normal_cone(Vector3(10.0f, 0.0f, -10.6f), 0.0f, 0.0f, aabb_min, aabb_max, cone_axis, cone_sin));
 
 	// Opposing normals (+Z and -Z) in the same cluster must disable normal-cone culling conservatively.
 	uint32_t back_bin = ClusterBuilderRD::quantize_normal_54(Vector3(0.0f, 0.0f, -1.0f));
@@ -147,7 +147,69 @@ TEST_CASE("[ClusterBuilder] 54-bin normal quantization and conservative normal-c
 	uint32_t opp_hi = hi | ((back_bin >= 32) ? (1u << (back_bin - 32)) : 0u);
 	ClusterBuilderRD::build_normal_cone_54(opp_lo, opp_hi, cone_axis, cone_sin);
 	CHECK(cone_sin >= 0.999f);
-	CHECK_FALSE(ClusterBuilderRD::test_light_behind_normal_cone(Vector3(0.0f, 0.0f, -15.0f), 0.0f, aabb_min, aabb_max, cone_axis, cone_sin));
+	CHECK_FALSE(ClusterBuilderRD::test_light_behind_normal_cone(Vector3(0.0f, 0.0f, -15.0f), 0.0f, 0.0f, aabb_min, aabb_max, cone_axis, cone_sin));
+
+	// Wide/close area light counterexample: cluster at (0, 0, -10) with cone axis +Z and sin(half_angle) = 0.5 (30 deg);
+	// area light centered at (0, 0, -11) with ext.x = 10 parallel to the wall (proj_bias = 0, dist_bias = 10).
+	// Corner q = (10, 0, -11) illuminates valid cone normal (0.5, 0, 0.866) with dot(n, q - p) > 0, so it MUST NOT be culled.
+	const Vector3 wall_pt(0.0f, 0.0f, -10.0f);
+	CHECK_FALSE(ClusterBuilderRD::test_light_behind_normal_cone(Vector3(0.0f, 0.0f, -11.0f), 0.0f, 10.0f, wall_pt, wall_pt, Vector3(0.0f, 0.0f, 1.0f), 0.5f));
+	// An area light genuinely far behind the wall (e.g. centered at z = -30, ext = (2, 2, 1), bound_radius = 3) must still be culled.
+	CHECK(ClusterBuilderRD::test_light_behind_normal_cone(Vector3(0.0f, 0.0f, -30.0f), 1.0f, 3.0f, wall_pt, wall_pt, Vector3(0.0f, 0.0f, 1.0f), 0.5f));
+
+	// Seeded deterministic Monte Carlo conservativeness check for point and area lights (0 false negatives).
+	uint32_t rng_state = 0x12345678u;
+	auto next_f = [&rng_state]() -> float {
+		rng_state = rng_state * 1664525u + 1013904223u;
+		return float(rng_state >> 8) * (1.0f / 16777216.0f);
+	};
+	auto next_range = [&next_f](float p_lo, float p_hi) -> float {
+		return p_lo + (p_hi - p_lo) * next_f();
+	};
+
+	uint32_t point_culled = 0;
+	for (int trial = 0; trial < 2000; trial++) {
+		Vector3 n(next_range(-1.0f, 1.0f), next_range(-1.0f, 1.0f), next_range(-1.0f, 1.0f));
+		if (n.length_squared() < 1e-4f) {
+			continue;
+		}
+		n.normalize();
+		uint32_t b = ClusterBuilderRD::quantize_normal_54(n);
+		uint32_t m_lo = (b < 32) ? (1u << b) : 0u;
+		uint32_t m_hi = (b >= 32) ? (1u << (b - 32)) : 0u;
+		Vector3 axis;
+		float sin_ha = 1.0f;
+		ClusterBuilderRD::build_normal_cone_54(m_lo, m_hi, axis, sin_ha);
+
+		Vector3 c_min(next_range(-5.0f, 5.0f), next_range(-5.0f, 5.0f), next_range(-20.0f, -2.0f));
+		Vector3 c_max = c_min + Vector3(next_range(0.1f, 2.0f), next_range(0.1f, 2.0f), next_range(0.1f, 2.0f));
+		Vector3 p(next_range(c_min.x, c_max.x), next_range(c_min.y, c_max.y), next_range(c_min.z, c_max.z));
+
+		// Point light test.
+		Vector3 light_pos = p + Vector3(next_range(-10.0f, 10.0f), next_range(-10.0f, 10.0f), next_range(-10.0f, 10.0f));
+		bool culled = ClusterBuilderRD::test_light_behind_normal_cone(light_pos, 0.0f, 0.0f, c_min, c_max, axis, sin_ha);
+		if (culled) {
+			point_culled++;
+			CHECK(n.dot(light_pos - p) <= 1e-4f);
+		}
+
+		// Area light OBB test (axis-aligned or rotated extents).
+		Vector3 ext(next_range(0.2f, 6.0f), next_range(0.2f, 6.0f), next_range(0.1f, 2.0f));
+		float proj_bias = Math::abs(axis.x) * ext.x + Math::abs(axis.y) * ext.y + Math::abs(axis.z) * ext.z;
+		float dist_bias = ext.length();
+		if (ClusterBuilderRD::test_light_behind_normal_cone(light_pos, proj_bias, dist_bias, c_min, c_max, axis, sin_ha)) {
+			// Every OBB corner q must have dot(n, q - p) <= 0.
+			for (int cx = -1; cx <= 1; cx += 2) {
+				for (int cy = -1; cy <= 1; cy += 2) {
+					for (int cz = -1; cz <= 1; cz += 2) {
+						Vector3 q = light_pos + Vector3(cx * ext.x, cy * ext.y, cz * ext.z);
+						CHECK(n.dot(q - p) <= 1e-4f);
+					}
+				}
+			}
+		}
+	}
+	CHECK(point_culled > 100u);
 }
 
 TEST_CASE("[ClusterBuilder] Analytic spotlight spherical-sector cone culling across all apertures") {
@@ -272,7 +334,10 @@ static void check_compute_shader_compiles(const String &p_path, const String &p_
 }
 
 TEST_CASE("[ClusterBuilder] SPIR-V compilation of compute cluster culling shaders") {
-	const String dir = "servers/rendering/renderer_rd/shaders";
+	String dir = "servers/rendering/renderer_rd/shaders";
+	if (!FileAccess::exists(dir.path_join("cluster_mark.glsl"))) {
+		dir = String(__FILE__).get_base_dir().path_join("../../../servers/rendering/renderer_rd/shaders").simplify_path();
+	}
 	check_compute_shader_compiles(dir.path_join("cluster_mark.glsl"));
 	check_compute_shader_compiles(dir.path_join("cluster_mark.glsl"), "#define USE_NORMAL_ROUGHNESS");
 	check_compute_shader_compiles(dir.path_join("cluster_mark.glsl"), "#define USE_MSAA");

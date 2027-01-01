@@ -961,6 +961,8 @@ void RenderForwardClustered::_fill_render_list(RenderListType p_render_list, con
 		scene_state.used_depth_texture = false;
 		scene_state.used_lightmap = false;
 		scene_state.used_opaque_stencil = false;
+		scene_state.used_opaque_normal_cone_incompatible = false;
+		scene_state.used_opaque_vertex_lighting = false;
 	}
 	uint32_t lightmap_captures_used = 0;
 
@@ -1209,6 +1211,14 @@ void RenderForwardClustered::_fill_render_list(RenderListType p_render_list, con
 				}
 				if ((surf->flags & GeometryInstanceSurfaceDataCache::FLAG_USES_STENCIL) && !force_alpha && (surf->flags & (GeometryInstanceSurfaceDataCache::FLAG_PASS_DEPTH | GeometryInstanceSurfaceDataCache::FLAG_PASS_OPAQUE))) {
 					scene_state.used_opaque_stencil = true;
+				}
+				if (!force_alpha && !(surf->flags & GeometryInstanceSurfaceDataCache::FLAG_PASS_ALPHA)) {
+					if (surf->flags & GeometryInstanceSurfaceDataCache::FLAG_DISABLES_NORMAL_CONE_CULLING) {
+						scene_state.used_opaque_normal_cone_incompatible = true;
+					}
+					if (surf->flags & GeometryInstanceSurfaceDataCache::FLAG_USES_VERTEX_LIGHTING) {
+						scene_state.used_opaque_vertex_lighting = true;
+					}
 				}
 			} else if (p_pass_mode == PASS_MODE_SHADOW || p_pass_mode == PASS_MODE_SHADOW_DP) {
 				if (surf->flags & GeometryInstanceSurfaceDataCache::FLAG_PASS_SHADOW) {
@@ -2297,18 +2307,22 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 			}
 		}
 	}
-	bool can_use_depth_cluster_filtering = !is_multiview && !is_reflection_probe && depth_pre_pass && rb_data.is_valid();
+	bool opaque_uses_vertex_lighting = force_vertex_shading || scene_state.used_opaque_vertex_lighting;
+	bool can_use_depth_cluster_filtering = !is_multiview && !is_reflection_probe && depth_pre_pass && rb_data.is_valid() && !opaque_uses_vertex_lighting;
+	bool has_decals = p_render_data->decals && p_render_data->decals->size() > 0;
+	bool can_use_normal_cone_culling = !has_decals && !scene_state.used_opaque_normal_cone_incompatible;
 	RID cluster_depth_texture;
 	RID cluster_normal_roughness_texture;
 	uint32_t cluster_msaa_samples = 1;
 	if (can_use_depth_cluster_filtering) {
 		cluster_msaa_samples = use_msaa ? texture_multisamples[msaa] : 1;
 		cluster_depth_texture = use_msaa ? rb->get_depth_msaa(0) : rb->get_depth_texture(0);
-		if (depth_pass_mode == PASS_MODE_DEPTH_NORMAL_ROUGHNESS || depth_pass_mode == PASS_MODE_DEPTH_NORMAL_ROUGHNESS_VOXEL_GI) {
+		if (can_use_normal_cone_culling && (depth_pass_mode == PASS_MODE_DEPTH_NORMAL_ROUGHNESS || depth_pass_mode == PASS_MODE_DEPTH_NORMAL_ROUGHNESS_VOXEL_GI)) {
 			cluster_normal_roughness_texture = use_msaa ? rb_data->get_normal_roughness_msaa(0) : rb_data->get_normal_roughness(0);
 		}
 	}
-	bool build_unfiltered_clusters = !can_use_depth_cluster_filtering || !render_list[RENDER_LIST_ALPHA].elements.is_empty() || rb->has_custom_data(RB_SCOPE_FOG);
+	bool using_volumetric_fog = p_render_data->environment.is_valid() && environment_get_volumetric_fog_enabled(p_render_data->environment);
+	bool build_unfiltered_clusters = !can_use_depth_cluster_filtering || !render_list[RENDER_LIST_ALPHA].elements.is_empty() || using_volumetric_fog;
 
 	_pre_opaque_render(p_render_data, using_ssao, using_ssil, using_ssr, using_sscs, using_sdfgi || using_voxelgi, normal_roughness_views, voxel_gi_views, cluster_depth_texture, cluster_normal_roughness_texture, cluster_msaa_samples, build_unfiltered_clusters);
 
@@ -4370,6 +4384,14 @@ void RenderForwardClustered::_geometry_instance_add_surface_with_material(Geomet
 		flags |= GeometryInstanceSurfaceDataCache::FLAG_USES_STENCIL;
 	}
 
+	if (p_material->shader_data->uses_sss || p_material->shader_data->uses_transmittance || p_material->shader_data->uses_backlight || p_material->shader_data->uses_clearcoat || p_material->shader_data->uses_lambert_wrap || p_material->shader_data->uses_custom_light) {
+		flags |= GeometryInstanceSurfaceDataCache::FLAG_DISABLES_NORMAL_CONE_CULLING;
+	}
+
+	if (p_material->shader_data->uses_vertex_lighting) {
+		flags |= GeometryInstanceSurfaceDataCache::FLAG_USES_VERTEX_LIGHTING;
+	}
+
 	if (p_material->shader_data->uses_alpha_pass()) {
 		flags |= GeometryInstanceSurfaceDataCache::FLAG_PASS_ALPHA;
 		if (p_material->shader_data->uses_depth_in_alpha_pass()) {
@@ -5292,7 +5314,7 @@ RenderForwardClustered::RenderForwardClustered() {
 		defines += "\n#define SDFGI_OCT_SIZE " + itos(gi.sdfgi_get_lightprobe_octahedron_size()) + "\n";
 		defines += "\n#define MAX_DIRECTIONAL_LIGHT_DATA_STRUCTS " + itos(MAX_DIRECTIONAL_LIGHTS) + "\n";
 
-		bool force_vertex_shading = GLOBAL_GET("rendering/shading/overrides/force_vertex_shading");
+		force_vertex_shading = GLOBAL_GET("rendering/shading/overrides/force_vertex_shading");
 		if (force_vertex_shading) {
 			defines += "\n#define USE_VERTEX_LIGHTING\n";
 		}

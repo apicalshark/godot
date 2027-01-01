@@ -328,7 +328,7 @@ bool ClusterBuilderRD::test_obb_aabb(const Vector3 &p_center, float p_bound_radi
 	return true;
 }
 
-bool ClusterBuilderRD::test_light_behind_normal_cone(const Vector3 &p_light_pos, float p_proj_bias, const Vector3 &p_aabb_min, const Vector3 &p_aabb_max, const Vector3 &p_cone_axis, float p_cone_sin_half_angle) {
+bool ClusterBuilderRD::test_light_behind_normal_cone(const Vector3 &p_light_pos, float p_proj_bias, float p_dist_bias, const Vector3 &p_aabb_min, const Vector3 &p_aabb_max, const Vector3 &p_cone_axis, float p_cone_sin_half_angle) {
 	if (p_cone_sin_half_angle >= 0.999f) {
 		return false;
 	}
@@ -346,7 +346,7 @@ bool ClusterBuilderRD::test_light_behind_normal_cone(const Vector3 &p_light_pos,
 			MAX(Math::abs(p_light_pos.x - p_aabb_min.x), Math::abs(p_light_pos.x - p_aabb_max.x)),
 			MAX(Math::abs(p_light_pos.y - p_aabb_min.y), Math::abs(p_light_pos.y - p_aabb_max.y)),
 			MAX(Math::abs(p_light_pos.z - p_aabb_min.z), Math::abs(p_light_pos.z - p_aabb_max.z)));
-	float max_dist = far_delta.length();
+	float max_dist = far_delta.length() + p_dist_bias;
 	return max_proj < -p_cone_sin_half_angle * max_dist;
 }
 

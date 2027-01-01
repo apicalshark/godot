@@ -205,7 +205,7 @@ void main() {
 				if (elem_type == CLUSTER_ELEMENT_TYPE_OMNI_LIGHT) {
 					visible = cluster_sphere_intersects_aabb(elem.pos_radius.xyz, elem.pos_radius.w, aabb_min, aabb_max);
 #ifdef MODE_SPARSE
-					if (visible && cluster_light_behind_normal_cone(elem.pos_radius.xyz, 0.0, aabb_min, aabb_max, normal_cone)) {
+					if (visible && cluster_light_behind_normal_cone(elem.pos_radius.xyz, 0.0, 0.0, aabb_min, aabb_max, normal_cone)) {
 						visible = false;
 					}
 #endif
@@ -219,7 +219,7 @@ void main() {
 							aabb_min,
 							aabb_max);
 #ifdef MODE_SPARSE
-					if (visible && cluster_light_behind_normal_cone(elem.pos_radius.xyz, 0.0, aabb_min, aabb_max, normal_cone)) {
+					if (visible && cluster_light_behind_normal_cone(elem.pos_radius.xyz, 0.0, 0.0, aabb_min, aabb_max, normal_cone)) {
 						visible = false;
 					}
 #endif
@@ -232,7 +232,7 @@ void main() {
 #ifdef MODE_SPARSE
 					if (visible && elem_type == CLUSTER_ELEMENT_TYPE_AREA_LIGHT) {
 						float proj_bias = abs(dot(ax, normal_cone.xyz)) * ext.x + abs(dot(ay, normal_cone.xyz)) * ext.y + abs(dot(az, normal_cone.xyz)) * ext.z;
-						if (cluster_light_behind_normal_cone(elem.pos_radius.xyz, proj_bias, aabb_min, aabb_max, normal_cone)) {
+						if (cluster_light_behind_normal_cone(elem.pos_radius.xyz, proj_bias, elem.pos_radius.w, aabb_min, aabb_max, normal_cone)) {
 							visible = false;
 						}
 					}

@@ -441,6 +441,8 @@ private:
 		bool used_sss = false;
 		bool used_lightmap = false;
 		bool used_opaque_stencil = false;
+		bool used_opaque_normal_cone_incompatible = false;
+		bool used_opaque_vertex_lighting = false;
 
 		struct ShadowPass {
 			uint32_t element_from;
@@ -524,6 +526,8 @@ private:
 			FLAG_USES_PARTICLE_TRAILS = 65536,
 			FLAG_USES_MOTION_VECTOR = 131072,
 			FLAG_USES_STENCIL = 262144,
+			FLAG_DISABLES_NORMAL_CONE_CULLING = 524288,
+			FLAG_USES_VERTEX_LIGHTING = 1048576,
 		};
 
 		union SortKey {
@@ -780,6 +784,7 @@ private:
 
 	ClusterBuilderSharedDataRD cluster_builder_shared;
 	ClusterBuilderRD *current_cluster_builder = nullptr;
+	bool force_vertex_shading = false;
 
 	/* SDFGI */
 	void _update_sdfgi(RenderDataRD *p_render_data);
