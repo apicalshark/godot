@@ -831,8 +831,10 @@ void RendererSceneRenderRD::_render_buffers_post_process_and_tonemap(const Rende
 		RID dest_fb;
 		if (using_scaling_pass) {
 			// MetalFX expects get_base_data_format(), while bilinear/nearest SDR scaling can use 32bpp R8G8B8A8_UNORM.
-			RD::DataFormat fxaa_dest_format = (!using_hdr && !spatial_upscaler) ? RD::DATA_FORMAT_R8G8B8A8_UNORM : rb->get_base_data_format();
-			RID dest_texture = rb->create_texture(SNAME("FXAA"), SNAME("destination"), fxaa_dest_format, RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_COLOR_ATTACHMENT_BIT, RD::TEXTURE_SAMPLES_1, color_size, 0, 1, true, true);
+			bool use_sdr_fxaa_dest = !using_hdr && !spatial_upscaler;
+			RD::DataFormat fxaa_dest_format = use_sdr_fxaa_dest ? RD::DATA_FORMAT_R8G8B8A8_UNORM : rb->get_base_data_format();
+			StringName fxaa_dest_name = use_sdr_fxaa_dest ? SNAME("destination_sdr") : SNAME("destination");
+			RID dest_texture = rb->create_texture(SNAME("FXAA"), fxaa_dest_name, fxaa_dest_format, RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_COLOR_ATTACHMENT_BIT, RD::TEXTURE_SAMPLES_1, color_size, 0, 1, true, true);
 			dest_fb = FramebufferCacheRD::get_singleton()->get_cache_multiview(rb->get_view_count(), dest_texture);
 		} else {
 			if (dest_is_msaa_2d) {
@@ -918,7 +920,9 @@ void RendererSceneRenderRD::_render_buffers_post_process_and_tonemap(const Rende
 		} else {
 			// If no spatial upscaler is set, we are using bilinear or nearest filtering for scaling.
 			// This is only necessary if screen-space antialiasing is active, otherwise this happens automatically during tonemapping.
-			RID source_texture = rb->get_texture(source_context, SNAME("destination"));
+			bool using_hdr = texture_storage->render_target_is_using_hdr(render_target);
+			StringName source_texture_name = (use_fxaa && !using_hdr) ? SNAME("destination_sdr") : SNAME("destination");
+			RID source_texture = rb->get_texture(source_context, source_texture_name);
 			RID dest_texture = texture_storage->render_target_get_rd_texture(render_target);
 
 			// Create an explicit pass, since the automatic pass in "framebuffer_create" can incorrectly put the texture as a resolve attachment.

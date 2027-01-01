@@ -256,7 +256,10 @@ void RenderSceneBuffersRD::set_anisotropic_filtering_level(RSE::ViewportAnisotro
 }
 
 void RenderSceneBuffersRD::set_use_debanding(bool p_use_debanding) {
-	use_debanding = p_use_debanding;
+	if (use_debanding != p_use_debanding) {
+		use_debanding = p_use_debanding;
+		clear_context(SNAME("Tonemapper"));
+	}
 }
 
 #ifdef METAL_ENABLED
