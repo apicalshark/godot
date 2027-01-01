@@ -382,6 +382,7 @@ TEST_CASE("[PostProcessing] SPIR-V compilation of all post-processing GLSL shade
 	check_glsl_shader_compiles(dir.path_join("tonemap_mobile.glsl"));
 	check_glsl_shader_compiles(dir.path_join("tonemap_mobile.glsl"), "#define SUBPASS");
 	check_glsl_shader_compiles(dir.path_join("tonemap_mobile.glsl"), "#define USE_MULTIVIEW");
+	check_glsl_shader_compiles(dir.path_join("tonemap_mobile.glsl"), "#define SUBPASS\n#define USE_MULTIVIEW");
 	check_glsl_shader_compiles(dir.path_join("fxaa.glsl"));
 	check_glsl_shader_compiles(dir.path_join("chromatic_aberration.glsl"));
 	check_glsl_shader_compiles(dir.path_join("chromatic_aberration.glsl"), "#define USE_MULTIVIEW");

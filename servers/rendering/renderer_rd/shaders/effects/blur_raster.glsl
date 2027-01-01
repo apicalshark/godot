@@ -74,7 +74,7 @@ vec3 screen_space_dither(vec2 frag_coord, float bit_alignment_diviser) {
 #if defined(MODE_KARIS_DOWNSAMPLE_FIRST) || defined(MODE_KARIS_DOWNSAMPLE) || defined(MODE_KARIS_UPSAMPLE)
 vec3 karis_sanitize(vec3 c) {
 	c = mix(c, vec3(0.0), isnan(c));
-	c = mix(c, vec3(65504.0), isinf(c));
+	c = mix(c, mix(vec3(0.0), vec3(65504.0), greaterThan(c, vec3(0.0))), isinf(c));
 	return clamp(c, vec3(0.0), vec3(65504.0));
 }
 

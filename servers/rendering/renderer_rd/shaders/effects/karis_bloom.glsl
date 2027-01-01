@@ -46,7 +46,7 @@ vec3 sample_src(vec2 uv) {
 	vec3 c = textureLod(source_color, uv, 0.0).rgb;
 	// Explicitly sanitize NaN/Inf in HDR source buffer (portable across Vulkan drivers).
 	c = mix(c, vec3(0.0), isnan(c));
-	c = mix(c, vec3(65504.0), isinf(c));
+	c = mix(c, mix(vec3(0.0), vec3(65504.0), greaterThan(c, vec3(0.0))), isinf(c));
 	return clamp(c, vec3(0.0), vec3(65504.0));
 }
 

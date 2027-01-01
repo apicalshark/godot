@@ -191,11 +191,12 @@ void SMAA::process(Ref<RenderSceneBuffersRD> p_render_buffers, RID p_source_colo
 	memset(&smaa.blend_push_constant, 0, sizeof(SMAABlendPushConstant));
 	memset(&smaa.temporal_push_constant, 0, sizeof(SMAATemporalPushConstant));
 
-	// Multiview XR stereo guard & missing velocity graceful fallback: SMAA 4x falls back to non-jittered spatial SMAA.
-	bool use_temporal = (p_mode == QUALITY_4X) && (p_render_buffers->get_view_count() == 1) && p_render_buffers->has_velocity_buffer(false);
-
 	RSE::ViewportScaling3DType scaling_type = RSE::scaling_3d_mode_type(p_render_buffers->get_scaling_3d_mode());
 	bool use_upscaled_texture = p_render_buffers->has_upscaled_texture() && scaling_type == RSE::VIEWPORT_SCALING_3D_TYPE_TEMPORAL;
+
+	// Multiview XR stereo, temporal 3D scaling (FSR2 / MetalFX Temporal), and missing velocity guard:
+	// SMAA 4x falls back to non-jittered spatial SMAA so it never stacks on top of a temporal upscaler's Halton jitter.
+	bool use_temporal = (p_mode == QUALITY_4X) && (p_render_buffers->get_view_count() == 1) && (scaling_type != RSE::VIEWPORT_SCALING_3D_TYPE_TEMPORAL) && p_render_buffers->has_velocity_buffer(false);
 	Size2i size = use_upscaled_texture ? p_render_buffers->get_target_size() : p_render_buffers->get_internal_size();
 	Size2 inv_size = Size2(1.0f / (float)size.x, 1.0f / (float)size.y);
 
