@@ -318,6 +318,11 @@ layout(set = 0, binding = 18) uniform texture2D ltc_lut1;
 layout(set = 0, binding = 19) uniform texture2D ltc_lut2;
 
 layout(set = 0, binding = 20) uniform texture2D area_light_atlas;
+
+layout(set = 0, binding = 21, std430) restrict readonly buffer DecalAtlasRects {
+	vec4 data[];
+}
+decal_atlas_rects;
 /* Set 1: Render Pass (changes per render pass) */
 
 layout(set = 1, binding = 0, std140) uniform SceneDataBlock {

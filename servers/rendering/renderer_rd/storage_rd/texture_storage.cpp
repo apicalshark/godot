@@ -566,6 +566,13 @@ TextureStorage::TextureStorage() {
 			decal_atlas.texture = RD::get_singleton()->texture_create(tformat, RD::TextureView(), vpv);
 			decal_atlas.texture_srgb = decal_atlas.texture;
 		}
+
+		{
+			Vector<uint8_t> rects_bytes;
+			rects_bytes.resize(4 * sizeof(float));
+			memset(rects_bytes.ptrw(), 0, rects_bytes.size());
+			decal_atlas.rects_buffer = RD::get_singleton()->storage_buffer_create(rects_bytes.size(), rects_bytes);
+		}
 	}
 
 	{ // default area light atlas texture
@@ -672,6 +679,10 @@ TextureStorage::~TextureStorage() {
 
 	if (decal_atlas.texture.is_valid()) {
 		RD::get_singleton()->free_rid(decal_atlas.texture);
+	}
+
+	if (decal_atlas.rects_buffer.is_valid()) {
+		RD::get_singleton()->free_rid(decal_atlas.rects_buffer);
 	}
 
 	if (area_light_atlas.textures.size()) {
@@ -3764,6 +3775,10 @@ RID TextureStorage::decal_atlas_get_texture_srgb() const {
 	return decal_atlas.texture_srgb;
 }
 
+RID TextureStorage::decal_atlas_get_rects_buffer() const {
+	return decal_atlas.rects_buffer;
+}
+
 RID TextureStorage::decal_allocate() {
 	return decal_owner.allocate_rid();
 }
@@ -3970,7 +3985,17 @@ void TextureStorage::update_decal_atlas() {
 		decal_atlas.texture_mipmaps.clear();
 	}
 
+	if (decal_atlas.rects_buffer.is_valid()) {
+		RD::get_singleton()->free_rid(decal_atlas.rects_buffer);
+		decal_atlas.rects_buffer = RID();
+	}
+
 	int border = 1 << decal_atlas.mipmaps;
+
+	Vector<uint8_t> rects_bytes;
+	// Reserve index 0 as vec4(0.0) for unused/missing decal textures.
+	rects_bytes.resize(4 * sizeof(float));
+	memset(rects_bytes.ptrw(), 0, rects_bytes.size());
 
 	if (decal_atlas.textures.size()) {
 		//generate atlas
@@ -4063,6 +4088,17 @@ void TextureStorage::update_decal_atlas() {
 		decal_atlas.size.width = base_size * border;
 		decal_atlas.size.height = Math::nearest_power_of_2_templated(atlas_height * border);
 
+		if (item_count > 0xFFFF) {
+			WARN_PRINT_ONCE("Decal atlas exceeded 65,535 textures; additional decal textures will not be rendered.");
+		}
+		const int max_rect_entries = MIN(item_count, 0xFFFF);
+		rects_bytes.resize((1 + max_rect_entries) * 4 * sizeof(float));
+		float *rects_ptr = reinterpret_cast<float *>(rects_bytes.ptrw());
+		rects_ptr[0] = 0.0f;
+		rects_ptr[1] = 0.0f;
+		rects_ptr[2] = 0.0f;
+		rects_ptr[3] = 0.0f;
+
 		for (int i = 0; i < item_count; i++) {
 			DecalAtlas::Texture *t = decal_atlas.textures.getptr(items[i].texture);
 			t->uv_rect.position = items[i].pos * border + Vector2i(border / 2, border / 2);
@@ -4070,12 +4106,26 @@ void TextureStorage::update_decal_atlas() {
 
 			t->uv_rect.position /= Size2(decal_atlas.size);
 			t->uv_rect.size /= Size2(decal_atlas.size);
+
+			if (i < max_rect_entries) {
+				uint16_t rect_idx = uint16_t(i + 1);
+				t->rect_index = rect_idx;
+				float *dst = rects_ptr + rect_idx * 4;
+				dst[0] = t->uv_rect.position.x;
+				dst[1] = t->uv_rect.position.y;
+				dst[2] = t->uv_rect.size.x;
+				dst[3] = t->uv_rect.size.y;
+			} else {
+				t->rect_index = 0;
+			}
 		}
 	} else {
 		//use border as size, so it at least has enough mipmaps
 		decal_atlas.size.width = border;
 		decal_atlas.size.height = border;
 	}
+
+	decal_atlas.rects_buffer = RD::get_singleton()->storage_buffer_create(rects_bytes.size(), rects_bytes);
 
 	//blit textures
 
@@ -4237,9 +4287,27 @@ void TextureStorage::set_max_decals(const uint32_t p_max_decals) {
 void TextureStorage::update_decal_buffer(const PagedArray<RID> &p_decals, const Transform3D &p_camera_xform) {
 	ForwardIDStorage *forward_id_storage = ForwardIDStorage::get_singleton();
 
-	Transform3D uv_xform;
-	uv_xform.basis.scale(Vector3(2.0, 1.0, 2.0));
-	uv_xform.origin = Vector3(-1.0, 0.0, -1.0);
+	constexpr float HALF_MAX = 65504.0f;
+	constexpr float HALF_MIN_NORMAL = 6.103515625e-5f; // 2^-14, avoids FTZ flush to 0 for small positive exponents.
+
+	auto pack_snorm16 = [](float p_value) -> uint16_t {
+		int32_t v = (int32_t)Math::round(CLAMP(p_value, -1.0f, 1.0f) * 32767.0f);
+		return (uint16_t)(int16_t)v;
+	};
+	auto pack_snorm2x16 = [&](float p_x, float p_y) -> uint32_t {
+		return uint32_t(pack_snorm16(p_x)) | (uint32_t(pack_snorm16(p_y)) << 16);
+	};
+	auto pack_half2x16 = [](float p_x, float p_y) -> uint32_t {
+		const float cx = Math::is_nan(p_x) ? 0.0f : CLAMP(p_x, -HALF_MAX, HALF_MAX);
+		const float cy = Math::is_nan(p_y) ? 0.0f : CLAMP(p_y, -HALF_MAX, HALF_MAX);
+		return uint32_t(Math::make_half_float(cx)) | (uint32_t(Math::make_half_float(cy)) << 16);
+	};
+	auto clamp_fade_exp = [](float p_fade) -> float {
+		if (!(p_fade > 0.0f)) {
+			return 0.0f;
+		}
+		return CLAMP(p_fade, HALF_MIN_NORMAL, HALF_MAX);
+	};
 
 	uint32_t decals_size = p_decals.size();
 
@@ -4308,99 +4376,67 @@ void TextureStorage::update_decal_buffer(const PagedArray<RID> &p_decals, const 
 
 		DecalData &dd = decals[i];
 
-		Vector3 decal_extents = decal->size / 2;
-
-		Transform3D scale_xform;
-		scale_xform.basis.scale(decal_extents);
-
-		Transform3D xform = decal_instance->transform;
-
-		Transform3D camera_inverse_xform = p_camera_xform.affine_inverse();
-
-		Transform3D to_decal_xform = (camera_inverse_xform * xform * scale_xform * uv_xform).affine_inverse();
-		MaterialStorage::store_transform(to_decal_xform, dd.xform);
-
-		Vector3 normal = xform.basis.get_column(Vector3::AXIS_Y).normalized();
-		normal = camera_inverse_xform.basis.xform(normal); //camera is normalized, so fine
-
-		dd.normal[0] = normal.x;
-		dd.normal[1] = normal.y;
-		dd.normal[2] = normal.z;
-		dd.normal_fade = decal->normal_fade;
-
 		RID albedo_tex = decal->textures[RSE::DECAL_TEXTURE_ALBEDO];
 		RID emission_tex = decal->textures[RSE::DECAL_TEXTURE_EMISSION];
-		if (albedo_tex.is_valid()) {
-			Rect2 rect = decal_atlas_get_texture_rect(albedo_tex);
-			dd.albedo_rect[0] = rect.position.x;
-			dd.albedo_rect[1] = rect.position.y;
-			dd.albedo_rect[2] = rect.size.x;
-			dd.albedo_rect[3] = rect.size.y;
-		} else {
-			if (!emission_tex.is_valid()) {
-				continue; //no albedo, no emission, no decal.
-			}
-			dd.albedo_rect[0] = 0;
-			dd.albedo_rect[1] = 0;
-			dd.albedo_rect[2] = 0;
-			dd.albedo_rect[3] = 0;
+		if (!albedo_tex.is_valid() && !emission_tex.is_valid()) {
+			memset(&dd, 0, sizeof(DecalData));
+			continue; //no albedo, no emission, no decal.
 		}
 
+		Vector3 decal_extents = decal->size / 2;
+		Transform3D xform = decal_instance->transform;
+		Transform3D camera_inverse_xform = p_camera_xform.affine_inverse();
+		Transform3D view_xform = camera_inverse_xform * xform;
+
+		// Note: Compacting the transform to quaternion + extents discards non-orthogonal shear.
+		const real_t det = view_xform.basis.determinant();
+		Vector3 ext = view_xform.basis.get_scale() * decal_extents;
+		if (!view_xform.origin.is_finite() || !Math::is_finite(det) || det == 0 ||
+				!ext.is_finite() || Math::is_zero_approx(ext.x) || Math::is_zero_approx(ext.y) || Math::is_zero_approx(ext.z)) {
+			memset(&dd, 0, sizeof(DecalData));
+			continue;
+		}
+
+		Basis rot_basis = view_xform.basis.orthonormalized();
+		const real_t rot_det = rot_basis.determinant();
+		if (!Math::is_finite(rot_det) || Math::is_zero_approx(rot_det)) {
+			memset(&dd, 0, sizeof(DecalData));
+			continue;
+		}
+		if (rot_det < 0) {
+			rot_basis.scale(Vector3(-1, -1, -1));
+		}
+		Quaternion q = rot_basis.get_quaternion().normalized();
+
+		dd.pos_x = view_xform.origin.x;
+		dd.pos_y = view_xform.origin.y;
+		dd.pos_z = view_xform.origin.z;
+		dd.mask = decal->cull_mask;
+
+		dd.inv_ext_x = 0.5f / ext.x;
+		dd.inv_ext_y = 1.0f / ext.y;
+		dd.inv_ext_z = 0.5f / ext.z;
+		// Clamp normal_fade below 0.99975586 so fp16 does not round up to 1.0 (smoothstep(1.0, 1.0, x) UB).
+		dd.packed_normal_fade_albedo_mix = pack_half2x16(CLAMP(decal->normal_fade, 0.0f, 0.9995f), decal->albedo_mix);
+
+		dd.quat_xy = pack_snorm2x16(q.x, q.y);
+		dd.quat_zw = pack_snorm2x16(q.z, q.w);
+
+		uint16_t albedo_idx = albedo_tex.is_valid() ? decal_atlas_get_texture_rect_index(albedo_tex) : 0;
 		RID normal_tex = decal->textures[RSE::DECAL_TEXTURE_NORMAL];
-
-		if (normal_tex.is_valid()) {
-			Rect2 rect = decal_atlas_get_texture_rect(normal_tex);
-			dd.normal_rect[0] = rect.position.x;
-			dd.normal_rect[1] = rect.position.y;
-			dd.normal_rect[2] = rect.size.x;
-			dd.normal_rect[3] = rect.size.y;
-
-			Basis normal_xform = camera_inverse_xform.basis * xform.basis.orthonormalized();
-			MaterialStorage::store_basis_3x4(normal_xform, dd.normal_xform);
-		} else {
-			dd.normal_rect[0] = 0;
-			dd.normal_rect[1] = 0;
-			dd.normal_rect[2] = 0;
-			dd.normal_rect[3] = 0;
-		}
-
+		uint16_t normal_idx = normal_tex.is_valid() ? decal_atlas_get_texture_rect_index(normal_tex) : 0;
 		RID orm_tex = decal->textures[RSE::DECAL_TEXTURE_ORM];
-		if (orm_tex.is_valid()) {
-			Rect2 rect = decal_atlas_get_texture_rect(orm_tex);
-			dd.orm_rect[0] = rect.position.x;
-			dd.orm_rect[1] = rect.position.y;
-			dd.orm_rect[2] = rect.size.x;
-			dd.orm_rect[3] = rect.size.y;
-		} else {
-			dd.orm_rect[0] = 0;
-			dd.orm_rect[1] = 0;
-			dd.orm_rect[2] = 0;
-			dd.orm_rect[3] = 0;
-		}
+		uint16_t orm_idx = orm_tex.is_valid() ? decal_atlas_get_texture_rect_index(orm_tex) : 0;
+		uint16_t emission_idx = emission_tex.is_valid() ? decal_atlas_get_texture_rect_index(emission_tex) : 0;
 
-		if (emission_tex.is_valid()) {
-			Rect2 rect = decal_atlas_get_texture_rect(emission_tex);
-			dd.emission_rect[0] = rect.position.x;
-			dd.emission_rect[1] = rect.position.y;
-			dd.emission_rect[2] = rect.size.x;
-			dd.emission_rect[3] = rect.size.y;
-		} else {
-			dd.emission_rect[0] = 0;
-			dd.emission_rect[1] = 0;
-			dd.emission_rect[2] = 0;
-			dd.emission_rect[3] = 0;
-		}
+		dd.atlas_albedo_normal = uint32_t(albedo_idx) | (uint32_t(normal_idx) << 16);
+		dd.atlas_orm_emission = uint32_t(orm_idx) | (uint32_t(emission_idx) << 16);
 
 		Color modulate = decal->modulate.srgb_to_linear();
-		dd.modulate[0] = modulate.r;
-		dd.modulate[1] = modulate.g;
-		dd.modulate[2] = modulate.b;
-		dd.modulate[3] = modulate.a * fade;
+		dd.modulate_rg = pack_half2x16(modulate.r, modulate.g);
+		dd.modulate_ba = pack_half2x16(modulate.b, modulate.a * fade);
+		dd.upper_lower_fade = pack_half2x16(clamp_fade_exp(decal->upper_fade), clamp_fade_exp(decal->lower_fade));
 		dd.emission_energy = decal->emission_energy * fade;
-		dd.albedo_mix = decal->albedo_mix;
-		dd.mask = decal->cull_mask;
-		dd.upper_fade = decal->upper_fade;
-		dd.lower_fade = decal->lower_fade;
 
 		// hook for subclass to do further processing.
 		RendererSceneRenderRD::get_singleton()->setup_added_decal(xform, decal_extents);
