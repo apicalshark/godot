@@ -115,10 +115,13 @@ void main() {
 	float inv_samples = 1.0 / float(sample_count);
 
 	for (int i = 0; i < sample_count; i++) {
-		// Biased gather interval: [-0.5, +0.5] shifted by -shutter_bias because Godot's velocity points backward
-		// (prev_uv = uv + velocity). Thus shutter_bias = -0.5 (trailing) samples along +v_n (behind moving object),
-		// and shutter_bias = +0.5 (leading) samples along -v_n (ahead of moving object).
-		float t = ((float(i) + jitter) * inv_samples - 0.5) - params.shutter_bias;
+		// Biased gather interval: [-0.5, +0.5] shifted by +shutter_bias.
+		// Godot's velocity points backward (prev_uv = uv + velocity, so v_n points behind the object).
+		// Because this is a gather filter, pixels behind the object (at obj + v_n) must sample along -v_n
+		// to pull the object's color into the trail. Thus shutter_bias = -0.5 (trailing) gives t in [-1, 0]
+		// (gathering along -v_n -> visible trail behind the object), and +0.5 (leading) gives t in [0, +1]
+		// (gathering along +v_n -> visible streak ahead of the object).
+		float t = ((float(i) + jitter) * inv_samples - 0.5) + params.shutter_bias;
 		vec2 offset_px = v_n * t;
 		float dist_px = length(offset_px);
 

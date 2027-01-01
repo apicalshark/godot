@@ -394,13 +394,14 @@ TEST_CASE("[PostProcessing] Shader mathematical invariants (Khronos PBR Neutral,
 	CHECK(accum == doctest::Approx(1.0f));
 	CHECK(Math::lerp(1.0f, accum, 0.05f) == doctest::Approx(1.0f));
 
-	// 6. Motion blur shutter_bias sign convention with Godot's backward velocity (prev_uv = uv + vel):
-	// shutter_bias = -0.5 (trailing) -> t in [0, +1] (samples along +v_n, behind object).
-	// shutter_bias = +0.5 (leading)  -> t in [-1, 0] (samples along -v_n, ahead of object).
-	float t_trail_mid = (0.5f - 0.5f) - (-0.5f);
-	float t_lead_mid = (0.5f - 0.5f) - (0.5f);
-	CHECK(t_trail_mid == doctest::Approx(0.5f));
-	CHECK(t_lead_mid == doctest::Approx(-0.5f));
+	// 6. Motion blur shutter_bias gather-direction convention with Godot's backward velocity (prev_uv = uv + vel):
+	// Pixels behind the object (at obj + v_n) gather along -v_n to form a trailing streak:
+	// shutter_bias = -0.5 (trailing) -> t in [-1, 0] (midpoint -0.5, gathers along -v_n -> trail behind object).
+	// shutter_bias = +0.5 (leading)  -> t in [0, +1] (midpoint +0.5, gathers along +v_n -> streak ahead of object).
+	float t_trail_mid = (0.5f - 0.5f) + (-0.5f);
+	float t_lead_mid = (0.5f - 0.5f) + (0.5f);
+	CHECK(t_trail_mid == doctest::Approx(-0.5f));
+	CHECK(t_lead_mid == doctest::Approx(0.5f));
 
 	// 7. Khronos PBR Neutral HDR paper-white preservation: shadows & midtones must match SDR identically
 	// at output_max_value = 4.0, while highlights compress smoothly toward 4.0.
