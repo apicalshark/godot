@@ -298,6 +298,7 @@ private:
 			int panorama_to_dp_users;
 			int users;
 			Rect2 uv_rect;
+			uint16_t rect_index = 0;
 			bool drawn = false;
 		};
 
@@ -324,6 +325,7 @@ private:
 
 		RID texture;
 		RID texture_srgb;
+		RID rects_buffer;
 		struct MipMap {
 			RID fb;
 			RID texture;
@@ -368,22 +370,27 @@ private:
 	/* DECAL DATA (UBO) */
 
 	struct DecalData {
-		float xform[16];
-		float inv_extents[3];
-		float albedo_mix;
-		float albedo_rect[4];
-		float normal_rect[4];
-		float orm_rect[4];
-		float emission_rect[4];
-		float modulate[4];
-		float emission_energy;
+		float pos_x;
+		float pos_y;
+		float pos_z;
 		uint32_t mask;
-		float upper_fade;
-		float lower_fade;
-		float normal_xform[12];
-		float normal[3];
-		float normal_fade;
+
+		float inv_ext_x;
+		float inv_ext_y;
+		float inv_ext_z;
+		uint32_t packed_normal_fade_albedo_mix;
+
+		uint32_t quat_xy;
+		uint32_t quat_zw;
+		uint32_t atlas_albedo_normal;
+		uint32_t atlas_orm_emission;
+
+		uint32_t modulate_rg;
+		uint32_t modulate_ba;
+		uint32_t upper_lower_fade;
+		float emission_energy;
 	};
+	static_assert(sizeof(DecalData) == 64);
 
 	struct DecalInstanceSort {
 		float depth;
@@ -715,6 +722,7 @@ public:
 
 	RID decal_atlas_get_texture() const;
 	RID decal_atlas_get_texture_srgb() const;
+	RID decal_atlas_get_rects_buffer() const;
 	_FORCE_INLINE_ Rect2 decal_atlas_get_texture_rect(RID p_texture) {
 		DecalAtlas::Texture *t = decal_atlas.textures.getptr(p_texture);
 		if (!t) {
@@ -722,6 +730,14 @@ public:
 		}
 
 		return t->uv_rect;
+	}
+	_FORCE_INLINE_ uint16_t decal_atlas_get_texture_rect_index(RID p_texture) const {
+		const DecalAtlas::Texture *t = decal_atlas.textures.getptr(p_texture);
+		if (!t) {
+			return 0;
+		}
+
+		return t->rect_index;
 	}
 
 	virtual RID decal_allocate() override;
