@@ -6,6 +6,7 @@
 
 #include "../cluster_data_inc.glsl"
 #include "../decal_data_inc.glsl"
+#include "../working_color_space_inc.glsl"
 
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 
@@ -22,7 +23,7 @@ layout(push_constant, std430) uniform Params {
 
 	float cluster_z_scale;
 	float cluster_z_offset;
-	uint pad0;
+	uint working_color_space;
 	uint pad1;
 }
 params;
@@ -179,6 +180,7 @@ void main() {
 				} else {
 					decal_albedo = textureLod(sampler2D(decal_atlas_srgb, decal_sampler), uv_local.xz * albedo_rect.zw + albedo_rect.xy, 0.0);
 				}
+				decal_albedo.rgb = working_color_space_from_rec709(decal_albedo.rgb, params.working_color_space);
 				decal_albedo *= decal_modulate;
 				decal_albedo.a *= fade;
 

@@ -47,6 +47,7 @@ private:
 	HashMap<StringName, RSE::GlobalShaderParameterType> global_shader_variables;
 
 	struct DummyShader {
+		String code;
 		HashMap<StringName, ShaderLanguage::ShaderNode::Uniform> uniforms;
 	};
 
@@ -97,7 +98,7 @@ public:
 	virtual void shader_set_code(RID p_shader, const String &p_code) override;
 	virtual void shader_set_path_hint(RID p_shader, const String &p_code) override {}
 
-	virtual String shader_get_code(RID p_shader) const override { return ""; }
+	virtual String shader_get_code(RID p_shader) const override;
 	virtual void get_shader_parameter_list(RID p_shader, List<PropertyInfo> *p_param_list) const override;
 
 	virtual void shader_set_default_texture_parameter(RID p_shader, const StringName &p_name, RID p_texture, int p_index) override {}

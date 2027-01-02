@@ -95,6 +95,7 @@ public:
 		bool decal_use_mipmaps = false;
 		float cluster_z_scale = 1.0f;
 		float cluster_z_offset = 0.0f;
+		uint32_t working_color_space = 0;
 	};
 
 	void project_dbuffer_decals(RID p_depth_texture, RID p_cluster_buffer, RID p_decal_buffer, RID p_decal_atlas_rects, RID p_decal_atlas, RID p_decal_atlas_srgb, RID p_decal_sampler, RID p_dbuffer_albedo, RID p_dbuffer_normal, RID p_dbuffer_orm, const DBufferDecalParams &p_params);
@@ -144,7 +145,7 @@ private:
 
 		float cluster_z_scale;
 		float cluster_z_offset;
-		uint32_t pad0;
+		uint32_t working_color_space;
 		uint32_t pad1;
 	};
 

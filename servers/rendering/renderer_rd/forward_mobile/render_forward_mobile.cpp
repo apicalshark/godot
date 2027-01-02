@@ -1138,7 +1138,7 @@ void RenderForwardMobile::_render_scene(RenderDataRD *p_render_data, const Color
 					RendererRD::MaterialStorage::get_singleton()->material_set_param(sky.sky_scene_state.fog_material, "clear_color", Variant(clear_color));
 				}
 
-				clear_color = clear_color.srgb_to_linear();
+				clear_color = WorkingColorSpaceUtil::srgb_to_working_linear(clear_color);
 				clear_color.r *= bg_energy_multiplier;
 				clear_color.g *= bg_energy_multiplier;
 				clear_color.b *= bg_energy_multiplier;
@@ -1186,10 +1186,10 @@ void RenderForwardMobile::_render_scene(RenderDataRD *p_render_data, const Color
 		}
 
 		if (bg_mode != RSE::ENV_BG_CLEAR_COLOR && bg_mode != RSE::ENV_BG_COLOR) {
-			clear_color = clear_color.srgb_to_linear();
+			clear_color = WorkingColorSpaceUtil::srgb_to_working_linear(clear_color);
 		}
 	} else {
-		clear_color = p_default_bg_color.srgb_to_linear();
+		clear_color = WorkingColorSpaceUtil::srgb_to_working_linear(p_default_bg_color);
 	}
 
 	// After this point clear_color has linear encoding.
