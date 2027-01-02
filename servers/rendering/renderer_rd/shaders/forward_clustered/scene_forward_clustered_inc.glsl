@@ -12,6 +12,7 @@
 #include "../decal_data_inc.glsl"
 #include "../oct_inc.glsl"
 #include "../scene_data_inc.glsl"
+#include "../working_color_space_inc.glsl"
 
 #if !defined(MODE_RENDER_DEPTH) || defined(MODE_RENDER_MATERIAL) || defined(MODE_RENDER_SDF) || defined(MODE_RENDER_NORMAL_ROUGHNESS) || defined(MODE_RENDER_VOXEL_GI) || defined(TANGENT_USED) || defined(NORMAL_MAP_USED) || defined(BENT_NORMAL_MAP_USED) || defined(LIGHT_ANISOTROPY_USED)
 #ifndef NORMAL_USED
@@ -203,6 +204,7 @@ layout(set = 0, binding = 2) uniform sampler shadow_sampler;
 #define SCREEN_SPACE_EFFECTS_FLAGS_RESOLVE_SSR (1 << 3)
 #define SCREEN_SPACE_EFFECTS_FLAGS_USE_SSCS (1 << 4)
 #define SCREEN_SPACE_EFFECTS_FLAGS_SUPPRESS_BUILTIN_GI (1 << 5)
+#define SCREEN_SPACE_EFFECTS_FLAGS_USE_DBUFFER_DECALS (1 << 6)
 
 layout(set = 0, binding = 3, std430) restrict readonly buffer OmniLights {
 	LightData data[];
@@ -502,11 +504,17 @@ layout(set = 1, binding = 34) uniform texture2DArray ssil_buffer;
 layout(set = 1, binding = 35) uniform texture2DArray ssr_buffer;
 layout(set = 1, binding = 36) uniform texture2DArray ssr_mip_level_buffer;
 layout(set = 1, binding = 37) uniform texture2DArray sscs_buffer;
+layout(set = 1, binding = 39) uniform texture2DArray dbuffer_albedo;
+layout(set = 1, binding = 40) uniform texture2DArray dbuffer_normal;
+layout(set = 1, binding = 41) uniform texture2DArray dbuffer_orm;
 #else
 layout(set = 1, binding = 34) uniform texture2D ssil_buffer;
 layout(set = 1, binding = 35) uniform texture2D ssr_buffer;
 layout(set = 1, binding = 36) uniform texture2D ssr_mip_level_buffer;
 layout(set = 1, binding = 37) uniform texture2DArray sscs_buffer;
+layout(set = 1, binding = 39) uniform texture2D dbuffer_albedo;
+layout(set = 1, binding = 40) uniform texture2D dbuffer_normal;
+layout(set = 1, binding = 41) uniform texture2D dbuffer_orm;
 #endif // USE_MULTIVIEW
 
 #endif

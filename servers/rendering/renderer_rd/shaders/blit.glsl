@@ -24,7 +24,7 @@ layout(push_constant, std140) uniform Pos {
 
 	float reference_multiplier;
 	float output_max_value;
-	uint pad1;
+	uint working_color_space;
 	uint pad2;
 }
 data;
@@ -70,7 +70,7 @@ layout(push_constant, std140) uniform Pos {
 
 	float reference_multiplier;
 	float output_max_value;
-	uint pad1;
+	uint working_color_space;
 	uint pad2;
 }
 data;
@@ -88,14 +88,18 @@ layout(binding = 0) uniform sampler2D src_rt;
 // Keep in sync with `RenderingDeviceCommons::ColorSpace`.
 #define COLOR_SPACE_REC709_LINEAR 0
 #define COLOR_SPACE_REC709_NONLINEAR_SRGB 1
+#define COLOR_SPACE_REC2020_LINEAR 2
+#define COLOR_SPACE_ACESCG_LINEAR 3
+
+#include "working_color_space_inc.glsl"
 
 vec3 srgb_to_linear(vec3 color) {
-	return mix(pow((color.rgb + vec3(0.055)) * (1.0 / (1.0 + 0.055)), vec3(2.4)), color.rgb * (1.0 / 12.92), lessThan(color.rgb, vec3(0.04045)));
+	return mix(pow(max((color.rgb + vec3(0.055)) * (1.0 / (1.0 + 0.055)), vec3(0.0)), vec3(2.4)), color.rgb * (1.0 / 12.92), lessThan(color.rgb, vec3(0.04045)));
 }
 
 vec3 linear_to_srgb(vec3 color) {
 	const vec3 a = vec3(0.055f);
-	return mix((vec3(1.0f) + a) * pow(color.rgb, vec3(1.0f / 2.4f)) - a, 12.92f * color.rgb, lessThan(color.rgb, vec3(0.0031308f)));
+	return mix((vec3(1.0f) + a) * pow(max(color.rgb, vec3(0.0f)), vec3(1.0f / 2.4f)) - a, 12.92f * color.rgb, lessThan(color.rgb, vec3(0.0031308f)));
 }
 
 // From https://alex.vlachos.com/graphics/Alex_Vlachos_Advanced_VR_Rendering_GDC2015.pdf
@@ -158,24 +162,42 @@ void main() {
 			color.rgb = srgb_to_linear(color.rgb);
 		}
 
-		// Negative values may be interpreted as scRGB colors,
-		// so clip them to the intended Rec. 709 colors.
-		// Additionally, it is important that the game developer can trust that
-		// Window.output_max_linear_value is truly the max output value, even if
-		// the max luminance has been misconfigured by the player. This ensures that
-		// the resulting image will always be as the game developer expects when they
-		// use Window.output_max_linear_value and tonemapping functions will behave
-		// as expected.
-		color.rgb = clamp(color.rgb, vec3(0.0), vec3(data.output_max_value));
+		if (data.working_color_space == WORKING_COLOR_SPACE_REC709) {
+			// Negative values may be interpreted as scRGB colors,
+			// so clip them to the intended Rec. 709 colors when Rec. 709 working primaries are active.
+			color.rgb = clamp(color.rgb, vec3(0.0), vec3(data.output_max_value));
+		} else {
+			// Preserve wide-gamut scRGB negative channels by clamping in active working primaries
+			// rather than prematurely clipping negative Rec. 709 channels.
+			vec3 working = working_color_space_from_rec709(color.rgb, data.working_color_space);
+			working = clamp(working, vec3(0.0), vec3(data.output_max_value));
+			color.rgb = working_color_space_to_rec709(working, data.working_color_space);
+		}
 
 		// Adjust brightness of SDR content to reference luminance.
+		color.rgb *= data.reference_multiplier;
+	} else if (data.target_color_space == COLOR_SPACE_REC2020_LINEAR) {
+		if (data.source_is_srgb == true) {
+			color.rgb = srgb_to_linear(color.rgb);
+		}
+
+		color.rgb = REC709_TO_REC2020_MAT * color.rgb;
+		color.rgb = clamp(color.rgb, vec3(0.0), vec3(data.output_max_value));
+		color.rgb *= data.reference_multiplier;
+	} else if (data.target_color_space == COLOR_SPACE_ACESCG_LINEAR) {
+		if (data.source_is_srgb == true) {
+			color.rgb = srgb_to_linear(color.rgb);
+		}
+
+		color.rgb = REC709_TO_ACESCG_MAT * color.rgb;
+		color.rgb = clamp(color.rgb, vec3(0.0), vec3(data.output_max_value));
 		color.rgb *= data.reference_multiplier;
 	} else if (data.target_color_space == COLOR_SPACE_REC709_NONLINEAR_SRGB) {
 		// Negative values and values above 1.0 will be clipped by the target,
 		// so no need to clip them here.
 		if (data.source_is_srgb == false) {
 			// linear -> sRGB conversion
-			color.rgb = linear_to_srgb(color.rgb);
+			color.rgb = linear_to_srgb(max(color.rgb, vec3(0.0)));
 
 			// Even if debanding was applied earlier in the rendering process, it must
 			// be reapplied after the linear_to_srgb floating point operations.

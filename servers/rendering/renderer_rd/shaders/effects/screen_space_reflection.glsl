@@ -4,6 +4,8 @@
 
 #VERSION_DEFINES
 
+#include "../working_color_space_inc.glsl"
+
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 
 layout(set = 0, binding = 0) uniform sampler2D source_last_frame;
@@ -29,7 +31,7 @@ layout(push_constant, std430) uniform Params {
 	float depth_tolerance;
 	bool orthogonal;
 	int view_index;
-	int pad1;
+	uint working_color_space;
 	int pad2;
 	int pad3;
 }
@@ -287,8 +289,8 @@ void main() {
 			color = vec4(textureLod(source_last_frame, reprojected_pos.xy, 0).xyz, 1.0) * validity;
 
 			// Tone map the SSR color to have smoother roughness filtering across samples with varying luminance.
-			const vec3 rec709_luminance_weights = vec3(0.2126, 0.7152, 0.0722);
-			color.rgb /= 1.0 + dot(color.rgb, rec709_luminance_weights);
+			vec3 ssr_luminance_weights = working_color_space_luminance_weights(params.working_color_space);
+			color.rgb /= 1.0 + dot(color.rgb, ssr_luminance_weights);
 		}
 
 		if (roughness > 0.001) {

@@ -41,6 +41,7 @@
 #include "servers/rendering/rendering_device.h"
 #include "servers/rendering/rendering_server_default.h"
 #include "servers/rendering/storage/ltc_lut.gen.h"
+#include "servers/rendering/working_color_space.h"
 
 #include "modules/modules_enabled.gen.h" // For texture_streaming.
 
@@ -90,6 +91,51 @@ void RenderForwardClustered::RenderBufferDataForwardClustered::ensure_voxelgi() 
 	}
 }
 
+void RenderForwardClustered::RenderBufferDataForwardClustered::ensure_wboit() {
+	ERR_FAIL_NULL(render_buffers);
+
+	if (!render_buffers->has_texture(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_WBOIT_ACCUM)) {
+		bool msaa = render_buffers->get_msaa_3d() != RSE::VIEWPORT_MSAA_DISABLED;
+		uint32_t resolved_usage = RenderSceneBuffersRD::get_color_usage_bits(msaa, false, render_buffers->get_can_be_storage());
+		render_buffers->create_texture(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_WBOIT_ACCUM, RD::DATA_FORMAT_R16G16B16A16_SFLOAT, resolved_usage);
+		render_buffers->create_texture(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_WBOIT_REVEALAGE, RD::DATA_FORMAT_R16_SFLOAT, resolved_usage);
+		if (msaa) {
+			uint32_t msaa_usage = RenderSceneBuffersRD::get_color_usage_bits(false, true, false);
+			render_buffers->create_texture(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_WBOIT_ACCUM_MSAA, RD::DATA_FORMAT_R16G16B16A16_SFLOAT, msaa_usage, render_buffers->get_texture_samples());
+			render_buffers->create_texture(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_WBOIT_REVEALAGE_MSAA, RD::DATA_FORMAT_R16_SFLOAT, msaa_usage, render_buffers->get_texture_samples());
+		}
+	}
+}
+
+void RenderForwardClustered::RenderBufferDataForwardClustered::ensure_vfx(const Size2i &p_vfx_size) {
+	ERR_FAIL_NULL(render_buffers);
+	ERR_FAIL_COND(p_vfx_size.x <= 0 || p_vfx_size.y <= 0);
+
+	const bool has_existing = render_buffers->has_texture(RB_SCOPE_VFX, RB_TEX_VFX_COLOR);
+	if (RendererRD::TransparencyDBufferRD::should_recreate_vfx_buffers(has_existing, vfx_size, p_vfx_size)) {
+		if (has_existing) {
+			render_buffers->clear_context(RB_SCOPE_VFX);
+		}
+		vfx_size = p_vfx_size;
+		uint32_t color_usage = RD::TEXTURE_USAGE_COLOR_ATTACHMENT_BIT | RD::TEXTURE_USAGE_SAMPLING_BIT;
+		uint32_t depth_usage = RD::TEXTURE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | RD::TEXTURE_USAGE_SAMPLING_BIT;
+		render_buffers->create_texture(RB_SCOPE_VFX, RB_TEX_VFX_COLOR, RD::DATA_FORMAT_R16G16B16A16_SFLOAT, color_usage, RD::TEXTURE_SAMPLES_1, p_vfx_size);
+		render_buffers->create_texture(RB_SCOPE_VFX, RB_TEX_VFX_DEPTH, RenderSceneBuffersRD::get_depth_format(false, false, false), depth_usage, RD::TEXTURE_SAMPLES_1, p_vfx_size);
+		render_buffers->create_texture(RB_SCOPE_VFX, RB_TEX_VFX_LINEAR_DEPTH, RD::DATA_FORMAT_R32_SFLOAT, color_usage, RD::TEXTURE_SAMPLES_1, p_vfx_size);
+	}
+}
+
+void RenderForwardClustered::RenderBufferDataForwardClustered::ensure_dbuffer() {
+	ERR_FAIL_NULL(render_buffers);
+
+	if (!render_buffers->has_texture(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_DBUFFER_ALBEDO)) {
+		uint32_t usage = RD::TEXTURE_USAGE_STORAGE_BIT | RD::TEXTURE_USAGE_SAMPLING_BIT;
+		render_buffers->create_texture(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_DBUFFER_ALBEDO, RD::DATA_FORMAT_R16G16B16A16_SFLOAT, usage);
+		render_buffers->create_texture(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_DBUFFER_NORMAL, RD::DATA_FORMAT_R8G8B8A8_UNORM, usage);
+		render_buffers->create_texture(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_DBUFFER_ORM, RD::DATA_FORMAT_R8G8B8A8_UNORM, usage);
+	}
+}
+
 void RenderForwardClustered::RenderBufferDataForwardClustered::ensure_fsr2(RendererRD::FSR2Effect *p_effect) {
 	if (fsr2_context == nullptr) {
 		fsr2_context = p_effect->create_context(render_buffers->get_internal_size(), render_buffers->get_target_size());
@@ -119,12 +165,14 @@ void RenderForwardClustered::RenderBufferDataForwardClustered::free_data() {
 	// JIC, should already have been cleared
 	if (render_buffers) {
 		render_buffers->clear_context(RB_SCOPE_FORWARD_CLUSTERED);
+		render_buffers->clear_context(RB_SCOPE_VFX);
 		render_buffers->clear_context(RB_SCOPE_SSDS);
 		render_buffers->clear_context(RB_SCOPE_SSIL);
 		render_buffers->clear_context(RB_SCOPE_SSAO);
 		render_buffers->clear_context(RB_SCOPE_SSR);
 		render_buffers->clear_context(RB_SCOPE_SSCS);
 	}
+	vfx_size = Size2i(0, 0);
 
 	if (cluster_builder) {
 		memdelete(cluster_builder);
@@ -212,6 +260,42 @@ RID RenderForwardClustered::RenderBufferDataForwardClustered::get_color_pass_fb(
 	} else {
 		return FramebufferCacheRD::get_singleton()->get_cache_multiview(v_count, color, specular, velocity_buffer, depth);
 	}
+}
+
+RID RenderForwardClustered::RenderBufferDataForwardClustered::get_wboit_fb(bool p_multiview) {
+	ERR_FAIL_NULL_V(render_buffers, RID());
+	ensure_wboit();
+	bool use_msaa = render_buffers->get_msaa_3d() != RSE::VIEWPORT_MSAA_DISABLED;
+	int v_count = p_multiview ? render_buffers->get_view_count() : 1;
+
+	RID accum = render_buffers->get_texture(RB_SCOPE_FORWARD_CLUSTERED, use_msaa ? RB_TEX_WBOIT_ACCUM_MSAA : RB_TEX_WBOIT_ACCUM);
+	RID revealage = render_buffers->get_texture(RB_SCOPE_FORWARD_CLUSTERED, use_msaa ? RB_TEX_WBOIT_REVEALAGE_MSAA : RB_TEX_WBOIT_REVEALAGE);
+	RID depth = use_msaa ? render_buffers->get_texture(RB_SCOPE_BUFFERS, RB_TEX_DEPTH_MSAA) : render_buffers->get_depth_texture();
+
+	if (render_buffers->has_texture(RB_SCOPE_VRS, RB_TEXTURE)) {
+		RID vrs_texture = render_buffers->get_texture(RB_SCOPE_VRS, RB_TEXTURE);
+		return FramebufferCacheRD::get_singleton()->get_cache_multiview(v_count, accum, revealage, depth, vrs_texture);
+	} else {
+		return FramebufferCacheRD::get_singleton()->get_cache_multiview(v_count, accum, revealage, depth);
+	}
+}
+
+RID RenderForwardClustered::RenderBufferDataForwardClustered::get_vfx_fb(bool p_multiview) {
+	ERR_FAIL_NULL_V(render_buffers, RID());
+	int v_count = p_multiview ? render_buffers->get_view_count() : 1;
+
+	RID color = render_buffers->get_texture(RB_SCOPE_VFX, RB_TEX_VFX_COLOR);
+	RID depth = render_buffers->get_texture(RB_SCOPE_VFX, RB_TEX_VFX_DEPTH);
+	return FramebufferCacheRD::get_singleton()->get_cache_multiview(v_count, color, depth);
+}
+
+RID RenderForwardClustered::RenderBufferDataForwardClustered::get_vfx_depth_downsample_fb(bool p_multiview) {
+	ERR_FAIL_NULL_V(render_buffers, RID());
+	int v_count = p_multiview ? render_buffers->get_view_count() : 1;
+
+	RID linear_depth = render_buffers->get_texture(RB_SCOPE_VFX, RB_TEX_VFX_LINEAR_DEPTH);
+	RID depth = render_buffers->get_texture(RB_SCOPE_VFX, RB_TEX_VFX_DEPTH);
+	return FramebufferCacheRD::get_singleton()->get_cache_multiview(v_count, linear_depth, depth);
 }
 
 RID RenderForwardClustered::RenderBufferDataForwardClustered::get_depth_fb(DepthFrameBufferType p_type) {
@@ -469,6 +553,10 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 					pipeline_key.color_pass_flags |= SceneShaderForwardClustered::PIPELINE_COLOR_PASS_FLAG_MULTIVIEW;
 				}
 
+				if constexpr ((p_color_pass_flags & COLOR_PASS_FLAG_WBOIT) != 0) {
+					pipeline_key.color_pass_flags |= SceneShaderForwardClustered::PIPELINE_COLOR_PASS_FLAG_WBOIT;
+				}
+
 				pipeline_key.version = SceneShaderForwardClustered::PIPELINE_VERSION_COLOR_PASS;
 			} break;
 			case PASS_MODE_SHADOW:
@@ -499,7 +587,7 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 		pipeline_key.framebuffer_format_id = framebuffer_format;
 		pipeline_key.wireframe = p_params->force_wireframe;
 		pipeline_key.ubershader = 0;
-		if constexpr (p_pass_mode == PASS_MODE_COLOR && (p_color_pass_flags & COLOR_PASS_FLAG_TRANSPARENT) == 0) {
+		if constexpr (p_pass_mode == PASS_MODE_COLOR && (p_color_pass_flags & (COLOR_PASS_FLAG_TRANSPARENT | COLOR_PASS_FLAG_WBOIT)) == 0) {
 			pipeline_key.depth_equal_no_write = (p_params->force_depth_equal || (p_params->use_tier4_depth_equal && element_info.basepass_tier == RendererRD::HiZCullingRD::BASEPASS_TIER_PREPASSED_OPAQUE)) ? 1u : 0u;
 		} else {
 			pipeline_key.depth_equal_no_write = 0u;
@@ -682,6 +770,8 @@ void RenderForwardClustered::_render_list(RenderingDevice::DrawListID p_draw_lis
 				VALID_FLAG_COMBINATION(COLOR_PASS_FLAG_MOTION_VECTORS);
 				VALID_FLAG_COMBINATION(COLOR_PASS_FLAG_SEPARATE_SPECULAR | COLOR_PASS_FLAG_MULTIVIEW | COLOR_PASS_FLAG_MOTION_VECTORS);
 				VALID_FLAG_COMBINATION(COLOR_PASS_FLAG_TRANSPARENT | COLOR_PASS_FLAG_MULTIVIEW | COLOR_PASS_FLAG_MOTION_VECTORS);
+				VALID_FLAG_COMBINATION(COLOR_PASS_FLAG_WBOIT);
+				VALID_FLAG_COMBINATION(COLOR_PASS_FLAG_WBOIT | COLOR_PASS_FLAG_MULTIVIEW);
 				default: {
 					ERR_FAIL_MSG("Invalid color pass flag combination " + itos(p_params->color_pass_flags));
 				}
@@ -724,7 +814,7 @@ void RenderForwardClustered::_render_list_with_draw_list(RenderListParameters *p
 	RD::get_singleton()->draw_list_end();
 }
 
-uint32_t RenderForwardClustered::_setup_environment(const RenderDataRD *p_render_data, bool p_no_fog, const Size2i &p_screen_size, const Size2 &p_viewport_size, const Color &p_default_bg_color, bool p_opaque_render_buffers, bool p_apply_alpha_multiplier, bool p_pancake_shadows) {
+uint32_t RenderForwardClustered::_setup_environment(const RenderDataRD *p_render_data, bool p_no_fog, const Size2i &p_screen_size, const Size2 &p_viewport_size, const Color &p_default_bg_color, bool p_opaque_render_buffers, bool p_apply_alpha_multiplier, bool p_pancake_shadows, bool p_use_dbuffer_decals, uint32_t p_cluster_shift_reduce, const Size2i &p_cluster_screen_size) {
 	RendererRD::LightStorage *light_storage = RendererRD::LightStorage::get_singleton();
 
 	Ref<RenderSceneBuffersRD> rd = p_render_data->render_buffers;
@@ -749,11 +839,13 @@ uint32_t RenderForwardClustered::_setup_environment(const RenderDataRD *p_render
 
 	// now do implementation UBO
 
-	scene_state.ubo.cluster_shift = Math::get_shift_from_power_of_2(p_render_data->cluster_size);
+	uint32_t base_cluster_shift = Math::get_shift_from_power_of_2(p_render_data->cluster_size);
+	scene_state.ubo.cluster_shift = base_cluster_shift > p_cluster_shift_reduce ? (base_cluster_shift - p_cluster_shift_reduce) : 0u;
 	scene_state.ubo.max_cluster_element_count_div_32 = p_render_data->cluster_max_elements / 32;
 	{
-		uint32_t cluster_screen_width = Math::division_round_up((uint32_t)p_screen_size.width, p_render_data->cluster_size);
-		uint32_t cluster_screen_height = Math::division_round_up((uint32_t)p_screen_size.height, p_render_data->cluster_size);
+		Size2i cluster_size_src = (p_cluster_screen_size.width > 0 && p_cluster_screen_size.height > 0) ? p_cluster_screen_size : p_screen_size;
+		uint32_t cluster_screen_width = Math::division_round_up((uint32_t)cluster_size_src.width, p_render_data->cluster_size);
+		uint32_t cluster_screen_height = Math::division_round_up((uint32_t)cluster_size_src.height, p_render_data->cluster_size);
 		scene_state.ubo.cluster_type_size = cluster_screen_width * cluster_screen_height * (scene_state.ubo.max_cluster_element_count_div_32 + 32);
 		scene_state.ubo.cluster_width = cluster_screen_width;
 	}
@@ -815,6 +907,9 @@ uint32_t RenderForwardClustered::_setup_environment(const RenderDataRD *p_render
 		}
 		if (p_render_data->reflection_probe.is_null() && _compositor_effects_has_flag(p_render_data, RSE::COMPOSITOR_EFFECT_FLAG_SUPPRESS_BUILTIN_GI, RSE::COMPOSITOR_EFFECT_CALLBACK_TYPE_ANY)) {
 			ss_flags |= SCREEN_SPACE_EFFECTS_FLAGS_SUPPRESS_BUILTIN_GI;
+		}
+		if (p_opaque_render_buffers && p_use_dbuffer_decals) {
+			ss_flags |= SCREEN_SPACE_EFFECTS_FLAGS_USE_DBUFFER_DECALS;
 		}
 		scene_state.ubo.ss_effects_flags = ss_flags;
 	}
@@ -979,7 +1074,7 @@ _FORCE_INLINE_ static uint32_t _indices_to_primitives(RSE::PrimitiveType p_primi
 	static const uint32_t subtractor[RSE::PRIMITIVE_MAX] = { 0, 0, 1, 0, 2 };
 	return (p_indices - subtractor[p_primitive]) / divisor[p_primitive];
 }
-void RenderForwardClustered::_fill_render_list(RenderListType p_render_list, const RenderDataRD *p_render_data, PassMode p_pass_mode, bool p_using_sdfgi, bool p_using_opaque_gi, bool p_using_motion_pass, bool p_append, bool p_use_partial_prepass, float p_prepass_min_coverage, float p_near_alpha_min_coverage) {
+void RenderForwardClustered::_fill_render_list(RenderListType p_render_list, const RenderDataRD *p_render_data, PassMode p_pass_mode, bool p_using_sdfgi, bool p_using_opaque_gi, bool p_using_motion_pass, bool p_append, bool p_use_partial_prepass, float p_prepass_min_coverage, float p_near_alpha_min_coverage, bool p_use_wboit, RendererRD::TransparencyDBufferRD::ReducedVfxMode p_reduced_vfx_mode) {
 	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
 	uint64_t frame = RSG::rasterizer->get_frame_number();
 
@@ -1009,9 +1104,11 @@ void RenderForwardClustered::_fill_render_list(RenderListType p_render_list, con
 	if (!p_append) {
 		rl->clear();
 		if (p_render_list == RENDER_LIST_OPAQUE) {
-			// Opaque fills motion and alpha lists.
+			// Opaque fills motion and alpha/WBOIT/VFX lists.
 			render_list[RENDER_LIST_MOTION].clear();
 			render_list[RENDER_LIST_ALPHA].clear();
+			render_list[RENDER_LIST_WBOIT].clear();
+			render_list[RENDER_LIST_VFX].clear();
 		}
 	}
 
@@ -1230,8 +1327,30 @@ void RenderForwardClustered::_fill_render_list(RenderListType p_render_list, con
 				}
 
 				if (force_alpha || (surf->flags & GeometryInstanceSurfaceDataCache::FLAG_PASS_ALPHA)) {
-					surf->color_pass_inclusion_mask = COLOR_PASS_FLAG_TRANSPARENT;
-					render_list[RENDER_LIST_ALPHA].add_element(surf);
+#ifdef DEBUG_ENABLED
+					const bool is_overdraw_debug = unlikely(get_debug_draw_mode() == RSE::VIEWPORT_DEBUG_DRAW_OVERDRAW);
+#else
+					const bool is_overdraw_debug = false;
+#endif
+					const bool uses_screen_tex = (surf->flags & GeometryInstanceSurfaceDataCache::FLAG_USES_SCREEN_TEXTURE) != 0;
+					const bool is_particles = (surf->owner->base_flags & INSTANCE_DATA_FLAG_PARTICLES) != 0;
+					const SceneShaderForwardClustered::ShaderData *sd = surf->shader;
+					const int blend_mode = sd ? sd->blend_mode : RendererRD::MaterialStorage::ShaderData::BLEND_MODE_MIX;
+					const int alpha_aa_mode = sd ? sd->alpha_antialiasing_mode : SceneShaderForwardClustered::ShaderData::ALPHA_ANTIALIASING_OFF;
+					const bool uses_depth_prepass_alpha = sd ? sd->uses_depth_prepass_alpha : false;
+					const bool depth_draw_always = sd ? (sd->depth_draw == SceneShaderForwardClustered::ShaderData::DEPTH_DRAW_ALWAYS) : false;
+					const bool stencil_enabled = sd ? sd->stencil_enabled : false;
+
+					if (RendererRD::TransparencyDBufferRD::should_route_to_reduced_res_vfx(p_reduced_vfx_mode, is_particles, uses_screen_tex, blend_mode, alpha_aa_mode, uses_depth_prepass_alpha, depth_draw_always, stencil_enabled, is_overdraw_debug)) {
+						surf->color_pass_inclusion_mask = COLOR_PASS_FLAG_TRANSPARENT;
+						render_list[RENDER_LIST_VFX].add_element(surf);
+					} else if (RendererRD::TransparencyDBufferRD::should_route_to_wboit(p_use_wboit, uses_screen_tex, blend_mode, alpha_aa_mode, uses_depth_prepass_alpha, depth_draw_always, stencil_enabled, is_overdraw_debug)) {
+						surf->color_pass_inclusion_mask = COLOR_PASS_FLAG_WBOIT;
+						render_list[RENDER_LIST_WBOIT].add_element(surf);
+					} else {
+						surf->color_pass_inclusion_mask = COLOR_PASS_FLAG_TRANSPARENT;
+						render_list[RENDER_LIST_ALPHA].add_element(surf);
+					}
 					if (uses_gi) {
 						surf->sort.uses_forward_gi = 1;
 					}
@@ -2095,11 +2214,20 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 	const bool partial_prepass_setting = GLOBAL_GET_CACHED(bool, "rendering/driver/depth_prepass/partial_prepass");
 	const float prepass_min_coverage = GLOBAL_GET_CACHED(float, "rendering/driver/depth_prepass/prepass_min_screen_coverage");
 	const float near_alpha_min_coverage = GLOBAL_GET_CACHED(float, "rendering/driver/depth_prepass/near_alpha_test_screen_coverage");
+	const bool wboit_setting = GLOBAL_GET_CACHED(bool, "rendering/transparency/wboit/enable");
+	const int reduced_vfx_setting = GLOBAL_GET_CACHED(int, "rendering/transparency/reduced_res_vfx/mode");
+	const float bilateral_depth_sigma = GLOBAL_GET_CACHED(float, "rendering/transparency/reduced_res_vfx/bilateral_depth_sigma");
+	const float bilateral_spatial_sigma = GLOBAL_GET_CACHED(float, "rendering/transparency/reduced_res_vfx/bilateral_spatial_sigma");
+	const bool d_buffer_decals_setting = GLOBAL_GET_CACHED(bool, "rendering/decals/d_buffer/enable");
+
+	const bool use_wboit = wboit_setting && transparency_dbuffer != nullptr && !is_reflection_probe && rb_data.is_valid();
+	// Skip reduced-res VFX when a sub-rect render_region is active so particles render at full resolution with exact region bounds.
+	const RendererRD::TransparencyDBufferRD::ReducedVfxMode reduced_vfx_mode = (transparency_dbuffer != nullptr && !is_reflection_probe && rb_data.is_valid() && !p_render_data->render_region.has_area() && reduced_vfx_setting >= 1 && reduced_vfx_setting <= 2) ? RendererRD::TransparencyDBufferRD::ReducedVfxMode(reduced_vfx_setting) : RendererRD::TransparencyDBufferRD::REDUCED_VFX_DISABLED;
 
 	const bool ce_pre_opaque_depth = _compositor_effects_has_flag(p_render_data, RSE::COMPOSITOR_EFFECT_FLAG_ACCESS_RESOLVED_DEPTH, RSE::COMPOSITOR_EFFECT_CALLBACK_TYPE_PRE_OPAQUE);
 	const bool may_use_partial_depth_prepass = partial_prepass_setting && scene_shader.depth_prepass_enabled && !using_ssao && !using_ssr && !using_sscs && !using_ssil && !ce_pre_opaque_depth && !using_voxelgi && !using_sdfgi && !ce_needs_normal_roughness && get_debug_draw_mode() != RSE::VIEWPORT_DEBUG_DRAW_NORMAL_BUFFER && !is_reflection_probe;
 
-	_fill_render_list(RENDER_LIST_OPAQUE, p_render_data, PASS_MODE_COLOR, using_sdfgi, using_sdfgi || using_voxelgi, using_motion_pass, false, may_use_partial_depth_prepass, prepass_min_coverage, near_alpha_min_coverage);
+	_fill_render_list(RENDER_LIST_OPAQUE, p_render_data, PASS_MODE_COLOR, using_sdfgi, using_sdfgi || using_voxelgi, using_motion_pass, false, may_use_partial_depth_prepass, prepass_min_coverage, near_alpha_min_coverage, use_wboit, reduced_vfx_mode);
 
 	// Separate whether a depth prepass is required (force_depth_pre_pass) from whether an active
 	// prepass may be partial (allow_partial_depth_prepass). Any pre-opaque depth/normal consumer
@@ -2122,6 +2250,8 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 	}
 	render_list[RENDER_LIST_MOTION].sort_by_key();
 	render_list[RENDER_LIST_ALPHA].sort_by_reverse_depth_and_priority();
+	render_list[RENDER_LIST_WBOIT].sort_by_key();
+	render_list[RENDER_LIST_VFX].sort_by_reverse_depth_and_priority();
 
 	const bool use_gpu_hiz_culling = gpu_hiz_setting && hiz_culling != nullptr && !is_reflection_probe && rb_data.is_valid() && !render_list[RENDER_LIST_OPAQUE].elements.is_empty() && rb->get_internal_size().width > 0 && rb->get_internal_size().height > 0;
 
@@ -2129,6 +2259,8 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 	_fill_instance_data(RENDER_LIST_OPAQUE, render_info);
 	_fill_instance_data(RENDER_LIST_MOTION, render_info);
 	_fill_instance_data(RENDER_LIST_ALPHA, render_info);
+	_fill_instance_data(RENDER_LIST_WBOIT, render_info);
+	_fill_instance_data(RENDER_LIST_VFX, render_info);
 
 	// Locate the contiguous Tier 4 (prepass-eligible Tier 0) range at the end of RENDER_LIST_OPAQUE.
 	uint32_t tier4_begin = render_list[RENDER_LIST_OPAQUE].elements.size();
@@ -2199,7 +2331,7 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 		rb_data->ensure_normal_roughness_texture();
 	}
 
-	if (using_sss || using_separate_specular || scene_state.used_lightmap || scene_state.lightmaps_used > 0 || using_voxelgi || global_surface_data.sss_used) {
+	if (using_sss || using_separate_specular || scene_state.used_lightmap || scene_state.lightmaps_used > 0 || using_voxelgi || global_surface_data.sss_used || use_wboit) {
 		scene_shader.enable_advanced_shader_group(p_render_data->scene_data->view_count > 1);
 	}
 
@@ -2255,7 +2387,7 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 					RendererRD::MaterialStorage::get_singleton()->material_set_param(sky.sky_scene_state.fog_material, "clear_color", Variant(clear_color));
 				}
 
-				clear_color = clear_color.srgb_to_linear();
+				clear_color = WorkingColorSpaceUtil::srgb_to_working_linear(clear_color);
 				clear_color.r *= bg_energy_multiplier;
 				clear_color.g *= bg_energy_multiplier;
 				clear_color.b *= bg_energy_multiplier;
@@ -2308,10 +2440,10 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 		}
 
 		if (bg_mode != RSE::ENV_BG_CLEAR_COLOR && bg_mode != RSE::ENV_BG_COLOR) {
-			clear_color = clear_color.srgb_to_linear();
+			clear_color = WorkingColorSpaceUtil::srgb_to_working_linear(clear_color);
 		}
 	} else {
-		clear_color = p_default_bg_color.srgb_to_linear();
+		clear_color = WorkingColorSpaceUtil::srgb_to_working_linear(p_default_bg_color);
 	}
 
 	// After this point clear_color has linear encoding.
@@ -2332,6 +2464,25 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 
 	bool depth_pre_pass = (force_depth_pre_pass || scene_shader.depth_prepass_enabled) && depth_framebuffer.is_valid();
 	bool use_partial_depth_prepass = depth_pre_pass && allow_partial_depth_prepass;
+	bool has_decals = p_render_data->decals && p_render_data->decals->size() > 0;
+	bool decals_compatible_with_dbuffer = has_decals;
+	if (has_decals && d_buffer_decals_setting) {
+		// Automatically fall back to inline clustered decals if any visible decal uses emission
+		// or a non-default per-layer cull_mask (since D-Buffer targets do not store emission or per-instance layer masks).
+		RendererRD::TextureStorage *texture_storage = RendererRD::TextureStorage::get_singleton();
+		constexpr uint32_t DEFAULT_DECAL_CULL_MASK = (1u << 20) - 1u;
+		for (uint32_t i = 0; i < p_render_data->decals->size(); i++) {
+			RID decal_base = texture_storage->decal_instance_get_base((*p_render_data->decals)[i]);
+			if (decal_base.is_valid()) {
+				if (texture_storage->decal_get_texture(decal_base, RSE::DECAL_TEXTURE_EMISSION).is_valid() ||
+						(texture_storage->decal_get_cull_mask(decal_base) & DEFAULT_DECAL_CULL_MASK) != DEFAULT_DECAL_CULL_MASK) {
+					decals_compatible_with_dbuffer = false;
+					break;
+				}
+			}
+		}
+	}
+	bool using_d_buffer_decals = transparency_dbuffer != nullptr && RendererRD::TransparencyDBufferRD::can_activate_dbuffer_decals(d_buffer_decals_setting, depth_pre_pass, use_partial_depth_prepass, has_decals, decals_compatible_with_dbuffer, is_multiview, is_reflection_probe, rb_data.is_valid(), p_render_data->render_region.has_area());
 
 	SceneShaderForwardClustered::ShaderSpecialization base_specialization = scene_shader.default_specialization;
 	base_specialization.use_depth_fog = p_render_data->environment.is_valid() && environment_get_fog_mode(p_render_data->environment) == RSE::EnvironmentFogMode::ENV_FOG_MODE_DEPTH;
@@ -2481,7 +2632,7 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 		const uint32_t prepass_begin = use_partial_depth_prepass ? tier4_begin : 0u;
 		const uint32_t prepass_count = use_partial_depth_prepass ? tier4_count : opaque_element_count;
 
-		bool finish_depth = using_ssao || using_ssil || using_sscs || using_ssr || using_sdfgi || using_voxelgi || ce_pre_opaque_resolved_depth || ce_post_opaque_resolved_depth;
+		bool finish_depth = using_ssao || using_ssil || using_sscs || using_ssr || using_sdfgi || using_voxelgi || ce_pre_opaque_resolved_depth || ce_post_opaque_resolved_depth || using_d_buffer_decals;
 		RenderListParameters render_list_params(
 				render_list[RENDER_LIST_OPAQUE].elements.ptr() + prepass_begin,
 				render_list[RENDER_LIST_OPAQUE].element_info.ptr() + prepass_begin,
@@ -2616,7 +2767,7 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 	filter_cfg.has_opaque_non_vertex_lighting = scene_state.used_opaque_non_vertex_lighting;
 	filter_cfg.has_tier0_prepass_elements = has_tier0_opaque_consumers;
 	filter_cfg.has_non_tier0_opaque_elements = tier4_begin > 0;
-	filter_cfg.has_alpha_elements = !render_list[RENDER_LIST_ALPHA].elements.is_empty();
+	filter_cfg.has_alpha_elements = !render_list[RENDER_LIST_ALPHA].elements.is_empty() || !render_list[RENDER_LIST_WBOIT].elements.is_empty() || !render_list[RENDER_LIST_VFX].elements.is_empty();
 	filter_cfg.using_volumetric_fog = using_volumetric_fog;
 
 	const ClusterBuilderRD::ClusterFilterDecision filter_decision = ClusterBuilderRD::resolve_filter_decision(filter_cfg);
@@ -2634,6 +2785,73 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 
 	_pre_opaque_render(p_render_data, using_ssao, using_ssil, using_ssr, using_sscs, using_sdfgi || using_voxelgi, normal_roughness_views, voxel_gi_views, cluster_depth_texture, cluster_normal_roughness_texture, cluster_msaa_samples, filter_decision.build_unfiltered_clusters);
 
+	if (using_d_buffer_decals) {
+		RID decal_cluster_buffer = p_render_data->opaque_cluster_buffer.is_valid() ? p_render_data->opaque_cluster_buffer : p_render_data->cluster_buffer;
+		if (!RendererRD::TransparencyDBufferRD::can_dispatch_dbuffer_decals(using_d_buffer_decals, decal_cluster_buffer.is_valid())) {
+			// Fall back to inline clustered decals instead of sampling uninitialized D-Buffer textures.
+			using_d_buffer_decals = false;
+		} else {
+			RENDER_TIMESTAMP("Render D-Buffer Decals");
+			RD::get_singleton()->draw_command_begin_label("Render D-Buffer Decals");
+
+			rb_data->ensure_dbuffer();
+			RendererRD::TextureStorage *texture_storage = RendererRD::TextureStorage::get_singleton();
+			RID decal_sampler;
+			switch (decals_get_filter()) {
+				case RSE::DECAL_FILTER_NEAREST:
+					decal_sampler = samplers.get_sampler(RSE::CANVAS_ITEM_TEXTURE_FILTER_NEAREST, RSE::CANVAS_ITEM_TEXTURE_REPEAT_DISABLED);
+					break;
+				case RSE::DECAL_FILTER_LINEAR:
+					decal_sampler = samplers.get_sampler(RSE::CANVAS_ITEM_TEXTURE_FILTER_LINEAR, RSE::CANVAS_ITEM_TEXTURE_REPEAT_DISABLED);
+					break;
+				case RSE::DECAL_FILTER_NEAREST_MIPMAPS:
+					decal_sampler = samplers.get_sampler(RSE::CANVAS_ITEM_TEXTURE_FILTER_NEAREST_WITH_MIPMAPS, RSE::CANVAS_ITEM_TEXTURE_REPEAT_DISABLED);
+					break;
+				case RSE::DECAL_FILTER_LINEAR_MIPMAPS:
+					decal_sampler = samplers.get_sampler(RSE::CANVAS_ITEM_TEXTURE_FILTER_LINEAR_WITH_MIPMAPS, RSE::CANVAS_ITEM_TEXTURE_REPEAT_DISABLED);
+					break;
+				case RSE::DECAL_FILTER_NEAREST_MIPMAPS_ANISOTROPIC:
+					decal_sampler = samplers.get_sampler(RSE::CANVAS_ITEM_TEXTURE_FILTER_NEAREST_WITH_MIPMAPS_ANISOTROPIC, RSE::CANVAS_ITEM_TEXTURE_REPEAT_DISABLED);
+					break;
+				case RSE::DECAL_FILTER_LINEAR_MIPMAPS_ANISOTROPIC:
+					decal_sampler = samplers.get_sampler(RSE::CANVAS_ITEM_TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC, RSE::CANVAS_ITEM_TEXTURE_REPEAT_DISABLED);
+					break;
+			}
+
+			RendererRD::TransparencyDBufferRD::DBufferDecalParams db_params;
+			db_params.screen_size = screen_size;
+			db_params.cluster_shift = Math::get_shift_from_power_of_2(p_render_data->cluster_size);
+			db_params.max_cluster_element_count_div_32 = p_render_data->cluster_max_elements / 32;
+			uint32_t cluster_screen_width = Math::division_round_up((uint32_t)screen_size.width, p_render_data->cluster_size);
+			uint32_t cluster_screen_height = Math::division_round_up((uint32_t)screen_size.height, p_render_data->cluster_size);
+			db_params.cluster_width = cluster_screen_width;
+			db_params.cluster_type_size = cluster_screen_width * cluster_screen_height * (db_params.max_cluster_element_count_div_32 + 32);
+			db_params.cluster_use_exponential = p_render_data->cluster_use_exponential;
+			db_params.decal_use_mipmaps = base_specialization.decal_use_mipmaps;
+			db_params.cluster_z_scale = p_render_data->cluster_z_scale;
+			db_params.cluster_z_offset = p_render_data->cluster_z_offset;
+			db_params.working_color_space = uint32_t(WorkingColorSpaceUtil::get_working_color_space());
+
+			for (uint32_t v = 0; v < rb->get_view_count(); v++) {
+				db_params.inv_projection = p_render_data->scene_data->get_view_projection(v).inverse();
+				transparency_dbuffer->project_dbuffer_decals(
+						rb->get_depth_texture(v),
+						decal_cluster_buffer,
+						texture_storage->get_decal_buffer(),
+						texture_storage->decal_atlas_get_rects_buffer(),
+						texture_storage->decal_atlas_get_texture(),
+						texture_storage->decal_atlas_get_texture_srgb(),
+						decal_sampler,
+						rb_data->get_dbuffer_albedo(v),
+						rb_data->get_dbuffer_normal(v),
+						rb_data->get_dbuffer_orm(v),
+						db_params);
+			}
+
+			RD::get_singleton()->draw_command_end_label();
+		}
+	}
+
 	if (current_cluster_builder) {
 		base_specialization.cluster_has_area_light = current_cluster_builder->get_cluster_count_by_type(ClusterBuilderRD::ELEMENT_TYPE_AREA_LIGHT) != 0;
 	}
@@ -2648,7 +2866,7 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 	// Shadow pass can change the base uniform set samplers.
 	_update_render_base_uniform_set();
 
-	uint32_t opaque_pass_uniform_buffer_index = _setup_environment(p_render_data, is_reflection_probe, screen_size, screen_size, p_default_bg_color, true, using_motion_pass);
+	uint32_t opaque_pass_uniform_buffer_index = _setup_environment(p_render_data, is_reflection_probe, screen_size, screen_size, p_default_bg_color, true, using_motion_pass, false, using_d_buffer_decals);
 
 	RID rp_uniform_set = _setup_render_pass_uniform_set(RENDER_LIST_OPAQUE, p_render_data, is_multiview, radiance_texture, samplers, opaque_pass_uniform_buffer_index, true);
 	RID rp_unfiltered_uniform_set;
@@ -2984,9 +3202,103 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 
 	uint32_t transparent_pass_uniform_buffer_index = _setup_environment(p_render_data, is_reflection_probe, screen_size, screen_size, p_default_bg_color, false);
 
-	rp_uniform_set = _setup_render_pass_uniform_set(RENDER_LIST_ALPHA, p_render_data, is_multiview, radiance_texture, samplers, transparent_pass_uniform_buffer_index, true);
+	// 1. Optional single-pass WBOIT accumulation + fullscreen composite onto opaque color target.
+	if (use_wboit && !render_list[RENDER_LIST_WBOIT].elements.is_empty()) {
+		RENDER_TIMESTAMP("Render WBOIT Accumulation Pass");
+		RD::get_singleton()->draw_command_begin_label("Render WBOIT Accumulation Pass");
 
-	{
+		RID wboit_rp_uniform_set = _setup_render_pass_uniform_set(RENDER_LIST_WBOIT, p_render_data, is_multiview, radiance_texture, samplers, transparent_pass_uniform_buffer_index, true);
+		uint32_t wboit_color_pass_flags = COLOR_PASS_FLAG_WBOIT | (is_multiview ? uint32_t(COLOR_PASS_FLAG_MULTIVIEW) : 0u);
+		RID wboit_fb = rb_data->get_wboit_fb(is_multiview);
+
+		Vector<Color> wboit_clears;
+		wboit_clears.push_back(Color(0.0f, 0.0f, 0.0f, 0.0f)); // RGBA16F accumulation
+		wboit_clears.push_back(Color(1.0f, 1.0f, 1.0f, 1.0f)); // R16F revealage cleared to 1.0
+
+		RenderListParameters wboit_params(render_list[RENDER_LIST_WBOIT].elements.ptr(), render_list[RENDER_LIST_WBOIT].element_info.ptr(), render_list[RENDER_LIST_WBOIT].elements.size(), reverse_cull, PASS_MODE_COLOR, wboit_color_pass_flags, rb_data.is_null(), p_render_data->directional_light_soft_shadows, wboit_rp_uniform_set, get_debug_draw_mode() == RSE::VIEWPORT_DEBUG_DRAW_WIREFRAME, Vector2(), p_render_data->scene_data->lod_distance_multiplier, p_render_data->scene_data->screen_mesh_lod_threshold, p_render_data->scene_data->view_count, 0, base_specialization, !is_reflection_probe);
+		_render_list_with_draw_list(&wboit_params, wboit_fb, RD::DRAW_CLEAR_COLOR_ALL, wboit_clears, 0.0f, 0u, p_render_data->render_region);
+
+		if (use_msaa) {
+			for (uint32_t v = 0; v < rb->get_view_count(); v++) {
+				RD::get_singleton()->texture_resolve_multisample(rb_data->get_wboit_accum_msaa(v), rb_data->get_wboit_accum(v));
+				RD::get_singleton()->texture_resolve_multisample(rb_data->get_wboit_revealage_msaa(v), rb_data->get_wboit_revealage(v));
+			}
+		}
+
+		RD::get_singleton()->draw_command_end_label();
+
+		RENDER_TIMESTAMP("Composite WBOIT Pass");
+		RD::get_singleton()->draw_command_begin_label("Composite WBOIT Pass");
+		transparency_dbuffer->composite_wboit(color_only_framebuffer, rb_data->get_wboit_accum(), rb_data->get_wboit_revealage(), is_multiview, p_render_data->render_region);
+		RD::get_singleton()->draw_command_end_label();
+	}
+
+	// 2. Optional half/quarter-resolution VFX particle pass + joint bilateral depth-aware upsample.
+	if (reduced_vfx_mode != RendererRD::TransparencyDBufferRD::REDUCED_VFX_DISABLED && !render_list[RENDER_LIST_VFX].elements.is_empty()) {
+		Size2i vfx_size = RendererRD::TransparencyDBufferRD::compute_reduced_vfx_size(screen_size, reduced_vfx_mode);
+		if (vfx_size.x > 0 && vfx_size.y > 0) {
+			RENDER_TIMESTAMP("Render Reduced-Res VFX Pass");
+			RD::get_singleton()->draw_command_begin_label("Render Reduced-Res VFX Pass");
+
+			if (use_msaa) {
+				for (uint32_t v = 0; v < rb->get_view_count(); v++) {
+					resolve_effects->resolve_depth(rb->get_depth_msaa(v), rb->get_depth_texture(v), rb->get_internal_size(), texture_multisamples[msaa]);
+				}
+			}
+
+			rb_data->ensure_vfx(vfx_size);
+			int scale_shift = RendererRD::TransparencyDBufferRD::get_reduced_vfx_scale_shift(reduced_vfx_mode);
+			float z_near = p_render_data->scene_data->cam_projection.get_z_near();
+			float z_far = p_render_data->scene_data->cam_projection.get_z_far();
+			bool is_ortho = p_render_data->scene_data->cam_orthogonal;
+
+			transparency_dbuffer->downsample_vfx_depth(
+					rb_data->get_vfx_depth_downsample_fb(is_multiview),
+					rb->get_depth_texture(),
+					screen_size,
+					vfx_size,
+					scale_shift,
+					z_near,
+					z_far,
+					is_ortho,
+					is_multiview);
+
+			uint32_t vfx_uniform_buffer_index = _setup_environment(p_render_data, is_reflection_probe, vfx_size, vfx_size, p_default_bg_color, false, false, false, false, uint32_t(scale_shift), screen_size);
+			RID vfx_rp_uniform_set = _setup_render_pass_uniform_set(RENDER_LIST_VFX, p_render_data, is_multiview, radiance_texture, samplers, vfx_uniform_buffer_index, true);
+			uint32_t vfx_color_pass_flags = uint32_t(COLOR_PASS_FLAG_TRANSPARENT) | (is_multiview ? uint32_t(COLOR_PASS_FLAG_MULTIVIEW) : 0u);
+			RID vfx_fb = rb_data->get_vfx_fb(is_multiview);
+
+			Vector<Color> vfx_clears;
+			vfx_clears.push_back(Color(0.0f, 0.0f, 0.0f, 0.0f));
+			RenderListParameters vfx_params(render_list[RENDER_LIST_VFX].elements.ptr(), render_list[RENDER_LIST_VFX].element_info.ptr(), render_list[RENDER_LIST_VFX].elements.size(), reverse_cull, PASS_MODE_COLOR, vfx_color_pass_flags, rb_data.is_null(), p_render_data->directional_light_soft_shadows, vfx_rp_uniform_set, get_debug_draw_mode() == RSE::VIEWPORT_DEBUG_DRAW_WIREFRAME, Vector2(), p_render_data->scene_data->lod_distance_multiplier, p_render_data->scene_data->screen_mesh_lod_threshold, p_render_data->scene_data->view_count, 0, base_specialization, !is_reflection_probe);
+			_render_list_with_draw_list(&vfx_params, vfx_fb, RD::DRAW_CLEAR_COLOR_ALL, vfx_clears);
+
+			RD::get_singleton()->draw_command_end_label();
+
+			RENDER_TIMESTAMP("Bilateral Upsample VFX Pass");
+			RD::get_singleton()->draw_command_begin_label("Bilateral Upsample VFX Pass");
+			transparency_dbuffer->bilateral_upsample_vfx(
+					color_only_framebuffer,
+					rb_data->get_vfx_color(),
+					rb_data->get_vfx_linear_depth(),
+					rb->get_depth_texture(),
+					screen_size,
+					vfx_size,
+					bilateral_spatial_sigma,
+					bilateral_depth_sigma,
+					z_near,
+					z_far,
+					is_ortho,
+					is_multiview,
+					p_render_data->render_region);
+			RD::get_singleton()->draw_command_end_label();
+		}
+	}
+
+	// 3. Sorted RENDER_LIST_ALPHA pass (refractive SCREEN_TEXTURE, custom blend modes, A2C, or all transparents when WBOIT/VFX disabled).
+	if (!render_list[RENDER_LIST_ALPHA].elements.is_empty() || (!use_wboit && reduced_vfx_mode == RendererRD::TransparencyDBufferRD::REDUCED_VFX_DISABLED)) {
+		rp_uniform_set = _setup_render_pass_uniform_set(RENDER_LIST_ALPHA, p_render_data, is_multiview, radiance_texture, samplers, transparent_pass_uniform_buffer_index, true);
+
 		uint32_t transparent_color_pass_flags = (color_pass_flags | uint32_t(COLOR_PASS_FLAG_TRANSPARENT)) & ~uint32_t(COLOR_PASS_FLAG_SEPARATE_SPECULAR);
 		// Motion vectors should not be overwritten by transparent objects.
 		transparent_color_pass_flags &= ~uint32_t(COLOR_PASS_FLAG_MOTION_VECTORS);
@@ -4383,6 +4695,28 @@ RID RenderForwardClustered::_setup_render_pass_uniform_set(RenderListType p_rend
 		uniforms.push_back(u);
 	}
 #endif // MODULE_TEXTURE_STREAMING_ENABLED
+	{
+		RID default_black = texture_storage->texture_rd_get_default(is_multiview ? RendererRD::TextureStorage::DEFAULT_RD_TEXTURE_2D_ARRAY_BLACK : RendererRD::TextureStorage::DEFAULT_RD_TEXTURE_BLACK);
+		bool has_db = rb_data.is_valid() && rb_data->has_dbuffer();
+
+		RD::Uniform u_albedo;
+		u_albedo.binding = 39;
+		u_albedo.uniform_type = RD::UNIFORM_TYPE_TEXTURE;
+		u_albedo.append_id(has_db ? rb_data->get_dbuffer_albedo() : default_black);
+		uniforms.push_back(u_albedo);
+
+		RD::Uniform u_normal;
+		u_normal.binding = 40;
+		u_normal.uniform_type = RD::UNIFORM_TYPE_TEXTURE;
+		u_normal.append_id(has_db ? rb_data->get_dbuffer_normal() : default_black);
+		uniforms.push_back(u_normal);
+
+		RD::Uniform u_orm;
+		u_orm.binding = 41;
+		u_orm.uniform_type = RD::UNIFORM_TYPE_TEXTURE;
+		u_orm.append_id(has_db ? rb_data->get_dbuffer_orm() : default_black);
+		uniforms.push_back(u_orm);
+	}
 
 	return UniformSetCacheRD::get_singleton()->get_cache_vec(scene_shader.get_default_shader_rd(is_multiview), RENDER_PASS_UNIFORM_SET, uniforms);
 }
@@ -5915,6 +6249,8 @@ RenderForwardClustered::RenderForwardClustered() {
 	ss_effects = memnew(RendererRD::SSEffects);
 	hiz_culling = memnew(RendererRD::HiZCullingRD);
 	hiz_culling->init();
+	transparency_dbuffer = memnew(RendererRD::TransparencyDBufferRD);
+	transparency_dbuffer->init();
 #ifdef METAL_MFXTEMPORAL_ENABLED
 	motion_vectors_store = memnew(RendererRD::MotionVectorsStore);
 	mfx_temporal_effect = memnew(RendererRD::MFXTemporalEffect);
@@ -5922,6 +6258,11 @@ RenderForwardClustered::RenderForwardClustered() {
 }
 
 RenderForwardClustered::~RenderForwardClustered() {
+	if (transparency_dbuffer != nullptr) {
+		memdelete(transparency_dbuffer);
+		transparency_dbuffer = nullptr;
+	}
+
 	if (hiz_culling != nullptr) {
 		memdelete(hiz_culling);
 		hiz_culling = nullptr;
