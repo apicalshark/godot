@@ -61,6 +61,7 @@ public:
 	virtual void set_lightmap_capture(const Color *p_sh9) = 0;
 	virtual void set_instance_shader_uniforms_offset(int32_t p_offset) = 0;
 	virtual void set_cast_double_sided_shadows(bool p_enable) = 0;
+	virtual void set_ignore_occlusion_culling(bool p_enable) {}
 
 	virtual void reset_motion_vectors() = 0;
 
@@ -92,6 +93,7 @@ public:
 	bool mirror = false;
 	AABB transformed_aabb;
 	bool non_uniform_scale = false;
+	bool ignore_occlusion_culling = false;
 	float lod_model_scale = 1.0;
 	float lod_bias = 0.0;
 	float sorting_offset = 0.0;
@@ -148,6 +150,7 @@ public:
 	virtual void set_use_dynamic_gi(bool p_enable) override;
 	virtual void set_instance_shader_uniforms_offset(int32_t p_offset) override;
 	virtual void set_cast_double_sided_shadows(bool p_enable) override;
+	virtual void set_ignore_occlusion_culling(bool p_enable) override { ignore_occlusion_culling = p_enable; }
 
 	virtual void reset_motion_vectors() override;
 
