@@ -4446,22 +4446,168 @@ void RenderingDeviceDriverD3D12::command_bind_push_constants(CommandBufferID p_c
 	}
 }
 
+#ifndef D3D12_ERROR_ADAPTER_NOT_FOUND
+#define D3D12_ERROR_ADAPTER_NOT_FOUND _HRESULT_TYPEDEF_(0x887E0001L)
+#endif
+#ifndef D3D12_ERROR_DRIVER_VERSION_MISMATCH
+#define D3D12_ERROR_DRIVER_VERSION_MISMATCH _HRESULT_TYPEDEF_(0x887E0002L)
+#endif
+
 // ----- CACHE -----
 
+int RenderingDeviceDriverD3D12::caching_instance_count = 0;
+
+static void _format_d3d12_pso_key(wchar_t p_prefix, uint64_t p_h0, uint64_t p_h1, wchar_t r_out[36]) {
+	static constexpr wchar_t HEX_CHARS[16] = { L'0', L'1', L'2', L'3', L'4', L'5', L'6', L'7', L'8', L'9', L'a', L'b', L'c', L'd', L'e', L'f' };
+	r_out[0] = p_prefix;
+	r_out[1] = L'_';
+	for (int i = 0; i < 16; i++) {
+		r_out[2 + i] = HEX_CHARS[(p_h0 >> ((15 - i) * 4)) & 0xFu];
+	}
+	r_out[18] = L'_';
+	for (int i = 0; i < 16; i++) {
+		r_out[19 + i] = HEX_CHARS[(p_h1 >> ((15 - i) * 4)) & 0xFu];
+	}
+	r_out[35] = L'\0';
+}
+
+static _FORCE_INLINE_ uint64_t _d3d12_hash_fmix64(uint64_t p_h) {
+	p_h ^= p_h >> 33;
+	p_h *= 0xff51afd7ed558ccdULL;
+	p_h ^= p_h >> 33;
+	p_h *= 0xc4ceb9fe1a85ec53ULL;
+	p_h ^= p_h >> 33;
+	return p_h;
+}
+
+static void _hash_bytes_dual(const void *p_data, size_t p_size, uint64_t &r_h0, uint64_t &r_h1) {
+	if (p_data != nullptr && p_size > 0) {
+		uint64_t chunk0 = hash_murmur3_buffer(p_data, p_size, (uint32_t)r_h0);
+		uint64_t chunk1 = hash_murmur3_buffer(p_data, p_size, (uint32_t)(r_h1 ^ 0x9E3779B9u));
+		r_h0 = _d3d12_hash_fmix64(r_h0 ^ (chunk0 + 0x9e3779b97f4a7c15ULL + (r_h0 << 6) + (r_h0 >> 2)));
+		r_h1 = _d3d12_hash_fmix64(r_h1 ^ (chunk1 + 0x517cc1b727220a95ULL + (r_h1 << 6) + (r_h1 >> 2)));
+	}
+	r_h0 = _d3d12_hash_fmix64(r_h0 ^ (uint64_t)p_size);
+	r_h1 = _d3d12_hash_fmix64(r_h1 ^ ((uint64_t)p_size ^ 0x517CC1B727220A95ULL));
+}
+
 bool RenderingDeviceDriverD3D12::pipeline_cache_create(const Vector<uint8_t> &p_data) {
-	return false;
+	if (caching_instance_count) {
+		WARN_PRINT("There's already a RenderingDeviceDriverD3D12 instance doing PSO caching. Only one can at the same time. This one won't.");
+		return false;
+	}
+
+	ComPtr<ID3D12Device1> device_1;
+	HRESULT res = device->QueryInterface(IID_PPV_ARGS(device_1.GetAddressOf()));
+	if (!SUCCEEDED(res) || !device_1) {
+		print_verbose("D3D12: ID3D12Device1 not supported; pipeline library caching disabled.");
+		return false;
+	}
+
+	MutexLock lock(pipelines_cache.mutex);
+	pipelines_cache.library_1.Reset();
+	pipelines_cache.library.Reset();
+	pipelines_cache.initial_blob.clear();
+
+	bool has_valid_blob = false;
+	if (!p_data.is_empty()) {
+		if ((size_t)p_data.size() <= sizeof(PipelineCacheHeader)) {
+			print_verbose("D3D12: Invalid/corrupt pipelines cache (file too small). Existing cache will be discarded and recreated.");
+		} else {
+			const PipelineCacheHeader *loaded_header = reinterpret_cast<const PipelineCacheHeader *>(p_data.ptr());
+			const uint8_t *loaded_buffer_start = p_data.ptr() + sizeof(PipelineCacheHeader);
+			const uint32_t loaded_buffer_size = (uint32_t)(p_data.size() - sizeof(PipelineCacheHeader));
+			const PipelineCacheHeader &expected = pipelines_cache.expected_header;
+
+			if (loaded_header->magic != PipelineCacheHeader::MAGIC || loaded_header->version != PipelineCacheHeader::VERSION) {
+				print_verbose("D3D12: Invalid pipelines cache magic/version. Existing cache will be discarded and recreated.");
+			} else if (loaded_header->data_size != loaded_buffer_size ||
+					loaded_header->data_hash != hash_murmur3_buffer(loaded_buffer_start, loaded_buffer_size) ||
+					loaded_header->vendor_id != expected.vendor_id ||
+					loaded_header->device_id != expected.device_id ||
+					loaded_header->subsys_id != expected.subsys_id ||
+					loaded_header->revision != expected.revision ||
+					loaded_header->luid_low != expected.luid_low ||
+					loaded_header->luid_high != expected.luid_high ||
+					loaded_header->driver_version != expected.driver_version ||
+					loaded_header->driver_abi != expected.driver_abi) {
+				print_verbose("D3D12: Pipelines cache header mismatch or corrupt checksum (driver/GPU/engine change). Existing cache will be discarded and recreated.");
+			} else {
+				pipelines_cache.initial_blob.resize(loaded_buffer_size);
+				memcpy(pipelines_cache.initial_blob.ptrw(), loaded_buffer_start, loaded_buffer_size);
+				has_valid_blob = true;
+			}
+		}
+	}
+
+	if (has_valid_blob) {
+		res = device_1->CreatePipelineLibrary(pipelines_cache.initial_blob.ptr(), pipelines_cache.initial_blob.size(), IID_PPV_ARGS(pipelines_cache.library.GetAddressOf()));
+		if (!SUCCEEDED(res)) {
+			if (res == D3D12_ERROR_DRIVER_VERSION_MISMATCH || res == D3D12_ERROR_ADAPTER_NOT_FOUND) {
+				print_verbose("D3D12: CreatePipelineLibrary rejected cached blob due to driver/adapter mismatch (" + vformat("0x%08ux", (uint64_t)res) + "). Recreating empty pipeline library.");
+			} else {
+				print_verbose("D3D12: CreatePipelineLibrary failed with cached blob (" + vformat("0x%08ux", (uint64_t)res) + "). Recreating empty pipeline library.");
+			}
+			pipelines_cache.library.Reset();
+			pipelines_cache.initial_blob.clear();
+		}
+	}
+
+	if (!pipelines_cache.library) {
+		res = device_1->CreatePipelineLibrary(nullptr, 0, IID_PPV_ARGS(pipelines_cache.library.GetAddressOf()));
+		if (!SUCCEEDED(res) || !pipelines_cache.library) {
+			WARN_PRINT("D3D12: CreatePipelineLibrary failed with error " + vformat("0x%08ux", (uint64_t)res) + ".");
+			return false;
+		}
+	}
+
+	// ID3D12PipelineLibrary1::LoadPipeline is optional (requires Windows 10 1709+ / Agility SDK); fall back to ID3D12PipelineLibrary if unavailable.
+	pipelines_cache.library->QueryInterface(IID_PPV_ARGS(pipelines_cache.library_1.GetAddressOf()));
+
+	caching_instance_count++;
+	return true;
 }
 
 void RenderingDeviceDriverD3D12::pipeline_cache_free() {
-	ERR_FAIL_MSG("Not implemented.");
+	MutexLock lock(pipelines_cache.mutex);
+	DEV_ASSERT(pipelines_cache.library);
+
+	pipelines_cache.library_1.Reset();
+	pipelines_cache.library.Reset();
+	pipelines_cache.initial_blob.clear();
+
+	DEV_ASSERT(caching_instance_count > 0);
+	caching_instance_count--;
 }
 
 size_t RenderingDeviceDriverD3D12::pipeline_cache_query_size() {
-	ERR_FAIL_V_MSG(0, "Not implemented.");
+	MutexLock lock(pipelines_cache.mutex);
+	ERR_FAIL_COND_V(!pipelines_cache.library, 0);
+
+	return (size_t)pipelines_cache.library->GetSerializedSize();
 }
 
 Vector<uint8_t> RenderingDeviceDriverD3D12::pipeline_cache_serialize() {
-	ERR_FAIL_V_MSG(Vector<uint8_t>(), "Not implemented.");
+	MutexLock lock(pipelines_cache.mutex);
+	ERR_FAIL_COND_V(!pipelines_cache.library, Vector<uint8_t>());
+
+	SIZE_T serialized_size = pipelines_cache.library->GetSerializedSize();
+	if (serialized_size == 0) {
+		return Vector<uint8_t>();
+	}
+
+	Vector<uint8_t> out_buffer;
+	out_buffer.resize(sizeof(PipelineCacheHeader) + serialized_size);
+
+	HRESULT res = pipelines_cache.library->Serialize(out_buffer.ptrw() + sizeof(PipelineCacheHeader), serialized_size);
+	ERR_FAIL_COND_V_MSG(!SUCCEEDED(res), Vector<uint8_t>(), "D3D12: ID3D12PipelineLibrary::Serialize failed with error " + vformat("0x%08ux", (uint64_t)res) + ".");
+
+	PipelineCacheHeader *header = reinterpret_cast<PipelineCacheHeader *>(out_buffer.ptrw());
+	*header = pipelines_cache.expected_header;
+	header->data_size = (uint32_t)serialized_size;
+	header->data_hash = hash_murmur3_buffer(out_buffer.ptr() + sizeof(PipelineCacheHeader), serialized_size);
+
+	return out_buffer;
 }
 
 /*******************/
@@ -5583,16 +5729,86 @@ RDD::PipelineID RenderingDeviceDriverD3D12::render_pipeline_create(
 	device->QueryInterface(device_2.GetAddressOf());
 	ComPtr<ID3D12PipelineState> pso;
 	HRESULT res = E_FAIL;
-	if (device_2) {
-		D3D12_PIPELINE_STATE_STREAM_DESC pssd = {};
-		pssd.pPipelineStateSubobjectStream = &pipeline_desc;
-		pssd.SizeInBytes = sizeof(pipeline_desc);
-		res = device_2->CreatePipelineState(&pssd, IID_PPV_ARGS(pso.GetAddressOf()));
-	} else {
-		D3D12_GRAPHICS_PIPELINE_STATE_DESC desc = pipeline_desc.GraphicsDescV0();
-		res = device->CreateGraphicsPipelineState(&desc, IID_PPV_ARGS(pso.GetAddressOf()));
+
+	wchar_t pso_key[36] = {};
+	bool use_pipeline_library = (pipelines_cache.library != nullptr);
+	if (use_pipeline_library) {
+		uint64_t h0 = HASH_MURMUR3_SEED;
+		uint64_t h1 = 0x9E3779B97F4A7C15ULL;
+		_hash_bytes_dual(&shader_info_in->root_signature_crc, sizeof(shader_info_in->root_signature_crc), h0, h1);
+		_hash_bytes_dual((&pipeline_desc.VS)->pShaderBytecode, (&pipeline_desc.VS)->BytecodeLength, h0, h1);
+		_hash_bytes_dual((&pipeline_desc.PS)->pShaderBytecode, (&pipeline_desc.PS)->BytecodeLength, h0, h1);
+		const D3D12_RT_FORMAT_ARRAY &rtv_formats = *(&pipeline_desc.RTVFormats);
+		_hash_bytes_dual(&rtv_formats, sizeof(rtv_formats), h0, h1);
+		const DXGI_FORMAT dsv_format = pipeline_desc.DSVFormat;
+		_hash_bytes_dual(&dsv_format, sizeof(dsv_format), h0, h1);
+		const D3D12_INPUT_LAYOUT_DESC &input_layout = *(&pipeline_desc.InputLayout);
+		_hash_bytes_dual(&input_layout.NumElements, sizeof(input_layout.NumElements), h0, h1);
+		for (UINT i = 0; i < input_layout.NumElements; i++) {
+			const D3D12_INPUT_ELEMENT_DESC &el = input_layout.pInputElementDescs[i];
+			if (el.SemanticName != nullptr) {
+				_hash_bytes_dual(el.SemanticName, strlen(el.SemanticName), h0, h1);
+			}
+			_hash_bytes_dual(&el.SemanticIndex, sizeof(el.SemanticIndex), h0, h1);
+			_hash_bytes_dual(&el.Format, sizeof(el.Format), h0, h1);
+			_hash_bytes_dual(&el.InputSlot, sizeof(el.InputSlot), h0, h1);
+			_hash_bytes_dual(&el.AlignedByteOffset, sizeof(el.AlignedByteOffset), h0, h1);
+			_hash_bytes_dual(&el.InputSlotClass, sizeof(el.InputSlotClass), h0, h1);
+			_hash_bytes_dual(&el.InstanceDataStepRate, sizeof(el.InstanceDataStepRate), h0, h1);
+		}
+		const D3D12_PRIMITIVE_TOPOLOGY_TYPE topo_type = pipeline_desc.PrimitiveTopologyType;
+		const D3D12_INDEX_BUFFER_STRIP_CUT_VALUE strip_cut = pipeline_desc.IBStripCutValue;
+		_hash_bytes_dual(&topo_type, sizeof(topo_type), h0, h1);
+		_hash_bytes_dual(&strip_cut, sizeof(strip_cut), h0, h1);
+		const D3D12_RASTERIZER_DESC &rast_desc = *(&pipeline_desc.RasterizerState);
+		_hash_bytes_dual(&rast_desc, sizeof(rast_desc), h0, h1);
+		const DXGI_SAMPLE_DESC &sample_desc = *(&pipeline_desc.SampleDesc);
+		const UINT sample_mask = pipeline_desc.SampleMask;
+		_hash_bytes_dual(&sample_desc, sizeof(sample_desc), h0, h1);
+		_hash_bytes_dual(&sample_mask, sizeof(sample_mask), h0, h1);
+		const D3D12_DEPTH_STENCIL_DESC1 &ds_desc = *(&pipeline_desc.DepthStencilState);
+		_hash_bytes_dual(&ds_desc, sizeof(ds_desc), h0, h1);
+		const D3D12_BLEND_DESC &blend_desc = *(&pipeline_desc.BlendState);
+		_hash_bytes_dual(&blend_desc, sizeof(blend_desc), h0, h1);
+		const UINT view_count = pass_info->view_count;
+		_hash_bytes_dual(&view_count, sizeof(view_count), h0, h1);
+		_format_d3d12_pso_key(L'G', _d3d12_hash_fmix64(h0), _d3d12_hash_fmix64(h1), pso_key);
+
+		MutexLock lock(pipelines_cache.mutex);
+		if (pipelines_cache.library) {
+			if (device_2 && pipelines_cache.library_1) {
+				D3D12_PIPELINE_STATE_STREAM_DESC pssd = {};
+				pssd.pPipelineStateSubobjectStream = &pipeline_desc;
+				pssd.SizeInBytes = sizeof(pipeline_desc);
+				res = pipelines_cache.library_1->LoadPipeline(pso_key, &pssd, IID_PPV_ARGS(pso.GetAddressOf()));
+			} else {
+				D3D12_GRAPHICS_PIPELINE_STATE_DESC desc = pipeline_desc.GraphicsDescV0();
+				res = pipelines_cache.library->LoadGraphicsPipeline(pso_key, &desc, IID_PPV_ARGS(pso.GetAddressOf()));
+			}
+		}
 	}
-	ERR_FAIL_COND_V_MSG(!SUCCEEDED(res), PipelineID(), "Create(Graphics)PipelineState failed with error " + vformat("0x%08ux", (uint64_t)res) + ".");
+
+	bool loaded_from_library = SUCCEEDED(res) && pso != nullptr;
+	if (!loaded_from_library) {
+		if (device_2) {
+			D3D12_PIPELINE_STATE_STREAM_DESC pssd = {};
+			pssd.pPipelineStateSubobjectStream = &pipeline_desc;
+			pssd.SizeInBytes = sizeof(pipeline_desc);
+			res = device_2->CreatePipelineState(&pssd, IID_PPV_ARGS(pso.GetAddressOf()));
+		} else {
+			D3D12_GRAPHICS_PIPELINE_STATE_DESC desc = pipeline_desc.GraphicsDescV0();
+			res = device->CreateGraphicsPipelineState(&desc, IID_PPV_ARGS(pso.GetAddressOf()));
+		}
+		ERR_FAIL_COND_V_MSG(!SUCCEEDED(res), PipelineID(), "Create(Graphics)PipelineState failed with error " + vformat("0x%08ux", (uint64_t)res) + ".");
+
+		if (use_pipeline_library) {
+			MutexLock lock(pipelines_cache.mutex);
+			if (pipelines_cache.library) {
+				// E_INVALIDARG is benign when another worker thread stored the same PSO key concurrently.
+				pipelines_cache.library->StorePipeline(pso_key, pso.Get());
+			}
+		}
+	}
 
 	PipelineInfo *pipeline_info = memnew(PipelineInfo);
 	pipeline_info->pso = pso;
@@ -5726,16 +5942,50 @@ RDD::PipelineID RenderingDeviceDriverD3D12::compute_pipeline_create(ShaderID p_s
 	device->QueryInterface(device_2.GetAddressOf());
 	ComPtr<ID3D12PipelineState> pso;
 	HRESULT res = E_FAIL;
-	if (device_2) {
-		D3D12_PIPELINE_STATE_STREAM_DESC pssd = {};
-		pssd.pPipelineStateSubobjectStream = &pipeline_desc;
-		pssd.SizeInBytes = sizeof(pipeline_desc);
-		res = device_2->CreatePipelineState(&pssd, IID_PPV_ARGS(pso.GetAddressOf()));
-	} else {
-		D3D12_COMPUTE_PIPELINE_STATE_DESC desc = pipeline_desc.ComputeDescV0();
-		res = device->CreateComputePipelineState(&desc, IID_PPV_ARGS(pso.GetAddressOf()));
+
+	wchar_t pso_key[36] = {};
+	bool use_pipeline_library = (pipelines_cache.library != nullptr);
+	if (use_pipeline_library) {
+		uint64_t h0 = HASH_MURMUR3_SEED;
+		uint64_t h1 = 0x9E3779B97F4A7C15ULL;
+		_hash_bytes_dual(&shader_info_in->root_signature_crc, sizeof(shader_info_in->root_signature_crc), h0, h1);
+		_hash_bytes_dual((&pipeline_desc.CS)->pShaderBytecode, (&pipeline_desc.CS)->BytecodeLength, h0, h1);
+		_format_d3d12_pso_key(L'C', _d3d12_hash_fmix64(h0), _d3d12_hash_fmix64(h1), pso_key);
+
+		MutexLock lock(pipelines_cache.mutex);
+		if (pipelines_cache.library) {
+			if (device_2 && pipelines_cache.library_1) {
+				D3D12_PIPELINE_STATE_STREAM_DESC pssd = {};
+				pssd.pPipelineStateSubobjectStream = &pipeline_desc;
+				pssd.SizeInBytes = sizeof(pipeline_desc);
+				res = pipelines_cache.library_1->LoadPipeline(pso_key, &pssd, IID_PPV_ARGS(pso.GetAddressOf()));
+			} else {
+				D3D12_COMPUTE_PIPELINE_STATE_DESC desc = pipeline_desc.ComputeDescV0();
+				res = pipelines_cache.library->LoadComputePipeline(pso_key, &desc, IID_PPV_ARGS(pso.GetAddressOf()));
+			}
+		}
 	}
-	ERR_FAIL_COND_V_MSG(!SUCCEEDED(res), PipelineID(), "Create(Compute)PipelineState failed with error " + vformat("0x%08ux", (uint64_t)res) + ".");
+
+	bool loaded_from_library = SUCCEEDED(res) && pso != nullptr;
+	if (!loaded_from_library) {
+		if (device_2) {
+			D3D12_PIPELINE_STATE_STREAM_DESC pssd = {};
+			pssd.pPipelineStateSubobjectStream = &pipeline_desc;
+			pssd.SizeInBytes = sizeof(pipeline_desc);
+			res = device_2->CreatePipelineState(&pssd, IID_PPV_ARGS(pso.GetAddressOf()));
+		} else {
+			D3D12_COMPUTE_PIPELINE_STATE_DESC desc = pipeline_desc.ComputeDescV0();
+			res = device->CreateComputePipelineState(&desc, IID_PPV_ARGS(pso.GetAddressOf()));
+		}
+		ERR_FAIL_COND_V_MSG(!SUCCEEDED(res), PipelineID(), "Create(Compute)PipelineState failed with error " + vformat("0x%08ux", (uint64_t)res) + ".");
+
+		if (use_pipeline_library) {
+			MutexLock lock(pipelines_cache.mutex);
+			if (pipelines_cache.library) {
+				pipelines_cache.library->StorePipeline(pso_key, pso.Get());
+			}
+		}
+	}
 
 	PipelineInfo *pipeline_info = memnew(PipelineInfo);
 	pipeline_info->pso = pso;
@@ -6191,6 +6441,13 @@ RenderingDeviceDriverD3D12::RenderingDeviceDriverD3D12(RenderingContextDriverD3D
 }
 
 RenderingDeviceDriverD3D12::~RenderingDeviceDriverD3D12() {
+	{
+		MutexLock lock(pipelines_cache.mutex);
+		pipelines_cache.library_1.Reset();
+		pipelines_cache.library.Reset();
+		pipelines_cache.initial_blob.clear();
+	}
+
 	rtv_descriptor_heap_pool.free(null_rtv_alloc);
 
 	{
@@ -6677,9 +6934,24 @@ Error RenderingDeviceDriverD3D12::initialize(uint32_t p_device_index, uint32_t p
 	HRESULT res = adapter->GetDesc(&adapter_desc);
 	ERR_FAIL_COND_V(!SUCCEEDED(res), ERR_CANT_CREATE);
 
-	// Set the pipeline cache ID based on the adapter information.
+	// Set the pipeline cache ID and header metadata based on the adapter information.
 	pipeline_cache_id = String::hex_encode_buffer((uint8_t *)&adapter_desc.AdapterLuid, sizeof(LUID));
 	pipeline_cache_id += "-driver-" + itos(adapter_desc.Revision);
+
+	pipelines_cache.expected_header = {};
+	pipelines_cache.expected_header.magic = PipelineCacheHeader::MAGIC;
+	pipelines_cache.expected_header.version = PipelineCacheHeader::VERSION;
+	pipelines_cache.expected_header.vendor_id = adapter_desc.VendorId;
+	pipelines_cache.expected_header.device_id = adapter_desc.DeviceId;
+	pipelines_cache.expected_header.subsys_id = adapter_desc.SubSysId;
+	pipelines_cache.expected_header.revision = adapter_desc.Revision;
+	pipelines_cache.expected_header.luid_low = adapter_desc.AdapterLuid.LowPart;
+	pipelines_cache.expected_header.luid_high = adapter_desc.AdapterLuid.HighPart;
+	pipelines_cache.expected_header.driver_abi = sizeof(void *);
+	LARGE_INTEGER umd_version = {};
+	if (SUCCEEDED(adapter->CheckInterfaceSupport(__uuidof(IDXGIDevice), &umd_version))) {
+		pipelines_cache.expected_header.driver_version = umd_version.QuadPart;
+	}
 
 	Error err = _initialize_device();
 	ERR_FAIL_COND_V(err != OK, ERR_CANT_CREATE);

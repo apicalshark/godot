@@ -4951,6 +4951,21 @@ bool RenderingDevice::uniform_sets_have_linear_pools() const {
 /**** PIPELINES ****/
 /*******************/
 
+static thread_local bool rd_pipeline_create_optimize = false;
+
+RenderingDevice::PipelineOptimizeScope::PipelineOptimizeScope(bool p_optimize) :
+		previous(rd_pipeline_create_optimize) {
+	rd_pipeline_create_optimize = p_optimize;
+}
+
+RenderingDevice::PipelineOptimizeScope::~PipelineOptimizeScope() {
+	rd_pipeline_create_optimize = previous;
+}
+
+bool RenderingDevice::is_pipeline_fast_link_supported() const {
+	return driver != nullptr && driver->pipeline_fast_link_supported();
+}
+
 RID RenderingDevice::render_pipeline_create(RID p_shader, FramebufferFormatID p_framebuffer_format, VertexFormatID p_vertex_format, RenderPrimitive p_render_primitive, const PipelineRasterizationState &p_rasterization_state, const PipelineMultisampleState &p_multisample_state, const PipelineDepthStencilState &p_depth_stencil_state, const PipelineColorBlendState &p_blend_state, BitField<PipelineDynamicStateFlags> p_dynamic_state_flags, uint32_t p_for_render_pass, const Vector<PipelineSpecializationConstant> &p_specialization_constants) {
 	// Needs a shader.
 	Shader *shader = shader_owner.get_or_null(p_shader);
@@ -5070,19 +5085,35 @@ RID RenderingDevice::render_pipeline_create(RID p_shader, FramebufferFormatID p_
 	}
 
 	RenderPipeline pipeline;
-	pipeline.driver_id = driver->render_pipeline_create(
-			shader->driver_id,
-			driver_vertex_format,
-			p_render_primitive,
-			p_rasterization_state,
-			p_multisample_state,
-			p_depth_stencil_state,
-			p_blend_state,
-			pass.color_attachments,
-			p_dynamic_state_flags,
-			fb_format.render_pass,
-			p_for_render_pass,
-			p_specialization_constants);
+	if (rd_pipeline_create_optimize) {
+		pipeline.driver_id = driver->render_pipeline_create_optimized(
+				shader->driver_id,
+				driver_vertex_format,
+				p_render_primitive,
+				p_rasterization_state,
+				p_multisample_state,
+				p_depth_stencil_state,
+				p_blend_state,
+				pass.color_attachments,
+				p_dynamic_state_flags,
+				fb_format.render_pass,
+				p_for_render_pass,
+				p_specialization_constants);
+	} else {
+		pipeline.driver_id = driver->render_pipeline_create(
+				shader->driver_id,
+				driver_vertex_format,
+				p_render_primitive,
+				p_rasterization_state,
+				p_multisample_state,
+				p_depth_stencil_state,
+				p_blend_state,
+				pass.color_attachments,
+				p_dynamic_state_flags,
+				fb_format.render_pass,
+				p_for_render_pass,
+				p_specialization_constants);
+	}
 
 	// Don't print error when it's expected.
 	if (unlikely(!pipeline.driver_id && driver->get_driver_workarounds().dont_print_on_render_pipeline_creation_failure)) {
@@ -8846,7 +8877,15 @@ Error RenderingDevice::initialize(RenderingContextDriver *p_context, DisplayServ
 	bool project_pipeline_cache_enable = GLOBAL_GET("rendering/rendering_device/pipeline_cache/enable");
 	if (is_main_instance && project_pipeline_cache_enable) {
 		// Only the instance that is not a local device and is also the singleton is allowed to manage a pipeline cache.
-		pipeline_cache_file_path = vformat("user://vulkan/pipelines.%s.%s",
+		String cache_driver_name = driver->get_api_name().validate_filename().replace_char(' ', '_').to_lower();
+		if (cache_driver_name.is_empty()) {
+			cache_driver_name = OS::get_singleton()->get_current_rendering_driver_name().validate_filename().replace_char(' ', '_').to_lower();
+		}
+		if (cache_driver_name.is_empty()) {
+			cache_driver_name = "vulkan";
+		}
+		pipeline_cache_file_path = vformat("user://%s/pipelines.%s.%s",
+				cache_driver_name,
 				OS::get_singleton()->get_current_rendering_method(),
 				device.name.validate_filename().replace_char(' ', '_').to_lower());
 		if (Engine::get_singleton()->is_editor_hint()) {
