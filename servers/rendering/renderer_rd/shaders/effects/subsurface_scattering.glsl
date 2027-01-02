@@ -131,8 +131,7 @@ void main() {
 
 	ivec2 ssC = ivec2(gl_GlobalInvocationID.xy);
 	if (all(lessThan(ssC, params.screen_size))) {
-		vec2 uv = (vec2(ssC) + 0.5) / vec2(params.screen_size);
-		float strength = abs(textureLod(source_image, uv, 0.0).a);
+		float strength = abs(texelFetch(source_image, ssC, 0).a);
 		if (strength >= 0.001) {
 			atomicOr(s_tile_has_sss, 1u);
 		}
@@ -213,15 +212,15 @@ void main() {
 
 	vec2 uv = (vec2(ssC) + 0.5) / vec2(params.screen_size);
 
-	// Fetch color of current pixel:
-	vec4 base_color = texture(source_image, uv);
+	// Fetch color of current pixel via texelFetch to avoid bilinear alpha bleeding across boundaries:
+	vec4 base_color = texelFetch(source_image, ssC, 0);
 	float strength = abs(base_color.a);
 
 	if (strength > 0.0) {
 		vec2 dir = params.vertical ? vec2(0.0, 1.0) : vec2(1.0, 0.0);
 
 		// Fetch linear depth of current pixel:
-		float depth = linearize_depth(texture(source_depth, uv).r);
+		float depth = linearize_depth(texelFetch(source_depth, ssC, 0).r);
 		float depth_scale = params.orthogonal ? params.unit_size : (params.unit_size / depth);
 
 		float scale = mix(params.scale, depth_scale, params.depth_scale);

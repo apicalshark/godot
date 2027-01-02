@@ -347,22 +347,31 @@ CopyEffects::CopyEffects(BitField<RasterEffects> p_raster_effects) {
 		ba.src_color_blend_factor = RD::BLEND_FACTOR_ONE;
 		ba.dst_color_blend_factor = RD::BLEND_FACTOR_ONE;
 		ba.src_alpha_blend_factor = RD::BLEND_FACTOR_ZERO;
-		ba.dst_alpha_blend_factor = RD::BLEND_FACTOR_ONE;
+		ba.dst_alpha_blend_factor = RD::BLEND_FACTOR_ZERO;
 		ba.color_blend_op = RD::BLEND_OP_ADD;
 		ba.alpha_blend_op = RD::BLEND_OP_ADD;
 
 		RD::PipelineColorBlendState blend_additive;
 		blend_additive.attachments.push_back(ba);
 
+		RD::PipelineColorBlendState::Attachment ba_preserve_alpha = ba;
+		ba_preserve_alpha.dst_alpha_blend_factor = RD::BLEND_FACTOR_ONE;
+		RD::PipelineColorBlendState blend_additive_preserve_alpha;
+		blend_additive_preserve_alpha.attachments.push_back(ba_preserve_alpha);
+
 		for (int i = 0; i < SPECULAR_MERGE_MAX; i++) {
 			if (specular_merge.shader.is_variant_enabled(i)) {
 				RD::PipelineColorBlendState blend_state;
+				RD::PipelineColorBlendState preserve_blend_state;
 				if (i == SPECULAR_MERGE_ADDITIVE_ADD || i == SPECULAR_MERGE_ADDITIVE_SSR || i == SPECULAR_MERGE_ADDITIVE_ADD_MULTIVIEW || i == SPECULAR_MERGE_ADDITIVE_SSR_MULTIVIEW) {
 					blend_state = blend_additive;
+					preserve_blend_state = blend_additive_preserve_alpha;
 				} else {
 					blend_state = RD::PipelineColorBlendState::create_disabled();
+					preserve_blend_state = blend_state;
 				}
 				specular_merge.pipelines[i].setup(specular_merge.shader.version_get_shader(specular_merge.shader_version, i), RD::RENDER_PRIMITIVE_TRIANGLES, RD::PipelineRasterizationState(), RD::PipelineMultisampleState(), RD::PipelineDepthStencilState(), blend_state, 0);
+				specular_merge.pipelines_preserve_alpha[i].setup(specular_merge.shader.version_get_shader(specular_merge.shader_version, i), RD::RENDER_PRIMITIVE_TRIANGLES, RD::PipelineRasterizationState(), RD::PipelineMultisampleState(), RD::PipelineDepthStencilState(), preserve_blend_state, 0);
 			}
 		}
 	}
@@ -1607,7 +1616,7 @@ void CopyEffects::octmap_roughness_raster(RID p_source_rd_texture, RID p_dest_fr
 	RD::get_singleton()->draw_list_end();
 }
 
-void CopyEffects::merge_specular(RID p_dest_framebuffer, RID p_specular, RID p_base, RID p_reflection, uint32_t p_view_count) {
+void CopyEffects::merge_specular(RID p_dest_framebuffer, RID p_specular, RID p_base, RID p_reflection, uint32_t p_view_count, bool p_preserve_dst_alpha) {
 	UniformSetCacheRD *uniform_set_cache = UniformSetCacheRD::get_singleton();
 	ERR_FAIL_NULL(uniform_set_cache);
 	MaterialStorage *material_storage = MaterialStorage::get_singleton();
@@ -1639,7 +1648,8 @@ void CopyEffects::merge_specular(RID p_dest_framebuffer, RID p_specular, RID p_b
 	}
 
 	RID shader = specular_merge.shader.version_get_shader(specular_merge.shader_version, mode);
-	RD::get_singleton()->draw_list_bind_render_pipeline(draw_list, specular_merge.pipelines[mode].get_render_pipeline(RD::INVALID_ID, RD::get_singleton()->framebuffer_get_format(p_dest_framebuffer)));
+	PipelineCacheRD &pipeline = p_preserve_dst_alpha ? specular_merge.pipelines_preserve_alpha[mode] : specular_merge.pipelines[mode];
+	RD::get_singleton()->draw_list_bind_render_pipeline(draw_list, pipeline.get_render_pipeline(RD::INVALID_ID, RD::get_singleton()->framebuffer_get_format(p_dest_framebuffer)));
 
 	if (p_base.is_valid()) {
 		RD::Uniform u_base(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 0, Vector<RID>({ default_sampler, p_base }));

@@ -45,6 +45,10 @@
 #include "servers/rendering/rendering_server_globals.h"
 #include "servers/rendering/storage/texture_storage.h"
 
+#ifdef RD_ENABLED
+#include "servers/rendering/renderer_rd/effects/spatial_upscaler.h"
+#endif
+
 #ifndef XR_DISABLED
 #include "servers/xr/xr_interface.h"
 #include "servers/xr/xr_server.h"
@@ -295,14 +299,24 @@ void RendererViewport::_configure_3d_render_buffers(Viewport *p_viewport) {
 
 			uint32_t jitter_phase_count = 0;
 			bool use_smaa_jitter = false;
+			bool use_checkerboard_jitter = false;
+			bool is_custom_temporal = false;
+#ifdef RD_ENABLED
+			if (scaling_3d_mode == RSE::VIEWPORT_SCALING_3D_MODE_CUSTOM) {
+				SpatialUpscaler *plugin = SpatialUpscaler::get_plugin(scaling_3d_mode);
+				if (plugin != nullptr && plugin->is_temporal()) {
+					is_custom_temporal = true;
+				}
+			}
+#endif
 			if (scaling_3d_mode == RSE::VIEWPORT_SCALING_3D_MODE_CHECKERBOARD) {
-				// 2-phase alternating quincunx subpixel jitter: (-0.25, +0.25) on even frames, (+0.25, -0.25) on odd frames.
+				// 2-phase alternating 1-target-pixel horizontal checkerboard offset: (-0.25, 0) / (+0.25, 0) Q-buffer pixels.
 				jitter_phase_count = 2;
-				use_smaa_jitter = true;
-			} else if (scaling_type == RSE::VIEWPORT_SCALING_3D_TYPE_TEMPORAL) {
+				use_checkerboard_jitter = true;
+			} else if (scaling_type == RSE::VIEWPORT_SCALING_3D_TYPE_TEMPORAL || is_custom_temporal) {
 				// Implementation has been copied from ffxFsr2GetJitterPhaseCount.
-				// Also used for MetalFX Temporal scaling.
-				jitter_phase_count = uint32_t(8.0f * Math::pow(float(target_width) / render_width, 2.0f));
+				// Also used for MetalFX Temporal and temporal custom SpatialUpscaler plugins.
+				jitter_phase_count = MAX(uint32_t(8.0f * Math::pow(float(target_width) / render_width, 2.0f)), 2u);
 			} else if (use_taa) {
 				// Default jitter count for TAA.
 				jitter_phase_count = 16;
@@ -315,6 +329,7 @@ void RendererViewport::_configure_3d_render_buffers(Viewport *p_viewport) {
 			p_viewport->internal_size = Size2(render_width, render_height);
 			p_viewport->jitter_phase_count = jitter_phase_count;
 			p_viewport->use_smaa_jitter = use_smaa_jitter;
+			p_viewport->use_checkerboard_jitter = use_checkerboard_jitter;
 			p_viewport->smaa_jitter_phase = 0;
 
 			// At resolution scales lower than 1.0, use negative texture mipmap bias
@@ -360,9 +375,15 @@ void RendererViewport::_draw_3d(Viewport *p_viewport) {
 	}
 
 	float screen_mesh_lod_threshold = p_viewport->mesh_lod_threshold / float(p_viewport->size.width);
-	int32_t smaa_jitter_phase = p_viewport->use_smaa_jitter ? int32_t(p_viewport->smaa_jitter_phase & 1u) : -1;
-	RSG::scene->render_camera(p_viewport->render_buffers, p_viewport->camera, p_viewport->scenario, p_viewport->self, p_viewport->internal_size, p_viewport->jitter_phase_count, screen_mesh_lod_threshold, p_viewport->shadow_atlas, p_viewport->window_output_max_value, &p_viewport->render_info, smaa_jitter_phase);
-	if (p_viewport->use_smaa_jitter) {
+	int32_t jitter_phase = -1;
+	if (p_viewport->use_checkerboard_jitter) {
+		// Phases 2 and 3 signal 1-target-pixel horizontal checkerboard offset in RendererSceneCull::render_camera.
+		jitter_phase = 2 + int32_t(p_viewport->smaa_jitter_phase & 1u);
+	} else if (p_viewport->use_smaa_jitter) {
+		jitter_phase = int32_t(p_viewport->smaa_jitter_phase & 1u);
+	}
+	RSG::scene->render_camera(p_viewport->render_buffers, p_viewport->camera, p_viewport->scenario, p_viewport->self, p_viewport->internal_size, p_viewport->jitter_phase_count, screen_mesh_lod_threshold, p_viewport->shadow_atlas, p_viewport->window_output_max_value, &p_viewport->render_info, jitter_phase);
+	if (p_viewport->use_smaa_jitter || p_viewport->use_checkerboard_jitter) {
 		p_viewport->smaa_jitter_phase ^= 1u;
 	}
 

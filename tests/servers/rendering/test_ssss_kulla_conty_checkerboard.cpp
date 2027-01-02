@@ -63,7 +63,7 @@ static float v_ggx_hammon(float p_ndotl, float p_ndotv, float p_alpha) {
 	return 0.5f / MAX(denom, 1e-6f);
 }
 
-static float integrate_rsf1(float p_ndotv, float p_alpha, uint32_t p_samples = 1024) {
+static float integrate_rsf1_fresnel(float p_ndotv, float p_alpha, float p_f0, uint32_t p_samples = 1024) {
 	Vector3 v(std::sqrt(MAX(1.0f - p_ndotv * p_ndotv, 0.0f)), 0.0f, p_ndotv);
 	float accum = 0.0f;
 	for (uint32_t i = 0; i < p_samples; ++i) {
@@ -80,10 +80,16 @@ static float integrate_rsf1(float p_ndotv, float p_alpha, uint32_t p_samples = 1
 		float vdoth = CLAMP(v.dot(h), 0.0f, 1.0f);
 		if (ndotl > 0.0f && ndoth > 1e-5f) {
 			float vis = v_ggx_hammon(ndotl, p_ndotv, p_alpha);
-			accum += (4.0f * vis * ndotl * vdoth) / ndoth;
+			float fc = std::pow(1.0f - vdoth, 5.0f);
+			float fresnel = p_f0 + (1.0f - p_f0) * fc;
+			accum += (4.0f * vis * ndotl * vdoth * fresnel) / ndoth;
 		}
 	}
 	return CLAMP(accum / float(p_samples), 0.0f, 1.0f);
+}
+
+static float integrate_rsf1(float p_ndotv, float p_alpha, uint32_t p_samples = 1024) {
+	return integrate_rsf1_fresnel(p_ndotv, p_alpha, 1.0f, p_samples);
 }
 
 struct KullaContyLUT {
@@ -93,21 +99,24 @@ struct KullaContyLUT {
 
 	KullaContyLUT() {
 		for (int y = 0; y < SIZE; ++y) {
-			float alpha = CLAMP((float(y) + 0.5f) / float(SIZE), 0.045f, 1.0f);
+			float alpha = Math::lerp(0.045f, 1.0f, float(y) / float(SIZE - 1));
 			float avg = 0.0f;
 			for (int x = 0; x < SIZE; ++x) {
-				float mu = CLAMP((float(x) + 0.5f) / float(SIZE), 1e-4f, 1.0f);
+				float mu = CLAMP(float(x) / float(SIZE - 1), 1e-4f, 1.0f);
 				float e = integrate_rsf1(mu, alpha, 512);
 				rsf1[y][x] = e;
-				avg += e * mu;
+				float w = (x == 0 || x == SIZE - 1) ? 0.5f : 1.0f;
+				avg += w * e * (float(x) / float(SIZE - 1));
 			}
-			rsf1_avg[y] = CLAMP(2.0f * avg / float(SIZE), 0.0f, 0.9999f);
+			rsf1_avg[y] = CLAMP(2.0f * avg / float(SIZE - 1), 0.0f, 0.9999f);
 		}
 	}
 
 	float sample_rsf1(float p_mu, float p_alpha) const {
-		float u = CLAMP(p_mu, 1e-4f, 1.0f) * float(SIZE) - 0.5f;
-		float v = CLAMP(p_alpha, 0.045f, 1.0f) * float(SIZE) - 0.5f;
+		float u_norm = CLAMP(p_mu, 1e-4f, 1.0f);
+		float v_norm = CLAMP((p_alpha - 0.045f) / (1.0f - 0.045f), 0.0f, 1.0f);
+		float u = u_norm * float(SIZE - 1);
+		float v = v_norm * float(SIZE - 1);
 		int x0 = CLAMP(int(std::floor(u)), 0, SIZE - 1);
 		int y0 = CLAMP(int(std::floor(v)), 0, SIZE - 1);
 		int x1 = MIN(x0 + 1, SIZE - 1);
@@ -122,7 +131,8 @@ struct KullaContyLUT {
 	}
 
 	float sample_rsf1_avg(float p_alpha) const {
-		float v = CLAMP(p_alpha, 0.045f, 1.0f) * float(SIZE) - 0.5f;
+		float v_norm = CLAMP((p_alpha - 0.045f) / (1.0f - 0.045f), 0.0f, 1.0f);
+		float v = v_norm * float(SIZE - 1);
 		int y0 = CLAMP(int(std::floor(v)), 0, SIZE - 1);
 		int y1 = MIN(y0 + 1, SIZE - 1);
 		float fy = CLAMP(v - float(y0), 0.0f, 1.0f);
@@ -138,9 +148,21 @@ struct KullaContyLUT {
 		float factor = MAX(1.0f - e_l, 0.0f) * MAX(1.0f - e_v, 0.0f);
 		Vector3 out;
 		for (int c = 0; c < 3; ++c) {
-			float num = f_avg[c] * e_avg;
+			float num = f_avg[c] * f_avg[c] * e_avg;
 			float denom = float(Math::PI) * one_minus_e_avg * MAX(1.0f - f_avg[c] * one_minus_e_avg, 1e-4f);
 			out[c] = (num / denom) * factor;
+		}
+		return out;
+	}
+
+	Vector3 eval_ibl_ms(const Vector3 &p_f0, float p_e_v, float p_alpha) const {
+		float e_avg = CLAMP(sample_rsf1_avg(p_alpha), 0.0f, 0.9999f);
+		Vector3 f_avg = p_f0 * (20.0f / 21.0f) + Vector3(1.0f / 21.0f, 1.0f / 21.0f, 1.0f / 21.0f);
+		float one_minus_e_avg = MAX(1.0f - e_avg, 1e-4f);
+		Vector3 out;
+		for (int c = 0; c < 3; ++c) {
+			float f_ms = (f_avg[c] * f_avg[c] * e_avg) / MAX(1.0f - f_avg[c] * one_minus_e_avg, 1e-4f);
+			out[c] = f_ms * MAX(1.0f - p_e_v, 0.0f);
 		}
 		return out;
 	}
@@ -187,27 +209,58 @@ TEST_CASE("[Rendering][KullaConty] White-furnace energy conservation, reciprocit
 	const float roughness_samples[] = { 0.05f, 0.25f, 0.5f, 0.75f, 1.0f };
 	const float ndotv_samples[] = { 0.1f, 0.35f, 0.7f, 0.95f };
 	const Vector3 white_f0(1.0f, 1.0f, 1.0f);
+	const Vector3 dielectric_f0(0.04f, 0.04f, 0.04f);
+	const Vector3 gold_f0(1.0f, 0.766f, 0.336f);
 
 	for (float r : roughness_samples) {
 		float alpha = CLAMP(r * r, 0.045f, 1.0f);
 		for (float ndotv : ndotv_samples) {
 			float e_v = lut.sample_rsf1(ndotv, alpha);
 			// Integrate f_ms(l, v) * NdotL over hemisphere using 64-point midpoint rule in mu = NdotL.
-			float ms_integral = 0.0f;
+			float white_ms = 0.0f;
+			float dielectric_ms = 0.0f;
+			Vector3 gold_ms(0.0f, 0.0f, 0.0f);
 			constexpr int STEPS = 64;
 			for (int i = 0; i < STEPS; ++i) {
 				float mu_l = (float(i) + 0.5f) / float(STEPS);
-				Vector3 f_ms = lut.eval_f_ms(white_f0, mu_l, ndotv, alpha);
-				ms_integral += 2.0f * float(Math::PI) * f_ms.x * mu_l / float(STEPS);
+				float weight = 2.0f * float(Math::PI) * mu_l / float(STEPS);
+				white_ms += lut.eval_f_ms(white_f0, mu_l, ndotv, alpha).x * weight;
+				dielectric_ms += lut.eval_f_ms(dielectric_f0, mu_l, ndotv, alpha).x * weight;
+				gold_ms += lut.eval_f_ms(gold_f0, mu_l, ndotv, alpha) * weight;
 			}
-			float total_reflectance = e_v + ms_integral;
-			CHECK(total_reflectance >= 0.96f);
-			CHECK(total_reflectance <= 1.04f);
+
+			// White conductor (F0 = 1.0): total reflectance stays within 1.0 +/- 0.03.
+			float white_total = e_v + white_ms;
+			CHECK(white_total >= 0.97f);
+			CHECK(white_total <= 1.03f);
+
+			// Dielectric (F0 = 0.04): F_avg^2 suppresses multi-bounce energy so total reflectance never exceeds 1.0
+			// and multiple-scattering contribution stays physically small (< 0.025).
+			float dielectric_ss = integrate_rsf1_fresnel(ndotv, alpha, dielectric_f0.x, 256);
+			float dielectric_total = dielectric_ss + dielectric_ms;
+			CHECK(dielectric_ms >= 0.0f);
+			CHECK(dielectric_ms < 0.025f);
+			CHECK(dielectric_total <= 1.0f);
+
+			// Colored conductor (Gold F0 = (1.0, 0.766, 0.336)): per-channel energy conservation with multi-bounce saturation.
+			float gold_ss_g = integrate_rsf1_fresnel(ndotv, alpha, gold_f0.y, 256);
+			float gold_ss_b = integrate_rsf1_fresnel(ndotv, alpha, gold_f0.z, 256);
+			CHECK((e_v + gold_ms.x) >= 0.97f);
+			CHECK((e_v + gold_ms.x) <= 1.03f);
+			CHECK((gold_ss_g + gold_ms.y) <= 1.0f);
+			CHECK((gold_ss_b + gold_ms.z) <= 1.0f);
+			CHECK(gold_ms.x >= gold_ms.y);
+			CHECK(gold_ms.y >= gold_ms.z);
+
+			// IBL consistency: f_ss_ibl + eval_ibl_ms(F0=1.0, E_v, alpha) == 1.0 identically.
+			Vector3 ibl_ms_white = lut.eval_ibl_ms(white_f0, e_v, alpha);
+			CHECK((e_v + ibl_ms_white.x) == doctest::Approx(1.0f).epsilon(1e-4f));
+			Vector3 ibl_ms_dielectric = lut.eval_ibl_ms(dielectric_f0, e_v, alpha);
+			CHECK(ibl_ms_dielectric.x < 0.025f);
 		}
 	}
 
 	// 2. Helmholtz reciprocity: f_ms(l, v) == f_ms(v, l) for colored conductors.
-	const Vector3 gold_f0(1.0f, 0.766f, 0.336f);
 	for (float alpha : { 0.05f, 0.3f, 0.8f }) {
 		Vector3 f_lv = lut.eval_f_ms(gold_f0, 0.2f, 0.85f, alpha);
 		Vector3 f_vl = lut.eval_f_ms(gold_f0, 0.85f, 0.2f, alpha);
@@ -337,6 +390,7 @@ TEST_CASE("[Rendering][Shaders] SSSS, Kulla-Conty DFG, and Checkerboard compute 
 	compile_compute_shader("servers/rendering/renderer_rd/shaders/forward_clustered/integrate_dfg.glsl", "#define MODE_KULLA_CONTY_RSF1\n");
 	compile_compute_shader("servers/rendering/renderer_rd/shaders/forward_clustered/integrate_dfg.glsl", "#define MODE_KULLA_CONTY_RSF1_AVG\n");
 	compile_compute_shader("servers/rendering/renderer_rd/shaders/effects/checkerboard_reconstruct.glsl", "");
+	compile_compute_shader("servers/rendering/renderer_rd/shaders/effects/checkerboard_reconstruct.glsl", "#define USE_MSAA\n");
 
 	// Also verify Forward+ scene fragment shader (with SSSS diffuse-only RT and Kulla-Conty f_ms).
 	auto expand_includes = [](auto &self, const String &p_code, const String &p_base_dir) -> String {

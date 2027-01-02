@@ -1075,7 +1075,18 @@ void RendererSceneRenderRD::_render_buffers_post_process_and_tonemap(const Rende
 				RID source_texture = rb->get_texture_slice(source_context, SNAME("destination"), v, 0);
 				RID dest_texture = texture_storage->render_target_get_rd_texture_slice(render_target, v);
 
-				spatial_upscaler->process(rb, source_texture, dest_texture);
+				SpatialUpscaler::Context ctx;
+				ctx.render_buffers = rb;
+				ctx.source_texture = source_texture;
+				ctx.destination_texture = dest_texture;
+				ctx.depth_texture = rb->has_depth_texture() ? rb->get_depth_texture(v) : RID();
+				ctx.velocity_texture = rb->has_velocity_buffer(false) ? rb->get_velocity_buffer(false, v) : RID();
+				ctx.view_index = v;
+				ctx.frame_index = frame_index;
+				ctx.jitter = p_render_data->scene_data ? (p_render_data->scene_data->taa_jitter * Vector2(rb->get_internal_size()) * 0.5f) : Vector2();
+				ctx.is_temporal = spatial_upscaler->is_temporal();
+
+				spatial_upscaler->process_with_context(ctx);
 			}
 		} else {
 			// If no spatial upscaler is set, we are using bilinear or nearest filtering for scaling.

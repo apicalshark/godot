@@ -25,13 +25,15 @@ void main() {
 	}
 
 	// Cosine-weighted hemisphere average: R_sF1_avg(alpha) = 2 * integral_0^1 R_sF1(mu, alpha) * mu dmu
+	// Using trapezoidal rule over endpoint-mapped texels mu_i = i / (KC_SIZE - 1).
 	float avg = 0.0;
 	for (int i = 0; i < KC_SIZE; ++i) {
-		float mu = (float(i) + 0.5) / float(KC_SIZE);
+		float mu = float(i) / float(KC_SIZE - 1);
 		float rsf1 = imageLoad(rsf1_image, ivec2(i, alpha_idx)).r;
-		avg += rsf1 * mu;
+		float w = (i == 0 || i == KC_SIZE - 1) ? 0.5 : 1.0;
+		avg += w * rsf1 * mu;
 	}
-	avg = clamp(2.0 * avg / float(KC_SIZE), 0.0, 0.9999);
+	avg = clamp(2.0 * avg / float(KC_SIZE - 1), 0.0, 0.9999);
 	imageStore(avg_image, ivec2(alpha_idx, 0), vec4(avg, 0.0, 0.0, 1.0));
 }
 
@@ -122,8 +124,8 @@ void main() {
 	if (pos.x >= KC_SIZE || pos.y >= KC_SIZE) {
 		return;
 	}
-	float mu = clamp((float(pos.x) + 0.5) / float(KC_SIZE), 1e-4, 1.0);
-	float alpha = clamp((float(pos.y) + 0.5) / float(KC_SIZE), 0.045, 1.0);
+	float mu = clamp(float(pos.x) / float(KC_SIZE - 1), 1e-4, 1.0);
+	float alpha = mix(0.045, 1.0, float(pos.y) / float(KC_SIZE - 1));
 	float rsf1 = integrate_kulla_conty_rsf1(mu, alpha);
 	imageStore(current_image, pos, vec4(rsf1, 0.0, 0.0, 1.0));
 }

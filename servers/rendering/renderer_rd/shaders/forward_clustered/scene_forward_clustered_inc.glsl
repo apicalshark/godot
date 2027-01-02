@@ -547,14 +547,19 @@ vec3 get_energy_compensation(vec3 f0, float env) {
 #define USE_KULLA_CONTY_MS_HELPER
 
 float sample_kulla_conty_rsf1(float mu, float alpha) {
-	float clamped_mu = clamp(mu, 1e-4, 1.0);
-	float clamped_alpha = clamp(alpha, 0.045, 1.0);
-	return textureLod(sampler2D(kulla_conty_lut, SAMPLER_LINEAR_CLAMP), vec2(clamped_mu, clamped_alpha), 0.0).r;
+	const float KC_SIZE = 32.0;
+	float u_norm = clamp(mu, 1e-4, 1.0);
+	float v_norm = clamp((alpha - 0.045) / (1.0 - 0.045), 0.0, 1.0);
+	float u = (u_norm * (KC_SIZE - 1.0) + 0.5) / KC_SIZE;
+	float v = (v_norm * (KC_SIZE - 1.0) + 0.5) / KC_SIZE;
+	return textureLod(sampler2D(kulla_conty_lut, SAMPLER_LINEAR_CLAMP), vec2(u, v), 0.0).r;
 }
 
 float sample_kulla_conty_rsf1_avg(float alpha) {
-	float clamped_alpha = clamp(alpha, 0.045, 1.0);
-	return textureLod(sampler2D(kulla_conty_avg_lut, SAMPLER_LINEAR_CLAMP), vec2(clamped_alpha, 0.5), 0.0).r;
+	const float KC_SIZE = 32.0;
+	float v_norm = clamp((alpha - 0.045) / (1.0 - 0.045), 0.0, 1.0);
+	float u = (v_norm * (KC_SIZE - 1.0) + 0.5) / KC_SIZE;
+	return textureLod(sampler2D(kulla_conty_avg_lut, SAMPLER_LINEAR_CLAMP), vec2(u, 0.5), 0.0).r;
 }
 
 // Closed-form cosine-weighted average Fresnel for standard Schlick (F90 = 1, p = 5).
@@ -563,24 +568,25 @@ vec3 kulla_conty_f_avg(vec3 f0) {
 }
 
 // Kulla-Conty reciprocal additive multiple-scattering BRDF term f_ms(l, v).
+// Multiple scattering begins at bounce k = 2, so F_ms carries F_avg^2 in the numerator.
 vec3 eval_kulla_conty_f_ms(vec3 f0, float NdotL, float NdotV, float alpha) {
 	float E_l = sample_kulla_conty_rsf1(NdotL, alpha);
 	float E_v = sample_kulla_conty_rsf1(NdotV, alpha);
 	float E_avg = clamp(sample_kulla_conty_rsf1_avg(alpha), 0.0, 0.9999);
 	vec3 F_avg = kulla_conty_f_avg(f0);
 	float one_minus_E_avg = max(1.0 - E_avg, 1e-4);
-	vec3 num = F_avg * E_avg;
+	vec3 num = F_avg * F_avg * E_avg;
 	vec3 denom = M_PI * one_minus_E_avg * max(vec3(1.0) - F_avg * one_minus_E_avg, vec3(1e-4));
 	return (num / denom) * max(1.0 - E_l, 0.0) * max(1.0 - E_v, 0.0);
 }
 
 // Hemisphere-integrated multiple-scattering reflectance for indirect specular IBL.
-vec3 eval_kulla_conty_ibl_ms(vec3 f0, float NdotV, float alpha) {
-	float E_v = sample_kulla_conty_rsf1(NdotV, alpha);
+// Uses directional albedo E_v matching f_ss_ibl (envBRDF.y) so f_ss_ibl + f_ms_ibl conserves energy at F0 = 1.0.
+vec3 eval_kulla_conty_ibl_ms(vec3 f0, float E_v, float alpha) {
 	float E_avg = clamp(sample_kulla_conty_rsf1_avg(alpha), 0.0, 0.9999);
 	vec3 F_avg = kulla_conty_f_avg(f0);
 	float one_minus_E_avg = max(1.0 - E_avg, 1e-4);
-	vec3 F_ms = (F_avg * E_avg) / max(vec3(1.0) - F_avg * one_minus_E_avg, vec3(1e-4));
+	vec3 F_ms = (F_avg * F_avg * E_avg) / max(vec3(1.0) - F_avg * one_minus_E_avg, vec3(1e-4));
 	return F_ms * max(1.0 - E_v, 0.0);
 }
 

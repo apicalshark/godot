@@ -2731,7 +2731,14 @@ void RendererSceneCull::render_camera(const Ref<RenderSceneBuffers> &p_render_bu
 
 	Vector2 jitter;
 	float taa_frame_count = 0.0f;
-	if (p_smaa_jitter_phase >= 0) {
+	if (p_smaa_jitter_phase >= 2) {
+		// Alternating 1-target-pixel horizontal checkerboard offset: (-0.25, 0.0) and (+0.25, 0.0) Q-buffer pixels
+		// (difference = 0.5 Q-buffer pixels = 1.0 target pixel horizontally).
+		uint32_t phase = uint32_t(p_smaa_jitter_phase) & 1u;
+		Vector2 pixel_offset = (phase == 0u) ? Vector2(-0.25f, 0.0f) : Vector2(0.25f, 0.0f);
+		jitter = (pixel_offset * 2.0f) / p_viewport_size;
+		taa_frame_count = float(phase);
+	} else if (p_smaa_jitter_phase >= 0) {
 		// Synchronized 2-frame diagonal subpixel jitter for SMAA 4x/T2x: (-0.25, +0.25) and (+0.25, -0.25) pixels.
 		// Driven by per-viewport parity so throttled or skipped-frame viewports always alternate slots cleanly.
 		uint32_t phase = uint32_t(p_smaa_jitter_phase) & 1u;

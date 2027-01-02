@@ -2481,7 +2481,7 @@ void fragment_shader(in SceneData scene_data) {
 			// Direct lights evaluate reciprocal additive f_ms instead of Turquin view-only scaling.
 			energy_compensation = vec3(1.0);
 			vec3 f_ss_ibl = (f90 - f0) * envBRDF.x + f0 * envBRDF.y;
-			vec3 f_ms_ibl = eval_kulla_conty_ibl_ms(f0, NdotV, roughness * roughness);
+			vec3 f_ms_ibl = eval_kulla_conty_ibl_ms(f0, envBRDF.y, roughness * roughness);
 			indirect_specular_light *= f_ss_ibl + f_ms_ibl;
 		} else {
 			// Multiscattering (Turquin split-sum scaling)

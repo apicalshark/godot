@@ -2038,7 +2038,7 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 	bool using_voxelgi = false;
 	bool reverse_cull = p_render_data->scene_data->cam_transform.basis.determinant() < 0;
 	bool using_ssil = !is_reflection_probe && p_render_data->environment.is_valid() && environment_get_ssil_enabled(p_render_data->environment);
-	bool using_motion_pass = rb_data.is_valid() && using_upscaling;
+	bool using_motion_pass = rb_data.is_valid() && (scale_type == SCALE_FSR2 || scale_type == SCALE_MFX);
 
 	if (is_reflection_probe) {
 		uint32_t resolution = light_storage->reflection_probe_instance_get_resolution(p_render_data->reflection_probe);
@@ -2663,6 +2663,10 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 		bool render_motion_pass = !render_list[RENDER_LIST_MOTION].elements.is_empty();
 
 		{
+			// Keep COLOR_PASS_FLAG_MOTION_VECTORS strictly in the basepass (never in depth prepass).
+			uint32_t opaque_color_pass_flags = using_motion_pass ? (color_pass_flags & ~uint32_t(COLOR_PASS_FLAG_MOTION_VECTORS)) : color_pass_flags;
+			RID opaque_framebuffer = using_motion_pass ? rb_data->get_color_pass_fb(opaque_color_pass_flags, using_sss_diffuse_only) : color_framebuffer;
+
 			Vector<Color> c;
 			if (!load_color) {
 				if ((using_separate_specular || rb_data.is_valid()) && !using_sss_diffuse_only) {
@@ -2672,17 +2676,17 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 				c.push_back(clear_color);
 
 				if (rb_data.is_valid()) {
-					c.push_back(Color(0, 0, 0, 0)); // Separate specular.
-					c.push_back(Color(0, 0, 0, 0)); // Motion vector. Pushed to the clear color vector even if the framebuffer isn't bound.
-					if (using_sss_diffuse_only) {
+					if (opaque_color_pass_flags & COLOR_PASS_FLAG_SEPARATE_SPECULAR) {
+						c.push_back(Color(0, 0, 0, 0)); // Separate specular.
+					}
+					if (opaque_color_pass_flags & COLOR_PASS_FLAG_MOTION_VECTORS) {
+						c.push_back(Color(0, 0, 0, 0)); // Motion vector.
+					}
+					if (using_sss_diffuse_only && (opaque_color_pass_flags & COLOR_PASS_FLAG_SEPARATE_SPECULAR)) {
 						c.push_back(Color(0, 0, 0, 0)); // Auxiliary diffuse-only SSSS target.
 					}
 				}
 			}
-
-			// Keep COLOR_PASS_FLAG_MOTION_VECTORS strictly in the basepass (never in depth prepass).
-			uint32_t opaque_color_pass_flags = using_motion_pass ? (color_pass_flags & ~uint32_t(COLOR_PASS_FLAG_MOTION_VECTORS)) : color_pass_flags;
-			RID opaque_framebuffer = using_motion_pass ? rb_data->get_color_pass_fb(opaque_color_pass_flags, using_sss_diffuse_only) : color_framebuffer;
 			RenderListParameters render_list_params(
 					render_list[RENDER_LIST_OPAQUE].elements.ptr(),
 					render_list[RENDER_LIST_OPAQUE].element_info.ptr(),
@@ -2904,13 +2908,13 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 		if (using_sss_diffuse_only && rb_data->has_sss_diffuse()) {
 			// Add blurred diffuse-only SSSS back into color before merging specular (preserving viewport alpha).
 			RENDER_TIMESTAMP("Merge SSS Diffuse");
-			copy_effects->merge_specular(color_only_framebuffer, rb_data->get_sss_diffuse(), RID(), RID(), p_render_data->scene_data->view_count);
+			copy_effects->merge_specular(color_only_framebuffer, rb_data->get_sss_diffuse(), RID(), RID(), p_render_data->scene_data->view_count, true);
 		}
 
 		{
 			//just mix specular back (strictly after _process_sss)
 			RENDER_TIMESTAMP("Merge Specular");
-			copy_effects->merge_specular(color_only_framebuffer, rb_data->get_specular(), (!use_msaa || using_sss_diffuse_only) ? RID() : rb->get_internal_texture(), RID(), p_render_data->scene_data->view_count);
+			copy_effects->merge_specular(color_only_framebuffer, rb_data->get_specular(), (!use_msaa || using_sss_diffuse_only) ? RID() : rb->get_internal_texture(), RID(), p_render_data->scene_data->view_count, using_sss_diffuse_only || p_render_data->transparent_bg);
 		}
 	}
 
@@ -3120,18 +3124,20 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 			RENDER_TIMESTAMP("Checkerboard Reconstruct");
 
 			uint32_t frame_parity = uint32_t(p_render_data->scene_data->taa_frame_count) & 1u;
+			bool cb_use_msaa = use_msaa && rb->has_velocity_buffer(true);
 			for (uint32_t v = 0; v < rb->get_view_count(); v++) {
 				RendererRD::CheckerboardEffect::Parameters params;
 				params.render_buffers = rb;
 				params.view = v;
-				params.current_color = rb->get_internal_texture(v);
-				params.current_depth = rb->get_depth_texture(v);
-				params.velocity = rb->get_velocity_buffer(false, v);
+				params.current_color = cb_use_msaa ? rb->get_color_msaa(v) : rb->get_internal_texture(v);
+				params.current_depth = cb_use_msaa ? rb->get_depth_msaa(v) : rb->get_depth_texture(v);
+				params.velocity = rb->get_velocity_buffer(cb_use_msaa, v);
 				params.output = rb->get_upscaled_texture(v);
 				params.z_near = p_render_data->scene_data->z_near;
 				params.z_far = p_render_data->scene_data->z_far;
 				params.frame_parity = frame_parity;
 				params.orthogonal = p_render_data->scene_data->cam_orthogonal;
+				params.use_msaa = cb_use_msaa;
 
 				checkerboard_effect->process(params);
 			}
@@ -5221,7 +5227,7 @@ void RenderForwardClustered::_geometry_instance_update(RenderGeometryInstance *p
 	ginstance->dirty_list_element.remove_from_list();
 }
 
-static RD::FramebufferFormatID _get_color_framebuffer_format_for_pipeline(RD::DataFormat p_color_format, bool p_can_be_storage, RD::TextureSamples p_samples, bool p_specular, bool p_velocity, uint32_t p_view_count) {
+static RD::FramebufferFormatID _get_color_framebuffer_format_for_pipeline(RD::DataFormat p_color_format, bool p_can_be_storage, RD::TextureSamples p_samples, bool p_specular, bool p_velocity, uint32_t p_view_count, bool p_sss_diffuse = false) {
 	const bool multisampling = p_samples > RD::TEXTURE_SAMPLES_1;
 	RD::AttachmentFormat attachment;
 	attachment.samples = p_samples;
@@ -5251,6 +5257,12 @@ static RD::FramebufferFormatID _get_color_framebuffer_format_for_pipeline(RD::Da
 		attachments.push_back(attachment);
 	} else {
 		attachments.push_back(unused_attachment);
+	}
+
+	if (p_sss_diffuse && p_specular) {
+		attachment.format = RenderForwardClustered::RenderBufferDataForwardClustered::get_specular_format();
+		attachment.usage_flags = RenderForwardClustered::RenderBufferDataForwardClustered::get_specular_usage_bits(false, multisampling, p_can_be_storage);
+		attachments.push_back(attachment);
 	}
 
 	// Depth attachment.
@@ -5450,8 +5462,17 @@ void RenderForwardClustered::_mesh_compile_pipelines_for_surface(const SurfacePi
 								pipeline_key.color_pass_flags |= SceneShaderForwardClustered::PIPELINE_COLOR_PASS_FLAG_MOTION_VECTORS;
 							}
 
-							pipeline_key.framebuffer_format_id = _get_color_framebuffer_format_for_pipeline(buffers_color_format, buffers_can_be_storage, RD::TextureSamples(p_global.texture_samples), separate_specular, motion_vectors, view_count);
+							pipeline_key.framebuffer_format_id = _get_color_framebuffer_format_for_pipeline(buffers_color_format, buffers_can_be_storage, RD::TextureSamples(p_global.texture_samples), separate_specular, motion_vectors, view_count, false);
 							_mesh_compile_pipeline_for_surface(p_surface.shader, p_surface.mesh_surface, true, p_surface.instanced, p_source, pipeline_key, r_pipeline_pairs);
+
+							if (separate_specular) {
+								// Precompile the 4-attachment (sss_diffuse) framebuffer format variant used by diffuse-only / transparent SSSS.
+								SceneShaderForwardClustered::ShaderSpecialization prev_spec = pipeline_key.shader_specialization;
+								pipeline_key.shader_specialization.use_sss_diffuse_only = true;
+								pipeline_key.framebuffer_format_id = _get_color_framebuffer_format_for_pipeline(buffers_color_format, buffers_can_be_storage, RD::TextureSamples(p_global.texture_samples), true, motion_vectors, view_count, true);
+								_mesh_compile_pipeline_for_surface(p_surface.shader, p_surface.mesh_surface, true, p_surface.instanced, p_source, pipeline_key, r_pipeline_pairs);
+								pipeline_key.shader_specialization = prev_spec;
+							}
 						}
 					}
 				}

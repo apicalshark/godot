@@ -53,9 +53,15 @@ private:
 		uint32_t pad;
 	};
 
+	enum Mode {
+		MODE_DEFAULT,
+		MODE_MSAA,
+		MODE_MAX,
+	};
+
 	CheckerboardReconstructShaderRD shader;
 	RID shader_version;
-	PipelineDeferredRD pipeline;
+	PipelineDeferredRD pipelines[MODE_MAX];
 
 public:
 	struct Parameters {
@@ -69,6 +75,7 @@ public:
 		float z_far = 4000.0f;
 		uint32_t frame_parity = 0;
 		bool orthogonal = false;
+		bool use_msaa = false;
 	};
 
 	CheckerboardEffect();
