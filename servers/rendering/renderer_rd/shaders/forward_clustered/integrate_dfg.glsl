@@ -1,14 +1,50 @@
 #[compute]
 #version 450
 
+#VERSION_DEFINES
+
 // References:
 // https://www.gamedevs.org/uploads/real-shading-in-unreal-engine-4.pdf
 // https://google.github.io/filament/Filament.html
 // https://learnopengl.com/PBR/IBL/Specular-IBL
+// Kulla & Conty 2017, "Revisiting Physically Based Shading at Imageworks"
+
+#ifdef MODE_KULLA_CONTY_RSF1_AVG
+
+layout(local_size_x = 32, local_size_y = 1, local_size_z = 1) in;
+
+layout(r16f, set = 0, binding = 0) uniform restrict writeonly image2D avg_image;
+layout(r16f, set = 0, binding = 1) uniform restrict readonly image2D rsf1_image;
+
+#define KC_SIZE 32
+
+void main() {
+	int alpha_idx = int(gl_GlobalInvocationID.x);
+	if (alpha_idx >= KC_SIZE) {
+		return;
+	}
+
+	// Cosine-weighted hemisphere average: R_sF1_avg(alpha) = 2 * integral_0^1 R_sF1(mu, alpha) * mu dmu
+	float avg = 0.0;
+	for (int i = 0; i < KC_SIZE; ++i) {
+		float mu = (float(i) + 0.5) / float(KC_SIZE);
+		float rsf1 = imageLoad(rsf1_image, ivec2(i, alpha_idx)).r;
+		avg += rsf1 * mu;
+	}
+	avg = clamp(2.0 * avg / float(KC_SIZE), 0.0, 0.9999);
+	imageStore(avg_image, ivec2(alpha_idx, 0), vec4(avg, 0.0, 0.0, 1.0));
+}
+
+#else // !MODE_KULLA_CONTY_RSF1_AVG
 
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 
+#ifdef MODE_KULLA_CONTY_RSF1
+layout(r16f, set = 0, binding = 0) uniform restrict writeonly image2D current_image;
+#define KC_SIZE 32
+#else
 layout(rg16f, set = 0, binding = 0) uniform restrict writeonly image2D current_image;
+#endif
 
 #define M_PI 3.14159265359
 #define SAMPLE_COUNT 1024
@@ -31,12 +67,10 @@ vec2 hammersley(uint i, float n) {
 	return vec2(float(i) / n, radical_inverse_vdc(i));
 }
 
-vec3 importance_sample_ggx(vec2 Xi, vec3 N, float roughness) {
-	float a = roughness * roughness;
-
+vec3 importance_sample_ggx_alpha(vec2 Xi, vec3 N, float alpha) {
 	float phi = 2.0 * M_PI * Xi.x;
-	float cosTheta = sqrt((1.0 - Xi.y) / (1.0 + (a * a - 1.0) * Xi.y));
-	float sinTheta = sqrt(1.0 - cosTheta * cosTheta);
+	float cosTheta = sqrt((1.0 - Xi.y) / (1.0 + (alpha * alpha - 1.0) * Xi.y));
+	float sinTheta = sqrt(max(1.0 - cosTheta * cosTheta, 0.0));
 
 	// from spherical coordinates to cartesian coordinates - halfway vector
 	vec3 H;
@@ -51,6 +85,53 @@ vec3 importance_sample_ggx(vec2 Xi, vec3 N, float roughness) {
 
 	vec3 sampleVec = tangent * H.x + bitangent * H.y + N * H.z;
 	return normalize(sampleVec);
+}
+
+#ifdef MODE_KULLA_CONTY_RSF1
+
+// Matches Godot's V_GGX visibility term in scene_forward_lights_inc.glsl so f_ss + f_ms conserves energy.
+float v_ggx_hammon(float NdotL, float NdotV, float alpha) {
+	return 0.5 / max(mix(2.0 * NdotL * NdotV, NdotL + NdotV, alpha), 1e-6);
+}
+
+float integrate_kulla_conty_rsf1(float n_dot_v, float alpha) {
+	vec3 v = vec3(sqrt(max(1.0 - n_dot_v * n_dot_v, 0.0)), 0.0, n_dot_v);
+	vec3 n = vec3(0.0, 0.0, 1.0);
+	float accum = 0.0;
+
+	for (uint i = 0; i < SAMPLE_COUNT; ++i) {
+		vec2 Xi = hammersley(i, float(SAMPLE_COUNT));
+		vec3 h = importance_sample_ggx_alpha(Xi, n, alpha);
+		vec3 l = normalize(2.0 * dot(v, h) * h - v);
+
+		float n_dot_l = saturate(l.z);
+		float n_dot_h = saturate(h.z);
+		float v_dot_h = saturate(dot(v, h));
+
+		if (n_dot_l > 0.0 && n_dot_h > 1e-5) {
+			float V = v_ggx_hammon(n_dot_l, n_dot_v, alpha);
+			accum += (4.0 * V * n_dot_l * v_dot_h) / n_dot_h;
+		}
+	}
+
+	return clamp(accum / float(SAMPLE_COUNT), 0.0, 1.0);
+}
+
+void main() {
+	ivec2 pos = ivec2(gl_GlobalInvocationID.xy);
+	if (pos.x >= KC_SIZE || pos.y >= KC_SIZE) {
+		return;
+	}
+	float mu = clamp((float(pos.x) + 0.5) / float(KC_SIZE), 1e-4, 1.0);
+	float alpha = clamp((float(pos.y) + 0.5) / float(KC_SIZE), 0.045, 1.0);
+	float rsf1 = integrate_kulla_conty_rsf1(mu, alpha);
+	imageStore(current_image, pos, vec4(rsf1, 0.0, 0.0, 1.0));
+}
+
+#else // Default Filament 128x128 DFG LUT
+
+vec3 importance_sample_ggx(vec2 Xi, vec3 N, float roughness) {
+	return importance_sample_ggx_alpha(Xi, N, roughness * roughness);
 }
 
 float geometry_schlick_ggx(float NdotV, float roughness) {
@@ -114,3 +195,6 @@ void main() {
 	vec2 brdf = integrate_brdf(NdotV, roughness);
 	imageStore(current_image, pos, vec4(brdf, 0.0, 1.0));
 }
+
+#endif // MODE_KULLA_CONTY_RSF1
+#endif // MODE_KULLA_CONTY_RSF1_AVG
