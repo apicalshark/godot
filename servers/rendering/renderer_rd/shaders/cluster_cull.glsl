@@ -175,7 +175,17 @@ void main() {
 	uint tile_stride = state.max_cluster_element_count_div_32 + CLUSTER_Z_SLICES;
 	uint type_stride = tile_count * tile_stride;
 
-	for (uint elem_type = 0u; elem_type < CLUSTER_ELEMENT_TYPE_MAX; elem_type++) {
+	// Process decals before lights so any normal-modifying decal overlapping this cluster
+	// can conservatively disable normal-cone culling for lights in this cluster only.
+	const uint elem_type_order[CLUSTER_ELEMENT_TYPE_MAX] = uint[CLUSTER_ELEMENT_TYPE_MAX](
+			CLUSTER_ELEMENT_TYPE_DECAL,
+			CLUSTER_ELEMENT_TYPE_REFLECTION_PROBE,
+			CLUSTER_ELEMENT_TYPE_OMNI_LIGHT,
+			CLUSTER_ELEMENT_TYPE_SPOT_LIGHT,
+			CLUSTER_ELEMENT_TYPE_AREA_LIGHT);
+
+	for (uint type_iter = 0u; type_iter < CLUSTER_ELEMENT_TYPE_MAX; type_iter++) {
+		uint elem_type = elem_type_order[type_iter];
 		uint z_bin = get_z_bin(elem_type, slice);
 		uint bin_min = z_bin & 0xFFFFu;
 		uint bin_max = z_bin >> 16;
@@ -228,11 +238,16 @@ void main() {
 					vec3 ay = elem.sin_or_axis_y.xyz;
 					vec3 az = elem.axis_z_ext_z.xyz;
 					vec3 ext = vec3(elem.dir_cos_or_axis_x.w, elem.sin_or_axis_y.w, elem.axis_z_ext_z.w);
-					visible = cluster_obb_intersects_aabb(elem.pos_radius.xyz, elem.pos_radius.w, ax, ay, az, ext, aabb_min, aabb_max);
+					float bound_radius = abs(elem.pos_radius.w);
+					visible = cluster_obb_intersects_aabb(elem.pos_radius.xyz, bound_radius, ax, ay, az, ext, aabb_min, aabb_max);
 #ifdef MODE_SPARSE
-					if (visible && elem_type == CLUSTER_ELEMENT_TYPE_AREA_LIGHT) {
+					if (visible && elem_type == CLUSTER_ELEMENT_TYPE_DECAL && elem.pos_radius.w < 0.0) {
+						// A normal-modifying decal overlaps this cluster: disable normal-cone culling
+						// for lights in this cluster only so perturbed normals never miss lights.
+						normal_cone.w = 1.0;
+					} else if (visible && elem_type == CLUSTER_ELEMENT_TYPE_AREA_LIGHT) {
 						float proj_bias = abs(dot(ax, normal_cone.xyz)) * ext.x + abs(dot(ay, normal_cone.xyz)) * ext.y + abs(dot(az, normal_cone.xyz)) * ext.z;
-						if (cluster_light_behind_normal_cone(elem.pos_radius.xyz, proj_bias, elem.pos_radius.w, aabb_min, aabb_max, normal_cone)) {
+						if (cluster_light_behind_normal_cone(elem.pos_radius.xyz, proj_bias, bound_radius, aabb_min, aabb_max, normal_cone)) {
 							visible = false;
 						}
 					}

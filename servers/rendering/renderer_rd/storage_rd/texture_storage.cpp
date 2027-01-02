@@ -4577,7 +4577,10 @@ void TextureStorage::update_decal_buffer(const PagedArray<RID> &p_decals, const 
 				decal_instance->cull_mask = decal->cull_mask;
 
 				// hook for subclass to do further processing.
-				RendererSceneRenderRD::get_singleton()->setup_added_decal(p_xform, p_extents);
+				// In scene_forward_clustered.glsl, decal normal maps are only sampled when both albedo and normal atlas rects are non-zero.
+				const uint32_t atlas_albedo_normal = decals[p_out_index].atlas_albedo_normal;
+				const bool modifies_normal = ((atlas_albedo_normal & 0xFFFFu) != 0u) && ((atlas_albedo_normal >> 16u) != 0u);
+				RendererSceneRenderRD::get_singleton()->setup_added_decal(p_xform, p_extents, modifies_normal);
 			});
 
 	if (decal_count > 0) {

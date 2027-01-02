@@ -442,6 +442,7 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 	RD::get_singleton()->draw_list_bind_uniform_set(draw_list, p_params->render_pass_uniform_set, RENDER_PASS_UNIFORM_SET);
 	RD::get_singleton()->draw_list_bind_uniform_set(draw_list, scene_shader.default_vec4_xform_uniform_set, TRANSFORMS_UNIFORM_SET);
 
+	RID prev_render_pass_uniform_set = p_params->render_pass_uniform_set;
 	RID prev_material_uniform_set;
 
 	RID prev_vertex_array_rd;
@@ -703,6 +704,18 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 
 			if (!pipeline_rd.is_null()) {
 				RD::get_singleton()->draw_list_bind_render_pipeline(draw_list, pipeline_rd);
+			}
+
+			if constexpr (p_pass_mode == PASS_MODE_COLOR) {
+				if (p_params->unfiltered_render_pass_uniform_set.is_valid()) {
+					const bool use_unfiltered = ((surf->flags & p_params->unfiltered_cluster_flags_mask) != 0) ||
+							(p_params->unfiltered_non_tier4_clusters && element_info.basepass_tier != RendererRD::HiZCullingRD::BASEPASS_TIER_PREPASSED_OPAQUE);
+					const RID desired_rp_uniform_set = use_unfiltered ? p_params->unfiltered_render_pass_uniform_set : p_params->render_pass_uniform_set;
+					if (desired_rp_uniform_set != prev_render_pass_uniform_set) {
+						RD::get_singleton()->draw_list_bind_uniform_set(draw_list, desired_rp_uniform_set, RENDER_PASS_UNIFORM_SET);
+						prev_render_pass_uniform_set = desired_rp_uniform_set;
+					}
+				}
 			}
 
 			if (xforms_uniform_set.is_valid() && prev_xforms_uniform_set != xforms_uniform_set) {
@@ -1107,8 +1120,10 @@ void RenderForwardClustered::_fill_render_list(RenderListType p_render_list, con
 		scene_state.used_depth_texture = false;
 		scene_state.used_lightmap = false;
 		scene_state.used_opaque_stencil = false;
+		scene_state.used_opaque_normal_cone_compatible = false;
 		scene_state.used_opaque_normal_cone_incompatible = false;
 		scene_state.used_opaque_vertex_lighting = false;
+		scene_state.used_opaque_non_vertex_lighting = false;
 	}
 	uint32_t lightmap_captures_used = 0;
 
@@ -1403,11 +1418,15 @@ void RenderForwardClustered::_fill_render_list(RenderListType p_render_list, con
 					scene_state.used_opaque_stencil = true;
 				}
 				if (!force_alpha && !(surf->flags & GeometryInstanceSurfaceDataCache::FLAG_PASS_ALPHA)) {
-					if (surf->flags & GeometryInstanceSurfaceDataCache::FLAG_DISABLES_NORMAL_CONE_CULLING) {
-						scene_state.used_opaque_normal_cone_incompatible = true;
-					}
 					if (surf->flags & GeometryInstanceSurfaceDataCache::FLAG_USES_VERTEX_LIGHTING) {
 						scene_state.used_opaque_vertex_lighting = true;
+					} else {
+						scene_state.used_opaque_non_vertex_lighting = true;
+						if (surf->flags & GeometryInstanceSurfaceDataCache::FLAG_DISABLES_NORMAL_CONE_CULLING) {
+							scene_state.used_opaque_normal_cone_incompatible = true;
+						} else {
+							scene_state.used_opaque_normal_cone_compatible = true;
+						}
 					}
 				}
 			} else if (p_pass_mode == PASS_MODE_SHADOW || p_pass_mode == PASS_MODE_SHADOW_DP) {
@@ -1647,9 +1666,9 @@ void RenderForwardClustered::setup_added_light(const RSE::LightType p_type, cons
 	}
 }
 
-void RenderForwardClustered::setup_added_decal(const Transform3D &p_transform, const Vector3 &p_half_size) {
+void RenderForwardClustered::setup_added_decal(const Transform3D &p_transform, const Vector3 &p_half_size, bool p_modifies_normal) {
 	if (current_cluster_builder != nullptr) {
-		current_cluster_builder->add_box(ClusterBuilderRD::BOX_TYPE_DECAL, p_transform, p_half_size);
+		current_cluster_builder->add_box(ClusterBuilderRD::BOX_TYPE_DECAL, p_transform, p_half_size, p_modifies_normal);
 	}
 }
 
@@ -2493,19 +2512,14 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 	bool use_partial_depth_prepass = depth_pre_pass && allow_partial_depth_prepass;
 	bool has_decals = p_render_data->decals && p_render_data->decals->size() > 0;
 	bool decals_compatible_with_dbuffer = has_decals;
-	bool has_normal_decals = false;
 	if (has_decals && d_buffer_decals_setting) {
 		// Automatically fall back to inline clustered decals if any visible decal uses emission
 		// or a non-default per-layer cull_mask (since D-Buffer targets do not store emission or per-instance layer masks).
-		// Also track whether any visible decal modifies surface normals so pre-decal normal-cone light culling is disabled.
 		RendererRD::TextureStorage *texture_storage = RendererRD::TextureStorage::get_singleton();
 		constexpr uint32_t DEFAULT_DECAL_CULL_MASK = (1u << 20) - 1u;
 		for (uint32_t i = 0; i < p_render_data->decals->size(); i++) {
 			RID decal_base = texture_storage->decal_instance_get_base((*p_render_data->decals)[i]);
 			if (decal_base.is_valid()) {
-				if (texture_storage->decal_get_texture(decal_base, RSE::DECAL_TEXTURE_NORMAL).is_valid()) {
-					has_normal_decals = true;
-				}
 				if (texture_storage->decal_get_texture(decal_base, RSE::DECAL_TEXTURE_EMISSION).is_valid() ||
 						(texture_storage->decal_get_cull_mask(decal_base) & DEFAULT_DECAL_CULL_MASK) != DEFAULT_DECAL_CULL_MASK) {
 					decals_compatible_with_dbuffer = false;
@@ -2773,25 +2787,51 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 			}
 		}
 	}
-	bool opaque_uses_vertex_lighting = force_vertex_shading || scene_state.used_opaque_vertex_lighting;
-	// Depth-filtered cluster compaction requires full opaque depth before the basepass.
-	// When using a partial Tier 0 prepass, keep unfiltered clusters so Tiers 1-3 receive all lights.
-	bool can_use_depth_cluster_filtering = !is_multiview && !is_reflection_probe && depth_pre_pass && !use_partial_depth_prepass && rb_data.is_valid() && !opaque_uses_vertex_lighting;
-	bool can_use_normal_cone_culling = RendererRD::TransparencyDBufferRD::can_use_normal_cone_culling_with_decals(has_decals, using_d_buffer_decals, has_normal_decals) && !scene_state.used_opaque_normal_cone_incompatible;
+	bool has_tier0_opaque_consumers = false;
+	if (use_partial_depth_prepass) {
+		for (uint32_t i = tier4_begin; i < opaque_element_count; i++) {
+			const GeometryInstanceSurfaceDataCache *surf = render_list[RENDER_LIST_OPAQUE].elements[i];
+			if ((surf->flags & GeometryInstanceSurfaceDataCache::FLAG_PASS_OPAQUE) && !(surf->flags & GeometryInstanceSurfaceDataCache::FLAG_USES_VERTEX_LIGHTING)) {
+				has_tier0_opaque_consumers = true;
+				break;
+			}
+		}
+	}
+
+	const bool has_normal_roughness_prepass = (depth_pass_mode == PASS_MODE_DEPTH_NORMAL_ROUGHNESS || depth_pass_mode == PASS_MODE_DEPTH_NORMAL_ROUGHNESS_VOXEL_GI);
+	const bool using_volumetric_fog = p_render_data->environment.is_valid() && environment_get_volumetric_fog_enabled(p_render_data->environment);
+
+	ClusterBuilderRD::ClusterFilterConfig filter_cfg;
+	filter_cfg.is_multiview = is_multiview;
+	filter_cfg.is_reflection_probe = is_reflection_probe;
+	filter_cfg.has_depth_prepass = depth_pre_pass;
+	filter_cfg.use_partial_depth_prepass = use_partial_depth_prepass;
+	filter_cfg.has_render_buffer_data = rb_data.is_valid();
+	filter_cfg.has_normal_roughness = has_normal_roughness_prepass;
+	filter_cfg.force_vertex_shading = force_vertex_shading;
+	filter_cfg.has_opaque_normal_cone_compatible = scene_state.used_opaque_normal_cone_compatible;
+	filter_cfg.has_opaque_normal_cone_incompatible = scene_state.used_opaque_normal_cone_incompatible;
+	filter_cfg.has_opaque_vertex_lighting = scene_state.used_opaque_vertex_lighting;
+	filter_cfg.has_opaque_non_vertex_lighting = scene_state.used_opaque_non_vertex_lighting;
+	filter_cfg.has_tier0_prepass_elements = has_tier0_opaque_consumers;
+	filter_cfg.has_non_tier0_opaque_elements = tier4_begin > 0;
+	filter_cfg.has_alpha_elements = !render_list[RENDER_LIST_ALPHA].elements.is_empty() || !render_list[RENDER_LIST_WBOIT].elements.is_empty() || !render_list[RENDER_LIST_VFX].elements.is_empty();
+	filter_cfg.using_volumetric_fog = using_volumetric_fog;
+
+	const ClusterBuilderRD::ClusterFilterDecision filter_decision = ClusterBuilderRD::resolve_filter_decision(filter_cfg);
+
 	RID cluster_depth_texture;
 	RID cluster_normal_roughness_texture;
 	uint32_t cluster_msaa_samples = 1;
-	if (can_use_depth_cluster_filtering) {
+	if (filter_decision.use_depth_cluster_filtering) {
 		cluster_msaa_samples = use_msaa ? texture_multisamples[msaa] : 1;
 		cluster_depth_texture = use_msaa ? rb->get_depth_msaa(0) : rb->get_depth_texture(0);
-		if (can_use_normal_cone_culling && (depth_pass_mode == PASS_MODE_DEPTH_NORMAL_ROUGHNESS || depth_pass_mode == PASS_MODE_DEPTH_NORMAL_ROUGHNESS_VOXEL_GI)) {
+		if (filter_decision.use_normal_cone_culling) {
 			cluster_normal_roughness_texture = use_msaa ? rb_data->get_normal_roughness_msaa(0) : rb_data->get_normal_roughness(0);
 		}
 	}
-	bool using_volumetric_fog = p_render_data->environment.is_valid() && environment_get_volumetric_fog_enabled(p_render_data->environment);
-	bool build_unfiltered_clusters = !can_use_depth_cluster_filtering || !render_list[RENDER_LIST_ALPHA].elements.is_empty() || !render_list[RENDER_LIST_WBOIT].elements.is_empty() || !render_list[RENDER_LIST_VFX].elements.is_empty() || using_volumetric_fog;
 
-	_pre_opaque_render(p_render_data, using_ssao, using_ssil, using_ssr, using_sscs, using_sdfgi || using_voxelgi, normal_roughness_views, voxel_gi_views, cluster_depth_texture, cluster_normal_roughness_texture, cluster_msaa_samples, build_unfiltered_clusters);
+	_pre_opaque_render(p_render_data, using_ssao, using_ssil, using_ssr, using_sscs, using_sdfgi || using_voxelgi, normal_roughness_views, voxel_gi_views, cluster_depth_texture, cluster_normal_roughness_texture, cluster_msaa_samples, filter_decision.build_unfiltered_clusters);
 
 	if (using_d_buffer_decals) {
 		RID decal_cluster_buffer = p_render_data->opaque_cluster_buffer.is_valid() ? p_render_data->opaque_cluster_buffer : p_render_data->cluster_buffer;
@@ -2877,6 +2917,17 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 	uint32_t opaque_pass_uniform_buffer_index = _setup_environment(p_render_data, is_reflection_probe, screen_size, screen_size, p_default_bg_color, true, using_motion_pass, false, using_d_buffer_decals);
 
 	RID rp_uniform_set = _setup_render_pass_uniform_set(RENDER_LIST_OPAQUE, p_render_data, is_multiview, radiance_texture, samplers, opaque_pass_uniform_buffer_index, true);
+	RID rp_unfiltered_uniform_set;
+	uint32_t opaque_unfiltered_flags_mask = 0;
+	if (filter_decision.opaque_needs_unfiltered_fallback) {
+		rp_unfiltered_uniform_set = _setup_render_pass_uniform_set(RENDER_LIST_OPAQUE, p_render_data, is_multiview, radiance_texture, samplers, opaque_pass_uniform_buffer_index, true, true);
+		if (filter_decision.fallback_for_normal_cone_incompatible) {
+			opaque_unfiltered_flags_mask |= GeometryInstanceSurfaceDataCache::FLAG_DISABLES_NORMAL_CONE_CULLING;
+		}
+		if (filter_decision.fallback_for_vertex_lighting) {
+			opaque_unfiltered_flags_mask |= GeometryInstanceSurfaceDataCache::FLAG_USES_VERTEX_LIGHTING;
+		}
+	}
 
 	const bool force_depth_equal = depth_pre_pass && !use_partial_depth_prepass;
 	const bool use_tier4_depth_equal = use_partial_depth_prepass;
@@ -2931,6 +2982,9 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 					0,
 					force_depth_equal,
 					use_tier4_depth_equal);
+			render_list_params.unfiltered_render_pass_uniform_set = rp_unfiltered_uniform_set;
+			render_list_params.unfiltered_cluster_flags_mask = opaque_unfiltered_flags_mask;
+			render_list_params.unfiltered_non_tier4_clusters = filter_decision.fallback_for_non_tier0;
 
 			RD::DrawFlags opaque_draw_flags = RD::DrawFlags((load_color ? RD::DRAW_DEFAULT_ALL : RD::DRAW_CLEAR_COLOR_ALL) | (depth_pre_pass ? RD::DRAW_DEFAULT_ALL : RD::DRAW_CLEAR_DEPTH));
 
@@ -2996,6 +3050,10 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 			RENDER_TIMESTAMP("Render Motion Pass");
 
 			rp_uniform_set = _setup_render_pass_uniform_set(RENDER_LIST_MOTION, p_render_data, is_multiview, radiance_texture, samplers, opaque_pass_uniform_buffer_index, true);
+			RID rp_motion_unfiltered_uniform_set;
+			if (filter_decision.opaque_needs_unfiltered_fallback) {
+				rp_motion_unfiltered_uniform_set = _setup_render_pass_uniform_set(RENDER_LIST_MOTION, p_render_data, is_multiview, radiance_texture, samplers, opaque_pass_uniform_buffer_index, true, true);
+			}
 
 			RenderListParameters render_list_params(
 					render_list[RENDER_LIST_MOTION].elements.ptr(),
@@ -3019,6 +3077,9 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 					0,
 					force_depth_equal,
 					use_tier4_depth_equal);
+			render_list_params.unfiltered_render_pass_uniform_set = rp_motion_unfiltered_uniform_set;
+			render_list_params.unfiltered_cluster_flags_mask = opaque_unfiltered_flags_mask;
+			render_list_params.unfiltered_non_tier4_clusters = filter_decision.fallback_for_non_tier0;
 			_render_list_with_draw_list(&render_list_params, color_framebuffer);
 
 			RD::get_singleton()->draw_command_end_label();
@@ -4352,7 +4413,7 @@ void RenderForwardClustered::_update_render_base_uniform_set() {
 	}
 }
 
-RID RenderForwardClustered::_setup_render_pass_uniform_set(RenderListType p_render_list, const RenderDataRD *p_render_data, bool p_is_multiview, RID p_radiance_texture, const RendererRD::MaterialStorage::Samplers &p_samplers, uint32_t p_uniform_buffer_index, bool p_use_directional_shadow_atlas) {
+RID RenderForwardClustered::_setup_render_pass_uniform_set(RenderListType p_render_list, const RenderDataRD *p_render_data, bool p_is_multiview, RID p_radiance_texture, const RendererRD::MaterialStorage::Samplers &p_samplers, uint32_t p_uniform_buffer_index, bool p_use_directional_shadow_atlas, bool p_use_unfiltered_cluster_buffer) {
 	RendererRD::TextureStorage *texture_storage = RendererRD::TextureStorage::get_singleton();
 	RendererRD::LightStorage *light_storage = RendererRD::LightStorage::get_singleton();
 
@@ -4510,7 +4571,7 @@ RID RenderForwardClustered::_setup_render_pass_uniform_set(RenderListType p_rend
 		u.uniform_type = RD::UNIFORM_TYPE_STORAGE_BUFFER;
 		RID cb = scene_shader.default_vec4_xform_buffer;
 		if (p_render_data) {
-			if ((p_render_list == RENDER_LIST_OPAQUE || p_render_list == RENDER_LIST_MOTION) && p_render_data->opaque_cluster_buffer.is_valid()) {
+			if (!p_use_unfiltered_cluster_buffer && (p_render_list == RENDER_LIST_OPAQUE || p_render_list == RENDER_LIST_MOTION) && p_render_data->opaque_cluster_buffer.is_valid()) {
 				cb = p_render_data->opaque_cluster_buffer;
 			} else if (p_render_data->cluster_buffer.is_valid()) {
 				cb = p_render_data->cluster_buffer;

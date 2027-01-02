@@ -350,6 +350,62 @@ bool ClusterBuilderRD::test_light_behind_normal_cone(const Vector3 &p_light_pos,
 	return max_proj < -p_cone_sin_half_angle * max_dist;
 }
 
+float ClusterBuilderRD::encode_decal_bound_radius(float p_bound_radius, bool p_modifies_normal) {
+	float r = MAX(p_bound_radius, 0.0f);
+	if (p_modifies_normal) {
+		return -MAX(r, 1e-6f);
+	}
+	return r;
+}
+
+bool ClusterBuilderRD::decal_bound_radius_modifies_normal(float p_encoded_radius) {
+	return p_encoded_radius < 0.0f;
+}
+
+ClusterBuilderRD::ClusterFilterDecision ClusterBuilderRD::resolve_filter_decision(const ClusterFilterConfig &p_config) {
+	ClusterFilterDecision decision;
+
+	// Depth-filtered sparse cluster compaction requires a mono main-view depth prepass and at least
+	// one fragment-lit opaque consumer. Under a partial Tier 0 depth prepass, sparse compaction runs
+	// on Tier 0 depth (when Tier 0 opaque consumers exist) while Tiers 1-3 use the unfiltered buffer.
+	// Multiview, reflection probes, and global force_vertex_shading always take the unfiltered path.
+	const bool prepass_has_depth_consumers = p_config.use_partial_depth_prepass ? p_config.has_tier0_prepass_elements : p_config.has_opaque_non_vertex_lighting;
+	decision.use_depth_cluster_filtering = !p_config.is_multiview &&
+			!p_config.is_reflection_probe &&
+			p_config.has_depth_prepass &&
+			p_config.has_render_buffer_data &&
+			!p_config.force_vertex_shading &&
+			prepass_has_depth_consumers;
+
+	// 54-bin normal-cone culling runs whenever sparse depth compaction is active, a prepass
+	// normal-roughness buffer is available, and at least one fragment-lit opaque surface is
+	// normal-cone-compatible. Decals are handled per-cluster in cluster_cull.glsl, and
+	// cone-incompatible materials (RIM/toon/SSS/backlight/clearcoat/custom-light) fall back
+	// per-material to the unfiltered cluster buffer.
+	decision.use_normal_cone_culling = decision.use_depth_cluster_filtering &&
+			p_config.has_normal_roughness &&
+			p_config.has_opaque_normal_cone_compatible;
+
+	if (decision.use_depth_cluster_filtering) {
+		decision.fallback_for_normal_cone_incompatible = decision.use_normal_cone_culling && p_config.has_opaque_normal_cone_incompatible;
+		decision.fallback_for_vertex_lighting = p_config.has_opaque_vertex_lighting;
+		decision.fallback_for_non_tier0 = p_config.use_partial_depth_prepass && p_config.has_non_tier0_opaque_elements;
+		decision.opaque_needs_unfiltered_fallback = decision.fallback_for_normal_cone_incompatible ||
+				decision.fallback_for_vertex_lighting ||
+				decision.fallback_for_non_tier0;
+	}
+
+	// Unfiltered frustum clusters are required whenever sparse depth filtering is off, when
+	// transparent or volumetric-fog passes need full-frustum clusters, or when any opaque surface
+	// requires a conservative per-material / non-Tier-0 fallback.
+	decision.build_unfiltered_clusters = !decision.use_depth_cluster_filtering ||
+			decision.opaque_needs_unfiltered_fallback ||
+			p_config.has_alpha_elements ||
+			p_config.using_volumetric_fog;
+
+	return decision;
+}
+
 /////////////////////////////
 
 void ClusterBuilderRD::_clear() {
