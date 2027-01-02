@@ -106,12 +106,26 @@ layout(push_constant, std430) uniform Params {
 }
 params;
 
+#if defined(USE_HL2_RNM_LIGHTMAPS) || defined(USE_AMBIENT_DICE_LIGHTMAPS)
 #ifdef USE_HL2_RNM_LIGHTMAPS
 const vec3 HL2_RNM_BASIS[3] = vec3[](
 		vec3(0.816496580927726, 0.0, 0.5773502691896257), // (sqrt(2/3), 0, 1/sqrt(3))
 		vec3(-0.408248290463863, 0.7071067811865475, 0.5773502691896257), // (-1/sqrt(6), +1/sqrt(2), 1/sqrt(3))
 		vec3(-0.408248290463863, -0.7071067811865475, 0.5773502691896257) // (-1/sqrt(6), -1/sqrt(2), 1/sqrt(3))
 );
+#endif
+
+#ifdef USE_AMBIENT_DICE_LIGHTMAPS
+// Upper-hemisphere 6-vertex regular icosahedron basis for Ambient Dice (Iwanicki & Sloan 2017):
+// 1 zenith vertex + 5 upper pentagonal ring vertices tilted arctan(2) ~= 63.435 deg from +Z.
+const vec3 AMBIENT_DICE_BASIS[6] = vec3[](
+		vec3(0.0, 0.0, 1.0),
+		vec3(0.8944271909999159, 0.0, 0.4472135954999579),
+		vec3(0.2763932022500210, 0.8506508083520399, 0.4472135954999579),
+		vec3(-0.7236067977499789, 0.5257311121191336, 0.4472135954999579),
+		vec3(-0.7236067977499789, -0.5257311121191336, 0.4472135954999579),
+		vec3(0.2763932022500210, -0.8506508083520399, 0.4472135954999579));
+#endif
 
 // Fixed oblique rotation R in SO(3) whose z-equator (rn.z == 0) avoids all
 // 6 cardinal axes (±X, ±Y, ±Z), 45-deg diagonals, and cube diagonals.
@@ -938,6 +952,15 @@ void main() {
 			vec4(0.0, 0.0, 0.0, 1.0),
 			vec4(0.0, 0.0, 0.0, 1.0),
 			vec4(0.0, 0.0, 0.0, 1.0));
+#elif defined(USE_AMBIENT_DICE_LIGHTMAPS)
+	mat3 rnm_tbn = rnm_build_tangent_frame(normal);
+	vec4 dice_accum[6] = vec4[](
+			vec4(0.0, 0.0, 0.0, 1.0),
+			vec4(0.0, 0.0, 0.0, 1.0),
+			vec4(0.0, 0.0, 0.0, 1.0),
+			vec4(0.0, 0.0, 0.0, 1.0),
+			vec4(0.0, 0.0, 0.0, 1.0),
+			vec4(0.0, 0.0, 0.0, 1.0));
 #endif
 
 	// Use atlas position and a prime number as the seed.
@@ -993,6 +1016,14 @@ void main() {
 				rnm_accum[1].rgb += incident_light * max(0.0, dot(rnm_tbn * HL2_RNM_BASIS[1], light_dir));
 				rnm_accum[2].rgb += incident_light * max(0.0, dot(rnm_tbn * HL2_RNM_BASIS[2], light_dir));
 			}
+#elif defined(USE_AMBIENT_DICE_LIGHTMAPS)
+			float ndotl = dot(normal, light_dir);
+			if (ndotl > 0.0001) {
+				vec3 incident_light = max(light, vec3(0.0)) / ndotl * bake_params.exposure_normalization;
+				for (uint j = 0; j < 6; j++) {
+					dice_accum[j].rgb += incident_light * max(0.0, dot(rnm_tbn * AMBIENT_DICE_BASIS[j], light_dir));
+				}
+			}
 #endif
 		}
 
@@ -1018,6 +1049,10 @@ void main() {
 	imageStore(accum_light, ivec3(atlas_pos, params.atlas_slice * 3 + 0), rnm_accum[0]);
 	imageStore(accum_light, ivec3(atlas_pos, params.atlas_slice * 3 + 1), rnm_accum[1]);
 	imageStore(accum_light, ivec3(atlas_pos, params.atlas_slice * 3 + 2), rnm_accum[2]);
+#elif defined(USE_AMBIENT_DICE_LIGHTMAPS)
+	for (int i = 0; i < 6; i++) {
+		imageStore(accum_light, ivec3(atlas_pos, params.atlas_slice * 6 + i), dice_accum[i]);
+	}
 #else
 	light_for_texture *= bake_params.exposure_normalization;
 	imageStore(accum_light, ivec3(atlas_pos, params.atlas_slice), vec4(light_for_texture, 1.0));
@@ -1042,6 +1077,14 @@ void main() {
 			vec4(0.0, 0.0, 0.0, 1.0),
 			vec4(0.0, 0.0, 0.0, 1.0),
 			vec4(0.0, 0.0, 0.0, 1.0));
+#elif defined(USE_AMBIENT_DICE_LIGHTMAPS)
+	vec4 dice_accum[6] = vec4[](
+			vec4(0.0, 0.0, 0.0, 1.0),
+			vec4(0.0, 0.0, 0.0, 1.0),
+			vec4(0.0, 0.0, 0.0, 1.0),
+			vec4(0.0, 0.0, 0.0, 1.0),
+			vec4(0.0, 0.0, 0.0, 1.0),
+			vec4(0.0, 0.0, 0.0, 1.0));
 #else
 	vec3 light_accum = vec3(0.0);
 #endif
@@ -1052,7 +1095,7 @@ void main() {
 		// The pixel is empty, skip processing it.
 		return;
 	}
-#ifdef USE_HL2_RNM_LIGHTMAPS
+#if defined(USE_HL2_RNM_LIGHTMAPS) || defined(USE_AMBIENT_DICE_LIGHTMAPS)
 	mat3 rnm_tbn = rnm_build_tangent_frame(normal);
 #endif
 
@@ -1062,12 +1105,10 @@ void main() {
 	float texel_size_world_space = distance(position, neighbor_position);
 	uint noise = random_seed(ivec3(params.ray_from, atlas_pos));
 	for (uint i = params.ray_from; i < params.ray_to; i++) {
-#ifdef USE_HL2_RNM_LIGHTMAPS
+#if defined(USE_HL2_RNM_LIGHTMAPS) || defined(USE_AMBIENT_DICE_LIGHTMAPS)
 		// Uniform hemisphere sampling (PDF = 1 / (2 * PI)) over H(normal).
-		// Integrating max(0, dot(B_k, w)) over H(normal) yields (pi/2) * (1 + 1/sqrt(3)),
-		// so E[max(0, dot(B_k, w))] = (1 + 1/sqrt(3)) / 4. Scaling by 2 * (sqrt(3) - 1)
-		// normalizes a uniform white furnace to L_k = 1 / sqrt(3), which linear-dot
-		// reconstruction decodes to exact 1.0 on flat normals.
+		// Integrating max(0, dot(v, w)) over H(normal) yields (pi/2) * (1 + v.z),
+		// so E[max(0, dot(v, w))] = (1 + v.z) / 4.
 		float u_z = randomize(noise);
 		float u_r = sqrt(max(0.0, 1.0 - u_z * u_z));
 		float u_phi = 2.0 * PI * randomize(noise);
@@ -1099,6 +1140,18 @@ void main() {
 		rnm_accum[0].rgb += positive_light * max(0.0, dot(rnm_tbn * HL2_RNM_BASIS[0], ray_dir));
 		rnm_accum[1].rgb += positive_light * max(0.0, dot(rnm_tbn * HL2_RNM_BASIS[1], ray_dir));
 		rnm_accum[2].rgb += positive_light * max(0.0, dot(rnm_tbn * HL2_RNM_BASIS[2], ray_dir));
+#elif defined(USE_AMBIENT_DICE_LIGHTMAPS)
+		// Zenith lobe (z = 1): E[max(0, v0.w)] = 0.5 -> scale by 2.0.
+		// Upper ring lobes (z = 1/sqrt(5)): E[max(0, vk.w)] = (1 + 1/sqrt(5)) / 4 -> scale by 5 - sqrt(5).
+		// Normalizes a uniform white furnace to L_k = 1.0 across all 6 lobes, so the
+		// partition-of-unity cos^2/cos^4 RBF decoder reconstructs exact 1.0 for every normal.
+		const float DICE_ZENITH_NORM = 2.0;
+		const float DICE_RING_NORM = 2.7639320225002103; // 5.0 - sqrt(5.0)
+		vec3 positive_light = max(light, vec3(0.0));
+		dice_accum[0].rgb += positive_light * (DICE_ZENITH_NORM * max(0.0, dot(rnm_tbn * AMBIENT_DICE_BASIS[0], ray_dir)));
+		for (uint j = 1; j < 6; j++) {
+			dice_accum[j].rgb += positive_light * (DICE_RING_NORM * max(0.0, dot(rnm_tbn * AMBIENT_DICE_BASIS[j], ray_dir)));
+		}
 #else
 		light_accum += light;
 #endif
@@ -1116,6 +1169,12 @@ void main() {
 		vec4 accum = imageLoad(accum_light, ivec3(atlas_pos, params.atlas_slice * 3 + i));
 		accum.rgb += rnm_accum[i].rgb / float(params.ray_count);
 		imageStore(accum_light, ivec3(atlas_pos, params.atlas_slice * 3 + i), accum);
+	}
+#elif defined(USE_AMBIENT_DICE_LIGHTMAPS)
+	for (int i = 0; i < 6; i++) {
+		vec4 accum = imageLoad(accum_light, ivec3(atlas_pos, params.atlas_slice * 6 + i));
+		accum.rgb += dice_accum[i].rgb / float(params.ray_count);
+		imageStore(accum_light, ivec3(atlas_pos, params.atlas_slice * 6 + i), accum);
 	}
 #else
 	vec4 accum = imageLoad(accum_light, ivec3(atlas_pos, params.atlas_slice));
@@ -1331,11 +1390,11 @@ void main() {
 	const uint slice_count = denoise_params.slice_count;
 	const uint slice_base = params.atlas_slice * slice_count;
 	const bool is_sh_directional = (slice_count == 4);
-	const bool is_rnm_directional = (slice_count == 3);
+	const bool is_independent_lobe_directional = (slice_count == 3 || slice_count == 6);
 
 	for (uint i = 0; i < slice_count; i++) {
 		uint lightmap_slice = slice_base + i;
-		uint patch_slice = is_rnm_directional ? lightmap_slice : slice_base;
+		uint patch_slice = is_independent_lobe_directional ? lightmap_slice : slice_base;
 		vec3 denoised_rgb = vec3(0.0f);
 		vec4 input_light = texelFetch(sampler2DArray(source_light, linear_sampler), ivec3(atlas_pos, lightmap_slice), 0);
 		vec3 input_albedo = texelFetch(sampler2DArray(albedo_tex, linear_sampler), ivec3(atlas_pos, params.atlas_slice), 0).rgb;

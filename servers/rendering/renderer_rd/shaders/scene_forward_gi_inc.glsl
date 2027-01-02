@@ -82,6 +82,86 @@ bool lightmap_rnm_dominant_direction(vec3 p_geo_normal, vec3 p_l0, vec3 p_l1, ve
 	return r_directionality > 1e-5;
 }
 
+// Upper-hemisphere 6-vertex regular icosahedron basis for Ambient Dice (Iwanicki & Sloan 2017):
+// 1 zenith vertex + 5 upper pentagonal ring vertices tilted arctan(2) ~= 63.435 deg from +Z.
+const vec3 LIGHTMAP_AMBIENT_DICE_BASIS[6] = vec3[](
+		vec3(0.0, 0.0, 1.0),
+		vec3(0.8944271909999159, 0.0, 0.4472135954999579),
+		vec3(0.2763932022500210, 0.8506508083520399, 0.4472135954999579),
+		vec3(-0.7236067977499789, 0.5257311121191336, 0.4472135954999579),
+		vec3(-0.7236067977499789, -0.5257311121191336, 0.4472135954999579),
+		vec3(0.2763932022500210, -0.8506508083520399, 0.4472135954999579));
+
+// Reconstructs strictly non-negative diffuse irradiance from 6 Ambient Dice RGB slices
+// using a normalized cos^2/cos^4 hemispherical RBF partition of unity.
+vec3 lightmap_decode_ambient_dice(vec3 p_geo_normal, vec3 p_shading_normal, vec3 p_l0, vec3 p_l1, vec3 p_l2, vec3 p_l3, vec3 p_l4, vec3 p_l5) {
+	mat3 tbn = lightmap_rnm_build_tangent_frame(p_geo_normal);
+	vec3 n_t = vec3(
+			dot(p_shading_normal, tbn[0]),
+			dot(p_shading_normal, tbn[1]),
+			dot(p_shading_normal, tbn[2]));
+
+	vec3 lobes[6] = vec3[](
+			max(p_l0, vec3(0.0)),
+			max(p_l1, vec3(0.0)),
+			max(p_l2, vec3(0.0)),
+			max(p_l3, vec3(0.0)),
+			max(p_l4, vec3(0.0)),
+			max(p_l5, vec3(0.0)));
+
+	vec3 accum = vec3(0.0);
+	float weight_sum = 0.0;
+	for (int i = 0; i < 6; i++) {
+		float d = max(0.0, dot(n_t, LIGHTMAP_AMBIENT_DICE_BASIS[i]));
+		float d2 = d * d;
+		float w = 0.25 * d2 + 0.75 * d2 * d2;
+		accum += w * lobes[i];
+		weight_sum += w;
+	}
+
+	return accum / max(weight_sum, 1e-5);
+}
+
+// Reconstructs a dominant light direction (in lightmap space) and normalized directionality [0, 1]
+// from the 6 Ambient Dice irradiance lobes for directional lightmap specular approximation.
+bool lightmap_ambient_dice_dominant_direction(vec3 p_geo_normal, vec3 p_l0, vec3 p_l1, vec3 p_l2, vec3 p_l3, vec3 p_l4, vec3 p_l5, out vec3 r_lightmap_dir, out float r_directionality) {
+	const vec3 luminance_weights = vec3(0.2126, 0.7152, 0.0722);
+	float lumas[6] = float[](
+			dot(max(p_l0, vec3(0.0)), luminance_weights),
+			dot(max(p_l1, vec3(0.0)), luminance_weights),
+			dot(max(p_l2, vec3(0.0)), luminance_weights),
+			dot(max(p_l3, vec3(0.0)), luminance_weights),
+			dot(max(p_l4, vec3(0.0)), luminance_weights),
+			dot(max(p_l5, vec3(0.0)), luminance_weights));
+
+	float total_luma = 0.0;
+	vec3 dom_dir_t = vec3(0.0);
+	for (int i = 0; i < 6; i++) {
+		total_luma += lumas[i];
+		dom_dir_t += lumas[i] * LIGHTMAP_AMBIENT_DICE_BASIS[i];
+	}
+
+	if (total_luma <= 1e-5) {
+		r_lightmap_dir = p_geo_normal;
+		r_directionality = 0.0;
+		return false;
+	}
+
+	float dom_len = length(dom_dir_t);
+	if (dom_len <= 1e-5) {
+		r_lightmap_dir = p_geo_normal;
+		r_directionality = 0.0;
+		return false;
+	}
+
+	mat3 tbn = lightmap_rnm_build_tangent_frame(p_geo_normal);
+	r_lightmap_dir = normalize(tbn * (dom_dir_t / dom_len));
+	// Isotropic lighting yields dom_len / total_luma = (1 + sqrt(5)) / 6 ~= 0.53934466; a single lobe yields 1.0.
+	const float isotropic_ratio = 0.5393446629166316;
+	r_directionality = clamp((dom_len / total_luma - isotropic_ratio) / (1.0 - isotropic_ratio), 0.0, 1.0);
+	return r_directionality > 1e-5;
+}
+
 #ifndef FORWARD_MOBILE_LIGHTMAP_ONLY
 
 //standard voxel cone trace
