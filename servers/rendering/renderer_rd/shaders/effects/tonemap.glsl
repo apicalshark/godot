@@ -570,14 +570,14 @@ void main() {
 			// Energy-conserving Karis dual-filter bloom composite (normalized scatter fraction in [0.03, 0.08]).
 			vec3 glow = GLOW_TEXTURE_SAMPLE(source_glow, uv_interp, 0).rgb * params.luminance_multiplier;
 			if (params.glow_map_strength > 0.001) {
-				glow = mix(glow, texture(glow_map, uv_interp).rgb * glow, params.glow_map_strength);
+				glow = mix(glow, working_color_space_from_rec709(texture(glow_map, uv_interp).rgb, get_working_color_space()) * glow, params.glow_map_strength);
 			}
 			float beta = clamp(params.karis_scatter, 0.03, 0.08);
 			color.rgb = mix(color.rgb, glow, beta);
 		} else if (params.glow_mode != GLOW_MODE_SOFTLIGHT) {
 			vec3 glow = gather_glow(source_glow, uv_interp) * params.glow_intensity;
 			if (params.glow_map_strength > 0.001) {
-				glow = mix(glow, texture(glow_map, uv_interp).rgb * glow, params.glow_map_strength);
+				glow = mix(glow, working_color_space_from_rec709(texture(glow_map, uv_interp).rgb, get_working_color_space()) * glow, params.glow_map_strength);
 			}
 
 			if (params.glow_mode == GLOW_MODE_MIX) {
@@ -600,7 +600,7 @@ void main() {
 		// can exceed a 1.0 output value.
 		vec3 glow = gather_glow(source_glow, uv_interp) * params.glow_intensity;
 		if (params.glow_map_strength > 0.001) {
-			glow = mix(glow, texture(glow_map, uv_interp).rgb * glow, params.glow_map_strength);
+			glow = mix(glow, working_color_space_from_rec709(texture(glow_map, uv_interp).rgb, get_working_color_space()) * glow, params.glow_map_strength);
 		}
 		glow = apply_tonemapping(glow);
 		color.rgb = apply_glow(color.rgb, glow, params.white);

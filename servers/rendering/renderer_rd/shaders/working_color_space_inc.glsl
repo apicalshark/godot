@@ -43,6 +43,14 @@ vec4 rec709_to_acescg_rgba(vec4 color) {
 	return vec4(REC709_TO_ACESCG_MAT * color.rgb, color.a);
 }
 
+vec4 rec709_to_rec2020_rgba_cond(vec4 color, bool convert) {
+	return convert ? rec709_to_rec2020_rgba(color) : color;
+}
+
+vec4 rec709_to_acescg_rgba_cond(vec4 color, bool convert) {
+	return convert ? rec709_to_acescg_rgba(color) : color;
+}
+
 vec3 working_color_space_from_rec709(vec3 color, uint working_space) {
 	if (working_space == WORKING_COLOR_SPACE_REC2020) {
 		return REC709_TO_REC2020_MAT * color;

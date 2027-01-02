@@ -299,6 +299,156 @@ TEST_CASE("[SceneTree][WorkingColorSpace] ShaderCompiler source_color texture ga
 	ps->set_setting("rendering/color_space/working_primaries", prev_setting);
 }
 
+TEST_CASE("[SceneTree][WorkingColorSpace] Mixed source_color and data samplers in helper functions and BaseMaterial3D triplanar") {
+	ProjectSettings *ps = ProjectSettings::get_singleton();
+	REQUIRE(ps != nullptr);
+	const Variant prev_setting = ps->get_setting("rendering/color_space/working_primaries");
+	REQUIRE(RenderingServer::get_singleton() != nullptr);
+
+	auto compile_spatial = [&](int p_space, const String &p_code, bool p_convert_source_color, ShaderCompiler::GeneratedCode &r_gen_code) -> Error {
+		ps->set_setting("rendering/color_space/working_primaries", p_space);
+		ShaderCompiler::DefaultIdentifierActions default_actions;
+		default_actions.base_uniform_string = "material.";
+		default_actions.default_filter = ShaderLanguage::FILTER_LINEAR_MIPMAP;
+		default_actions.default_repeat = ShaderLanguage::REPEAT_ENABLE;
+		default_actions.convert_source_color_textures = p_convert_source_color;
+		ShaderCompiler compiler;
+		compiler.initialize(default_actions);
+		HashMap<StringName, ShaderLanguage::ShaderNode::Uniform> compiled_uniforms;
+		ShaderCompiler::IdentifierActions actions;
+		actions.uniforms = &compiled_uniforms;
+		actions.entry_point_stages["vertex"] = ShaderCompiler::STAGE_VERTEX;
+		actions.entry_point_stages["fragment"] = ShaderCompiler::STAGE_FRAGMENT;
+		actions.entry_point_stages["light"] = ShaderCompiler::STAGE_FRAGMENT;
+		return compiler.compile(RSE::SHADER_SPATIAL, p_code, &actions, "", r_gen_code);
+	};
+
+	// 1. BaseMaterial3D with FLAG_UV1_USE_TRIPLANAR calls triplanar_texture() with both source_color (texture_albedo)
+	//    and data textures (texture_metallic, texture_roughness). Must compile cleanly across Rec.709, Rec.2020, and ACEScg.
+	{
+		Ref<StandardMaterial3D> mat;
+		mat.instantiate();
+		mat->set_flag(BaseMaterial3D::FLAG_UV1_USE_TRIPLANAR, true);
+		String triplanar_code = RenderingServer::get_singleton()->shader_get_code(mat->get_shader_rid());
+		REQUIRE(!triplanar_code.is_empty());
+		REQUIRE(triplanar_code.contains("triplanar_texture(texture_albedo"));
+		REQUIRE(triplanar_code.contains("triplanar_texture(texture_metallic"));
+		REQUIRE(triplanar_code.contains("triplanar_texture(texture_roughness"));
+
+		// Rec.709 (default): compiles with zero hidden bool parameters or conversion wrappers.
+		{
+			ShaderCompiler::GeneratedCode gen_709;
+			CHECK(compile_spatial(RenderingDeviceCommons::WORKING_COLOR_SPACE_REC709, triplanar_code, true, gen_709) == OK);
+			String all_709 = gen_709.stage_globals[ShaderCompiler::STAGE_FRAGMENT] + gen_709.code["fragment"];
+			CHECK(!all_709.contains("wcs_sc_"));
+			CHECK(!all_709.contains("rec709_to_rec2020_rgba"));
+			CHECK(!all_709.contains("rec709_to_acescg_rgba"));
+		}
+
+		// Rec.2020 and ACEScg: compiles with hidden bool parameter on triplanar_texture, passing true for albedo and false for metallic/roughness.
+		const Pair<int, String> wide_cases[] = {
+			{ RenderingDeviceCommons::WORKING_COLOR_SPACE_REC2020, "rec709_to_rec2020_rgba_cond" },
+			{ RenderingDeviceCommons::WORKING_COLOR_SPACE_ACESCG, "rec709_to_acescg_rgba_cond" },
+		};
+		for (const auto &wc : wide_cases) {
+			ShaderCompiler::GeneratedCode gen;
+			CHECK(compile_spatial(wc.first, triplanar_code, true, gen) == OK);
+			const String &globals = gen.stage_globals[ShaderCompiler::STAGE_FRAGMENT];
+			const String &frag = gen.code["fragment"];
+			CHECK(globals.contains("bool wcs_sc_p_sampler"));
+			CHECK(globals.count(wc.second + "(texture(sampler2D(m_p_sampler") == 3);
+			CHECK(frag.contains("m_triplanar_texture(m_texture_albedo, true,"));
+			CHECK(frag.contains("m_triplanar_texture(m_texture_metallic, false,"));
+			CHECK(frag.contains("m_triplanar_texture(m_texture_roughness, false,"));
+		}
+	}
+
+	// 2. Custom spatial shader passing both a source_color sampler and a data sampler into the same helper (including nested helper forwarding).
+	{
+		const String mixed_helper_shader =
+				"shader_type spatial;\n"
+				"uniform sampler2D color_tex : source_color;\n"
+				"uniform sampler2D data_tex;\n"
+				"vec4 sample_inner(sampler2D s, vec2 uv) {\n"
+				"	return texture(s, uv);\n"
+				"}\n"
+				"vec4 sample_outer(sampler2D s, vec2 uv) {\n"
+				"	return sample_inner(s, uv);\n"
+				"}\n"
+				"void fragment() {\n"
+				"	vec4 c = sample_outer(color_tex, UV);\n"
+				"	vec4 d = sample_outer(data_tex, UV);\n"
+				"	ALBEDO = c.rgb * d.r;\n"
+				"}\n";
+
+		// Rec.709: compiles with zero overhead.
+		{
+			ShaderCompiler::GeneratedCode gen_709;
+			CHECK(compile_spatial(RenderingDeviceCommons::WORKING_COLOR_SPACE_REC709, mixed_helper_shader, true, gen_709) == OK);
+			String all_709 = gen_709.stage_globals[ShaderCompiler::STAGE_FRAGMENT] + gen_709.code["fragment"];
+			CHECK(!all_709.contains("wcs_sc_"));
+			CHECK(!all_709.contains("rec709_to_"));
+		}
+
+		// Rec.2020 and ACEScg: compiles, propagates hidden bool through nested helper, and skips conversion when convert_source_color_textures == false.
+		const Pair<int, String> wide_cases[] = {
+			{ RenderingDeviceCommons::WORKING_COLOR_SPACE_REC2020, "rec709_to_rec2020_rgba_cond" },
+			{ RenderingDeviceCommons::WORKING_COLOR_SPACE_ACESCG, "rec709_to_acescg_rgba_cond" },
+		};
+		for (const auto &wc : wide_cases) {
+			ShaderCompiler::GeneratedCode gen;
+			CHECK(compile_spatial(wc.first, mixed_helper_shader, true, gen) == OK);
+			const String &globals = gen.stage_globals[ShaderCompiler::STAGE_FRAGMENT];
+			const String &frag = gen.code["fragment"];
+			CHECK(globals.count("bool wcs_sc_s") == 2);
+			CHECK(globals.contains("m_sample_inner(m_s, wcs_sc_s, m_uv)"));
+			CHECK(globals.contains(wc.second + "(texture(sampler2D(m_s"));
+			CHECK(frag.contains("m_sample_outer(m_color_tex, true,"));
+			CHECK(frag.contains("m_sample_outer(m_data_tex, false,"));
+
+			// Disabled convert_source_color_textures (e.g. 2D CanvasItem): compiles with zero hidden params or wrappers.
+			ShaderCompiler::GeneratedCode gen_2d;
+			CHECK(compile_spatial(wc.first, mixed_helper_shader, false, gen_2d) == OK);
+			String all_2d = gen_2d.stage_globals[ShaderCompiler::STAGE_FRAGMENT] + gen_2d.code["fragment"];
+			CHECK(!all_2d.contains("wcs_sc_"));
+			CHECK(!all_2d.contains("rec709_to_"));
+
+#ifdef MODULE_GLSLANG_ENABLED
+			// Verify the emitted GLSL (nested mixed-sampler helpers + conditional wrapper) compiles cleanly to SPIR-V 1.5.
+			String inc_src = FileAccess::get_file_as_string("servers/rendering/renderer_rd/shaders/working_color_space_inc.glsl");
+			REQUIRE(!inc_src.is_empty());
+			String spv_src =
+					"#version 450\n"
+					"#define MATERIAL_UNIFORM_SET 1\n"
+					"layout(set = 0, binding = 0) uniform sampler SAMPLER_LINEAR_WITH_MIPMAPS_REPEAT;\n"
+					"layout(location = 0) in vec2 m_UV;\n"
+					"layout(location = 0) out vec4 out_col;\n" +
+					inc_src +
+					globals +
+					"void main() {\n"
+					"	vec3 m_ALBEDO = vec3(0.0);\n" +
+					frag +
+					"	out_col = vec4(m_ALBEDO, 1.0);\n"
+					"}\n";
+			String err;
+			Vector<uint8_t> spv = compile_glslang_shader(
+					RenderingDeviceCommons::SHADER_STAGE_FRAGMENT,
+					spv_src,
+					RenderingDeviceCommons::SHADER_LANGUAGE_VULKAN_VERSION_1_2,
+					RenderingDeviceCommons::SHADER_SPIRV_VERSION_1_5,
+					&err);
+			if (spv.is_empty()) {
+				FAIL_CHECK("SPIR-V compile failed for mixed-sampler helper shader:\n", err);
+			} else {
+				CHECK(spv.size() > 0);
+			}
+#endif
+		}
+	}
+
+	ps->set_setting("rendering/color_space/working_primaries", prev_setting);
+}
+
 TEST_CASE("[SceneTree][WorkingColorSpace] Vertex COLOR conversion in BaseMaterial3D vs custom spatial shaders") {
 	ProjectSettings *ps = ProjectSettings::get_singleton();
 	REQUIRE(ps != nullptr);
@@ -636,7 +786,9 @@ TEST_CASE("[WorkingColorSpace] SPIR-V compilation of working color space, tonema
 				"	float l = dot(c, working_color_space_luminance_weights(WORKING_COLOR_SPACE_ACESCG));\n"
 				"	vec4 r1 = rec709_to_rec2020_rgba(in_col);\n"
 				"	vec4 r2 = rec709_to_acescg_rgba(in_col);\n"
-				"	out_col = vec4(c + r1.rgb + r2.rgb, l);\n"
+				"	vec4 r3 = rec709_to_rec2020_rgba_cond(in_col, true);\n"
+				"	vec4 r4 = rec709_to_acescg_rgba_cond(in_col, false);\n"
+				"	out_col = vec4(c + r1.rgb + r2.rgb + r3.rgb + r4.rgb, l);\n"
 				"}\n";
 		String err;
 		Vector<uint8_t> spv = compile_glslang_shader(

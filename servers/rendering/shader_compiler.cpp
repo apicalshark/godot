@@ -179,6 +179,11 @@ static String _mkid(const String &p_id) {
 	return id.replace("__", "_dus_"); //doubleunderscore is reserved in glsl
 }
 
+static String _mk_wcs_source_color_arg(const String &p_id) {
+	String id = "wcs_sc_" + p_id.replace("__", "_dus_");
+	return id.replace("__", "_dus_");
+}
+
 static String f2sp0(float p_float) {
 	String num = String::num_scientific(p_float);
 	if (!num.contains_char('.') && !num.contains_char('e')) {
@@ -302,6 +307,14 @@ String ShaderCompiler::_get_sampler_name(ShaderLanguage::TextureFilter p_filter,
 	return String(name_mapping[p_filter + (p_repeat == ShaderLanguage::REPEAT_ENABLE ? ShaderLanguage::FILTER_DEFAULT : 0)]);
 }
 
+bool ShaderCompiler::_should_convert_source_color_textures() const {
+	if (!actions.convert_source_color_textures || RS::get_singleton()->is_low_end()) {
+		return false;
+	}
+	const RenderingDeviceCommons::WorkingColorSpace working_space = WorkingColorSpaceUtil::get_working_color_space();
+	return working_space == RenderingDeviceCommons::WORKING_COLOR_SPACE_REC2020 || working_space == RenderingDeviceCommons::WORKING_COLOR_SPACE_ACESCG;
+}
+
 void ShaderCompiler::_dump_function_deps(const SL::ShaderNode *p_node, const StringName &p_for_func, const HashMap<StringName, String> &p_func_code, String &r_to_add, HashSet<StringName> &added) {
 	int fidx = -1;
 
@@ -372,6 +385,9 @@ void ShaderCompiler::_dump_function_deps(const SL::ShaderNode *p_node, const Str
 				header += "[";
 				header += itos(fnode->arguments[i].array_size);
 				header += "]";
+			}
+			if (fnode->arguments[i].tex_use_color_mixed && _should_convert_source_color_textures()) {
+				header += ", bool " + _mk_wcs_source_color_arg(fnode->arguments[i].name);
 			}
 		}
 
@@ -1255,6 +1271,7 @@ String ShaderCompiler::_dump_node_code(const SL::Node *p_node, int p_level, Gene
 					bool is_screen_texture = false;
 					bool is_radiance_texture = false;
 					bool is_source_color_texture = false;
+					String source_color_cond;
 					bool texture_func_no_uv = false;
 					bool texture_func_returns_data = false;
 					bool texture_func_is_gather = false;
@@ -1393,6 +1410,8 @@ String ShaderCompiler::_dump_node_code(const SL::Node *p_node, int p_level, Gene
 														is_depth_texture = true;
 													} else if (function->arguments[j].tex_hint == ShaderLanguage::ShaderNode::Uniform::HINT_NORMAL_ROUGHNESS_TEXTURE) {
 														is_normal_roughness_texture = true;
+													} else if (function->arguments[j].tex_use_color_mixed) {
+														source_color_cond = _mk_wcs_source_color_arg(function->arguments[j].name);
 													} else if (function->arguments[j].tex_use_color) {
 														is_source_color_texture = true;
 													}
@@ -1467,6 +1486,30 @@ String ShaderCompiler::_dump_node_code(const SL::Node *p_node, int p_level, Gene
 							code += node_code;
 						} else {
 							code += node_code;
+							if (!is_internal_func && func != nullptr && (i - 1) < func->arguments.size() && func->arguments[i - 1].tex_use_color_mixed && _should_convert_source_color_textures()) {
+								StringName arg_varname;
+								if (onode->arguments[i]->type == SL::Node::NODE_TYPE_VARIABLE) {
+									arg_varname = static_cast<const SL::VariableNode *>(onode->arguments[i])->name;
+								} else if (onode->arguments[i]->type == SL::Node::NODE_TYPE_ARRAY) {
+									arg_varname = static_cast<const SL::ArrayNode *>(onode->arguments[i])->name;
+								}
+								String is_sc_expr = "false";
+								if (shader->uniforms.has(arg_varname)) {
+									is_sc_expr = shader->uniforms[arg_varname].use_color ? "true" : "false";
+								} else if (function != nullptr) {
+									for (int j = 0; j < function->arguments.size(); j++) {
+										if (function->arguments[j].name == arg_varname) {
+											if (function->arguments[j].tex_use_color_mixed) {
+												is_sc_expr = _mk_wcs_source_color_arg(function->arguments[j].name);
+											} else {
+												is_sc_expr = function->arguments[j].tex_use_color ? "true" : "false";
+											}
+											break;
+										}
+									}
+								}
+								code += ", " + is_sc_expr;
+							}
 						}
 					}
 					code += ")";
@@ -1480,12 +1523,20 @@ String ShaderCompiler::_dump_node_code(const SL::Node *p_node, int p_level, Gene
 					if (is_normal_roughness_texture && !texture_func_returns_data) {
 						code = "normal_roughness_compatibility(" + code + ")";
 					}
-					if (is_source_color_texture && !texture_func_returns_data && !texture_func_is_gather && onode->get_datatype() == SL::TYPE_VEC4 && actions.convert_source_color_textures && !RS::get_singleton()->is_low_end()) {
+					if ((is_source_color_texture || !source_color_cond.is_empty()) && !texture_func_returns_data && !texture_func_is_gather && onode->get_datatype() == SL::TYPE_VEC4 && _should_convert_source_color_textures()) {
 						const RenderingDeviceCommons::WorkingColorSpace working_space = WorkingColorSpaceUtil::get_working_color_space();
+						String convert_fn;
 						if (working_space == RenderingDeviceCommons::WORKING_COLOR_SPACE_REC2020) {
-							code = "rec709_to_rec2020_rgba(" + code + ")";
+							convert_fn = "rec709_to_rec2020_rgba";
 						} else if (working_space == RenderingDeviceCommons::WORKING_COLOR_SPACE_ACESCG) {
-							code = "rec709_to_acescg_rgba(" + code + ")";
+							convert_fn = "rec709_to_acescg_rgba";
+						}
+						if (!convert_fn.is_empty()) {
+							if (!source_color_cond.is_empty()) {
+								code = convert_fn + "_cond(" + code + ", " + source_color_cond + ")";
+							} else {
+								code = convert_fn + "(" + code + ")";
+							}
 						}
 					}
 				} break;
