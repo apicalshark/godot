@@ -40,7 +40,7 @@ private:
 	static LightStorage *singleton;
 	/* LIGHTMAP */
 	struct Lightmap {
-		// dummy lightmap, no data
+		RSE::LightmapDirectionalBasis directional_basis = RSE::LIGHTMAP_DIRECTIONAL_BASIS_SH_L1;
 	};
 
 	mutable RID_Owner<Lightmap, true> lightmap_owner;
@@ -207,6 +207,16 @@ public:
 	virtual void lightmap_set_shadowmask_textures(RID p_lightmap, RID p_shadow) override {}
 	virtual RSE::ShadowmaskMode lightmap_get_shadowmask_mode(RID p_lightmap) override { return RSE::SHADOWMASK_MODE_NONE; }
 	virtual void lightmap_set_shadowmask_mode(RID p_lightmap, RSE::ShadowmaskMode p_mode) override {}
+	virtual RSE::LightmapDirectionalBasis lightmap_get_directional_basis(RID p_lightmap) const override {
+		Lightmap *lm = lightmap_owner.get_or_null(p_lightmap);
+		ERR_FAIL_NULL_V(lm, RSE::LIGHTMAP_DIRECTIONAL_BASIS_SH_L1);
+		return lm->directional_basis;
+	}
+	virtual void lightmap_set_directional_basis(RID p_lightmap, RSE::LightmapDirectionalBasis p_basis) override {
+		Lightmap *lm = lightmap_owner.get_or_null(p_lightmap);
+		ERR_FAIL_NULL(lm);
+		lm->directional_basis = p_basis;
+	}
 	virtual float lightmap_get_specular_intensity(RID p_lightmap) override { return 0.0f; }
 	virtual void lightmap_set_specular_intensity(RID p_lightmap, float p_intensity) override {}
 

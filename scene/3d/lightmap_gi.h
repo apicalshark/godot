@@ -52,6 +52,12 @@ public:
 		SHADOWMASK_MODE_ONLY,
 	};
 
+	enum DirectionalBasis {
+		DIRECTIONAL_BASIS_SH_L1,
+		DIRECTIONAL_BASIS_HL2_RNM,
+		DIRECTIONAL_BASIS_AMBIENT_DICE,
+	};
+
 private:
 	// The 'merged' texture atlases actually used by the renderer.
 	Ref<TextureLayered> combined_light_texture;
@@ -63,6 +69,7 @@ private:
 	TypedArray<TextureLayered> storage_shadowmask_textures;
 
 	bool uses_spherical_harmonics = false;
+	DirectionalBasis directional_basis = DIRECTIONAL_BASIS_SH_L1;
 	bool interior = false;
 
 	bool _uses_packed_directional = false;
@@ -111,6 +118,9 @@ public:
 
 	void set_uses_spherical_harmonics(bool p_enable);
 	bool is_using_spherical_harmonics() const;
+
+	void set_directional_basis(DirectionalBasis p_basis);
+	DirectionalBasis get_directional_basis() const;
 
 	void _set_uses_packed_directional(bool p_enable);
 	bool _is_using_packed_directional() const;
@@ -189,6 +199,11 @@ public:
 		ENVIRONMENT_MODE_CUSTOM_COLOR,
 	};
 
+	enum BakeExportFormat {
+		BAKE_EXPORT_FORMAT_EXR,
+		BAKE_EXPORT_FORMAT_BC6H,
+	};
+
 private:
 	BakeQuality bake_quality = BAKE_QUALITY_MEDIUM;
 	bool use_denoiser = true;
@@ -207,6 +222,8 @@ private:
 	Color environment_custom_color = Color(1, 1, 1);
 	float environment_custom_energy = 1.0;
 	bool directional = false;
+	LightmapGIData::DirectionalBasis directional_basis = LightmapGIData::DIRECTIONAL_BASIS_SH_L1;
+	BakeExportFormat export_format = BAKE_EXPORT_FORMAT_EXR;
 	bool use_texture_for_bounces = true;
 	LightmapGIData::ShadowmaskMode shadowmask_mode = LightmapGIData::SHADOWMASK_MODE_NONE;
 	GenerateProbes gen_probes = GENERATE_PROBES_SUBDIV_8;
@@ -305,6 +322,12 @@ public:
 	void set_directional(bool p_enable);
 	bool is_directional() const;
 
+	void set_directional_basis(LightmapGIData::DirectionalBasis p_basis);
+	LightmapGIData::DirectionalBasis get_directional_basis() const;
+
+	void set_export_format(BakeExportFormat p_format);
+	BakeExportFormat get_export_format() const;
+
 	void set_shadowmask_mode(LightmapGIData::ShadowmaskMode p_mode);
 	LightmapGIData::ShadowmaskMode get_shadowmask_mode() const;
 
@@ -366,7 +389,9 @@ public:
 };
 
 VARIANT_ENUM_CAST(LightmapGIData::ShadowmaskMode);
+VARIANT_ENUM_CAST(LightmapGIData::DirectionalBasis);
 VARIANT_ENUM_CAST(LightmapGI::BakeQuality);
 VARIANT_ENUM_CAST(LightmapGI::GenerateProbes);
 VARIANT_ENUM_CAST(LightmapGI::BakeError);
 VARIANT_ENUM_CAST(LightmapGI::EnvironmentMode);
+VARIANT_ENUM_CAST(LightmapGI::BakeExportFormat);
