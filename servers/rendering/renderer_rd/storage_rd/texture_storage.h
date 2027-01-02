@@ -718,8 +718,11 @@ public:
 
 	/* DECAL API */
 
+	static constexpr uint32_t DECAL_ATLAS_MAX_RECTS = 0xFFFF;
+
 	static bool pack_decal_transform(const Transform3D &p_view_xform, const Vector3 &p_decal_extents, DecalData &r_decal_data);
 	static uint32_t pack_decal_fade_mix_energy(float p_normal_fade, float p_albedo_mix, float p_emission_energy);
+	static bool pack_decal_atlas_rects(const Vector<Rect2> &p_uv_rects, Vector<uint16_t> &r_rect_indices, Vector<uint8_t> &r_rects_bytes);
 
 	void update_decal_atlas();
 

@@ -118,10 +118,11 @@ flowchart LR
   - [x] Pack orientation into a quaternion, compress extents/UV rect/modulation/fade into a 64 B struct (CPU packing in `texture_storage.cpp`, unpack in `decal_data_inc.glsl` / scene shaders).
   - [x] **Blocker (audit, #41): fix mirrored-decal regression.** Explicit `neg_det` reflection sign bit decoupled from `inv_ext_y` sign; consistent QR reconstruction verified for 1-axis flips, 3-axis flips, negative extents, UVs, upper/lower fade, `decal_up`, and normal-map transforms.
   - [x] **Important (audit, #41): shear & tiny extents.** Full affine/shear support restored within the 64 B budget via QR decomposition (`M = Q * U`, storing 3 dimensionless fp16 shear ratios `shear_xy, shear_xz, shear_yz`); replaced `is_zero_approx(ext.*)` with finiteness checks so tiny valid decals (e.g. `1e-6`) are preserved while singular/non-finite transforms are rejected.
+  - [x] **Nit (audit, #41): atlas-rect `0xFFFF` cap warning & coverage.** Extracted `TextureStorage::pack_decal_atlas_rects` (`DECAL_ATLAS_MAX_RECTS = 0xFFFF`), emitting an explicit `WARN_PRINT` with exact overflow counts on cap breach, skipping fully-overflowed decals in `update_decal_buffer`, and covering empty/normal/exact-cap/overflow cases in `tests/servers/rendering/test_decal_data.cpp`.
   - [ ] Measure clustered decal bandwidth before/after with 256+ overlapping decals (tracked in #45).
 - **Verification:**
   - `sizeof(DecalData) == 64` (CPU `static_assert` + `test_decal_data.cpp`) and Forward+/Mobile (`EXPLICIT_FP16`) SPIR-V shader compilation verified.
-  - Parity against `Transform3D::affine_inverse()` verified in `tests/servers/rendering/test_decal_data.cpp` for mirrored (1-axis/3-axis/`det < 0`), sheared (`det > 0` and `det < 0`), and tiny-extent decals, plus runtime Vulkan (`llvmpipe`) rendered scene verification.
+  - Parity against `Transform3D::affine_inverse()` verified in `tests/servers/rendering/test_decal_data.cpp` for mirrored (1-axis/3-axis/`det < 0`), sheared (`det > 0` and `det < 0`), tiny-extent decals, and `0xFFFF` atlas-rect cap/overflow warning behavior, plus runtime Vulkan (`llvmpipe`) rendered scene verification.
 
 ### 1.2 Upgrade `ClusterBuilderRD` culling — Done with gating caveats (PR #35, `a0394bbf`; follow-ups #42, #45)
 - **Priority:** P1 | **Effort:** M–L | **Risk:** Medium | **Depends on:** —

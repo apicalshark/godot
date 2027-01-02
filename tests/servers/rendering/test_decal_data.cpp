@@ -289,6 +289,152 @@ TEST_CASE("[DecalData] Tiny valid extents are preserved and degenerate transform
 	CHECK_FALSE(RendererRD::TextureStorage::pack_decal_transform(Transform3D(Basis(), Vector3(inf_val, 0.0f, 0.0f)), Vector3(1, 1, 1), dd));
 }
 
+struct DecalWarningDetector {
+	ErrorHandlerList eh;
+	int warning_count = 0;
+
+	DecalWarningDetector() {
+		eh.errfunc = _on_error;
+		eh.userdata = this;
+		add_error_handler(&eh);
+	}
+
+	~DecalWarningDetector() {
+		remove_error_handler(&eh);
+	}
+
+	void clear() {
+		warning_count = 0;
+	}
+
+	static void _on_error(void *p_self, const char *p_func, const char *p_file, int p_line, const char *p_error, const char *p_errorexp, bool p_editor_notify, ErrorHandlerType p_type) {
+		if (p_type == ERR_HANDLER_WARNING) {
+			static_cast<DecalWarningDetector *>(p_self)->warning_count++;
+		}
+	}
+};
+
+TEST_CASE("[DecalData] Atlas-rect table 0xFFFF cap, sentinel, and overflow warning") {
+	constexpr uint32_t MAX_RECTS = RendererRD::TextureStorage::DECAL_ATLAS_MAX_RECTS;
+	CHECK(MAX_RECTS == 0xFFFFu);
+
+	DecalWarningDetector warnings;
+
+	SUBCASE("Empty input produces only the zero sentinel without warning") {
+		Vector<Rect2> uv_rects;
+		Vector<uint16_t> rect_indices;
+		Vector<uint8_t> rects_bytes;
+
+		CHECK(RendererRD::TextureStorage::pack_decal_atlas_rects(uv_rects, rect_indices, rects_bytes));
+		CHECK(warnings.warning_count == 0);
+		CHECK(rect_indices.is_empty());
+		REQUIRE(rects_bytes.size() == int(4 * sizeof(float)));
+
+		const float *rects = reinterpret_cast<const float *>(rects_bytes.ptr());
+		CHECK(rects[0] == 0.0f);
+		CHECK(rects[1] == 0.0f);
+		CHECK(rects[2] == 0.0f);
+		CHECK(rects[3] == 0.0f);
+	}
+
+	SUBCASE("Small input assigns 1-based indices and preserves exact UV rects") {
+		Vector<Rect2> uv_rects;
+		uv_rects.push_back(Rect2(0.1f, 0.2f, 0.3f, 0.4f));
+		uv_rects.push_back(Rect2(0.5f, 0.25f, 0.125f, 0.0625f));
+		uv_rects.push_back(Rect2(0.0f, 0.75f, 0.5f, 0.25f));
+
+		Vector<uint16_t> rect_indices;
+		Vector<uint8_t> rects_bytes;
+		CHECK(RendererRD::TextureStorage::pack_decal_atlas_rects(uv_rects, rect_indices, rects_bytes));
+		CHECK(warnings.warning_count == 0);
+		REQUIRE(rect_indices.size() == 3);
+		REQUIRE(rects_bytes.size() == int((1 + 3) * 4 * sizeof(float)));
+
+		const float *rects = reinterpret_cast<const float *>(rects_bytes.ptr());
+		CHECK(rects[0] == 0.0f);
+		CHECK(rects[1] == 0.0f);
+		CHECK(rects[2] == 0.0f);
+		CHECK(rects[3] == 0.0f);
+
+		for (int i = 0; i < 3; i++) {
+			CHECK(rect_indices[i] == uint16_t(i + 1));
+			const float *entry = rects + rect_indices[i] * 4;
+			CHECK(entry[0] == uv_rects[i].position.x);
+			CHECK(entry[1] == uv_rects[i].position.y);
+			CHECK(entry[2] == uv_rects[i].size.x);
+			CHECK(entry[3] == uv_rects[i].size.y);
+		}
+	}
+
+	SUBCASE("Exact 0xFFFF cap fits without warning or uint16 wrap-around") {
+		Vector<Rect2> uv_rects;
+		uv_rects.resize(MAX_RECTS);
+		Rect2 *uv_ptr = uv_rects.ptrw();
+		for (uint32_t i = 0; i < MAX_RECTS; i++) {
+			uv_ptr[i] = Rect2(float(i) / 65536.0f, 0.25f, 0.001f, 0.002f);
+		}
+
+		Vector<uint16_t> rect_indices;
+		Vector<uint8_t> rects_bytes;
+		CHECK(RendererRD::TextureStorage::pack_decal_atlas_rects(uv_rects, rect_indices, rects_bytes));
+		CHECK(warnings.warning_count == 0);
+		REQUIRE(rect_indices.size() == int(MAX_RECTS));
+		REQUIRE(rects_bytes.size() == int((1 + MAX_RECTS) * 4 * sizeof(float)));
+
+		CHECK(rect_indices[0] == 1u);
+		CHECK(rect_indices[MAX_RECTS - 1] == 0xFFFFu);
+
+		const float *rects = reinterpret_cast<const float *>(rects_bytes.ptr());
+		const float *last_entry = rects + 0xFFFFu * 4;
+		CHECK(last_entry[0] == uv_rects[MAX_RECTS - 1].position.x);
+		CHECK(last_entry[1] == uv_rects[MAX_RECTS - 1].position.y);
+		CHECK(last_entry[2] == uv_rects[MAX_RECTS - 1].size.x);
+		CHECK(last_entry[3] == uv_rects[MAX_RECTS - 1].size.y);
+	}
+
+	SUBCASE("Exceeding 0xFFFF emits a warning, caps the buffer, and maps overflow entries to index 0") {
+		constexpr uint32_t OVERFLOW_COUNT = 3;
+		Vector<Rect2> uv_rects;
+		uv_rects.resize(MAX_RECTS + OVERFLOW_COUNT);
+		Rect2 *uv_ptr = uv_rects.ptrw();
+		for (uint32_t i = 0; i < MAX_RECTS + OVERFLOW_COUNT; i++) {
+			uv_ptr[i] = Rect2(float(i % 1024) / 1024.0f, 0.5f, 0.01f, 0.02f);
+		}
+
+		Vector<uint16_t> rect_indices;
+		Vector<uint8_t> rects_bytes;
+		ERR_PRINT_OFF;
+		const bool all_fit = RendererRD::TextureStorage::pack_decal_atlas_rects(uv_rects, rect_indices, rects_bytes);
+		ERR_PRINT_ON;
+
+		CHECK_FALSE(all_fit);
+		CHECK(warnings.warning_count == 1);
+		REQUIRE(rect_indices.size() == int(MAX_RECTS + OVERFLOW_COUNT));
+		REQUIRE(rects_bytes.size() == int((1 + MAX_RECTS) * 4 * sizeof(float)));
+
+		// Sentinel entry 0 must remain vec4(0.0).
+		const float *rects = reinterpret_cast<const float *>(rects_bytes.ptr());
+		CHECK(rects[0] == 0.0f);
+		CHECK(rects[1] == 0.0f);
+		CHECK(rects[2] == 0.0f);
+		CHECK(rects[3] == 0.0f);
+
+		// Entries within the cap retain valid 1..0xFFFF indices and rects.
+		CHECK(rect_indices[0] == 1u);
+		CHECK(rect_indices[MAX_RECTS - 1] == 0xFFFFu);
+		const float *last_valid = rects + 0xFFFFu * 4;
+		CHECK(last_valid[0] == uv_rects[MAX_RECTS - 1].position.x);
+		CHECK(last_valid[1] == uv_rects[MAX_RECTS - 1].position.y);
+		CHECK(last_valid[2] == uv_rects[MAX_RECTS - 1].size.x);
+		CHECK(last_valid[3] == uv_rects[MAX_RECTS - 1].size.y);
+
+		// Overflow entries map to sentinel index 0 (skipped by shader `!= 0u` guards).
+		for (uint32_t i = MAX_RECTS; i < MAX_RECTS + OVERFLOW_COUNT; i++) {
+			CHECK(rect_indices[i] == 0u);
+		}
+	}
+}
+
 } // namespace TestDecalData
 
 #endif // RD_ENABLED

@@ -3967,6 +3967,43 @@ Dependency *TextureStorage::decal_get_dependency(RID p_decal) {
 	return &decal->dependency;
 }
 
+bool TextureStorage::pack_decal_atlas_rects(const Vector<Rect2> &p_uv_rects, Vector<uint16_t> &r_rect_indices, Vector<uint8_t> &r_rects_bytes) {
+	const int item_count = p_uv_rects.size();
+	const bool overflowed = item_count > int(DECAL_ATLAS_MAX_RECTS);
+	if (overflowed) {
+		WARN_PRINT(vformat("Decal atlas contains %d textures, exceeding the %d-entry 16-bit atlas-rect table limit; %d overflow texture(s) will fall back to rect index 0 and be skipped by decal shaders.", item_count, DECAL_ATLAS_MAX_RECTS, item_count - int(DECAL_ATLAS_MAX_RECTS)));
+	}
+
+	const int max_rect_entries = MIN(item_count, int(DECAL_ATLAS_MAX_RECTS));
+	// Reserve index 0 as vec4(0.0) sentinel for unused/missing/overflowed decal textures.
+	r_rects_bytes.resize((1 + max_rect_entries) * 4 * sizeof(float));
+	float *rects_ptr = reinterpret_cast<float *>(r_rects_bytes.ptrw());
+	rects_ptr[0] = 0.0f;
+	rects_ptr[1] = 0.0f;
+	rects_ptr[2] = 0.0f;
+	rects_ptr[3] = 0.0f;
+
+	r_rect_indices.resize(item_count);
+	uint16_t *indices_ptr = r_rect_indices.ptrw();
+	const Rect2 *uv_rects_ptr = p_uv_rects.ptr();
+
+	for (int i = 0; i < item_count; i++) {
+		if (i < max_rect_entries) {
+			const uint16_t rect_idx = uint16_t(i + 1);
+			indices_ptr[i] = rect_idx;
+			float *dst = rects_ptr + rect_idx * 4;
+			dst[0] = uv_rects_ptr[i].position.x;
+			dst[1] = uv_rects_ptr[i].position.y;
+			dst[2] = uv_rects_ptr[i].size.x;
+			dst[3] = uv_rects_ptr[i].size.y;
+		} else {
+			indices_ptr[i] = 0;
+		}
+	}
+
+	return !overflowed;
+}
+
 void TextureStorage::update_decal_atlas() {
 	CopyEffects *copy_effects = CopyEffects::get_singleton();
 	ERR_FAIL_NULL(copy_effects);
@@ -4088,16 +4125,9 @@ void TextureStorage::update_decal_atlas() {
 		decal_atlas.size.width = base_size * border;
 		decal_atlas.size.height = Math::nearest_power_of_2_templated(atlas_height * border);
 
-		if (item_count > 0xFFFF) {
-			WARN_PRINT_ONCE("Decal atlas exceeded 65,535 textures; additional decal textures will not be rendered.");
-		}
-		const int max_rect_entries = MIN(item_count, 0xFFFF);
-		rects_bytes.resize((1 + max_rect_entries) * 4 * sizeof(float));
-		float *rects_ptr = reinterpret_cast<float *>(rects_bytes.ptrw());
-		rects_ptr[0] = 0.0f;
-		rects_ptr[1] = 0.0f;
-		rects_ptr[2] = 0.0f;
-		rects_ptr[3] = 0.0f;
+		Vector<Rect2> uv_rects;
+		uv_rects.resize(item_count);
+		Rect2 *uv_rects_ptr = uv_rects.ptrw();
 
 		for (int i = 0; i < item_count; i++) {
 			DecalAtlas::Texture *t = decal_atlas.textures.getptr(items[i].texture);
@@ -4107,17 +4137,15 @@ void TextureStorage::update_decal_atlas() {
 			t->uv_rect.position /= Size2(decal_atlas.size);
 			t->uv_rect.size /= Size2(decal_atlas.size);
 
-			if (i < max_rect_entries) {
-				uint16_t rect_idx = uint16_t(i + 1);
-				t->rect_index = rect_idx;
-				float *dst = rects_ptr + rect_idx * 4;
-				dst[0] = t->uv_rect.position.x;
-				dst[1] = t->uv_rect.position.y;
-				dst[2] = t->uv_rect.size.x;
-				dst[3] = t->uv_rect.size.y;
-			} else {
-				t->rect_index = 0;
-			}
+			uv_rects_ptr[i] = t->uv_rect;
+		}
+
+		Vector<uint16_t> rect_indices;
+		pack_decal_atlas_rects(uv_rects, rect_indices, rects_bytes);
+		const uint16_t *indices_ptr = rect_indices.ptr();
+		for (int i = 0; i < item_count; i++) {
+			DecalAtlas::Texture *t = decal_atlas.textures.getptr(items[i].texture);
+			t->rect_index = indices_ptr[i];
 		}
 	} else {
 		//use border as size, so it at least has enough mipmaps
@@ -4506,11 +4534,15 @@ void TextureStorage::update_decal_buffer(const PagedArray<RID> &p_decals, const 
 		dd.mask = decal->cull_mask;
 
 		uint16_t albedo_idx = albedo_tex.is_valid() ? decal_atlas_get_texture_rect_index(albedo_tex) : 0;
+		uint16_t emission_idx = emission_tex.is_valid() ? decal_atlas_get_texture_rect_index(emission_tex) : 0;
+		if (albedo_idx == 0 && emission_idx == 0) {
+			memset(&dd, 0, sizeof(DecalData));
+			continue; // Both albedo and emission are missing or overflowed the 0xFFFF atlas-rect cap.
+		}
 		RID normal_tex = decal->textures[RSE::DECAL_TEXTURE_NORMAL];
 		uint16_t normal_idx = normal_tex.is_valid() ? decal_atlas_get_texture_rect_index(normal_tex) : 0;
 		RID orm_tex = decal->textures[RSE::DECAL_TEXTURE_ORM];
 		uint16_t orm_idx = orm_tex.is_valid() ? decal_atlas_get_texture_rect_index(orm_tex) : 0;
-		uint16_t emission_idx = emission_tex.is_valid() ? decal_atlas_get_texture_rect_index(emission_tex) : 0;
 
 		dd.atlas_albedo_normal = uint32_t(albedo_idx) | (uint32_t(normal_idx) << 16);
 		dd.atlas_orm_emission = uint32_t(orm_idx) | (uint32_t(emission_idx) << 16);
