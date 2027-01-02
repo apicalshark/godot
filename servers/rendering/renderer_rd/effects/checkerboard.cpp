@@ -32,6 +32,7 @@
 
 #include "servers/rendering/renderer_rd/storage_rd/material_storage.h"
 #include "servers/rendering/renderer_rd/uniform_set_cache_rd.h"
+#include "servers/rendering/working_color_space.h"
 
 using namespace RendererRD;
 
@@ -126,7 +127,7 @@ void CheckerboardEffect::process(const Parameters &p_params) {
 	push_constant.depth_threshold = 0.05f;
 	push_constant.velocity_shear_threshold = 0.02f;
 	push_constant.orthogonal = p_params.orthogonal ? 1u : 0u;
-	push_constant.pad = 0u;
+	push_constant.working_color_space = uint32_t(WorkingColorSpaceUtil::get_working_color_space());
 
 	Mode mode = p_params.use_msaa ? MODE_MSAA : MODE_DEFAULT;
 	RID shader_rid = shader.version_get_shader(shader_version, mode);

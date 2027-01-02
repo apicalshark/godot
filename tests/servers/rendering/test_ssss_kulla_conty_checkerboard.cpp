@@ -366,11 +366,30 @@ TEST_CASE("[Rendering][SpatialUpscaler] Plugin registration hook and ViewportSca
 
 #ifdef MODULE_GLSLANG_ENABLED
 TEST_CASE("[Rendering][Shaders] SSSS, Kulla-Conty DFG, and Checkerboard compute shaders compile cleanly") {
-	auto compile_compute_shader = [](const String &p_path, const String &p_defines) {
+	auto expand_includes = [](auto &self, const String &p_code, const String &p_base_dir) -> String {
+		Vector<String> lines = p_code.split("\n");
+		String out;
+		for (int i = 0; i < lines.size(); i++) {
+			String trimmed = lines[i].strip_edges();
+			if (trimmed.begins_with("#include \"") && trimmed.ends_with("\"")) {
+				String rel = trimmed.substr(10, trimmed.length() - 11);
+				String inc_path = p_base_dir.path_join(rel).simplify_path();
+				Ref<FileAccess> inc_f = FileAccess::open(inc_path, FileAccess::READ);
+				REQUIRE(inc_f.is_valid());
+				out += self(self, inc_f->get_as_text(), inc_path.get_base_dir()) + "\n";
+			} else {
+				out += lines[i] + "\n";
+			}
+		}
+		return out;
+	};
+
+	auto compile_compute_shader = [&expand_includes](const String &p_path, const String &p_defines) {
 		Ref<FileAccess> f = FileAccess::open(p_path, FileAccess::READ);
 		REQUIRE(f.is_valid());
 		String code = f->get_as_text();
 		code = code.replace("#[compute]", "");
+		code = expand_includes(expand_includes, code, p_path.get_base_dir());
 		code = code.replace("#VERSION_DEFINES", p_defines);
 
 		String error;
@@ -394,23 +413,6 @@ TEST_CASE("[Rendering][Shaders] SSSS, Kulla-Conty DFG, and Checkerboard compute 
 	compile_compute_shader("servers/rendering/renderer_rd/shaders/effects/checkerboard_reconstruct.glsl", "#define USE_MSAA\n");
 
 	// Also verify Forward+ scene fragment shader (with SSSS diffuse-only RT and Kulla-Conty f_ms).
-	auto expand_includes = [](auto &self, const String &p_code, const String &p_base_dir) -> String {
-		Vector<String> lines = p_code.split("\n");
-		String out;
-		for (int i = 0; i < lines.size(); i++) {
-			String trimmed = lines[i].strip_edges();
-			if (trimmed.begins_with("#include \"") && trimmed.ends_with("\"")) {
-				String rel = trimmed.substr(10, trimmed.length() - 11);
-				String inc_path = p_base_dir.path_join(rel).simplify_path();
-				Ref<FileAccess> inc_f = FileAccess::open(inc_path, FileAccess::READ);
-				REQUIRE(inc_f.is_valid());
-				out += self(self, inc_f->get_as_text(), inc_path.get_base_dir()) + "\n";
-			} else {
-				out += lines[i] + "\n";
-			}
-		}
-		return out;
-	};
 
 	const String scene_path = "servers/rendering/renderer_rd/shaders/forward_clustered/scene_forward_clustered.glsl";
 	Ref<FileAccess> sf = FileAccess::open(scene_path, FileAccess::READ);

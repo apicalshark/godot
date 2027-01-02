@@ -14,6 +14,8 @@
 // - Dynamic / disoccluded pixels fall back to 4-neighbor (N, S, E, W) directional spatial filtering.
 // - Writes ping-pong history color (RGBA16F) and linearized depth (R32F) directly via imageStore.
 
+#include "../working_color_space_inc.glsl"
+
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 
 #ifdef USE_MSAA
@@ -44,7 +46,7 @@ layout(push_constant, std430) uniform Params {
 	float depth_threshold;
 	float velocity_shear_threshold;
 	uint orthogonal;
-	uint pad;
+	uint working_color_space;
 }
 params;
 
@@ -95,7 +97,7 @@ vec2 fetch_qbuffer_velocity(ivec2 target_coord) {
 }
 
 float luminance(vec3 c) {
-	return dot(c, vec3(0.2126, 0.7152, 0.0722));
+	return dot(c, working_color_space_luminance_weights(params.working_color_space));
 }
 
 void write_outputs(ivec2 dst_coord, vec4 color, float linear_depth) {

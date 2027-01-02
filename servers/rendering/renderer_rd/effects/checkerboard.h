@@ -50,7 +50,7 @@ private:
 		float depth_threshold;
 		float velocity_shear_threshold;
 		uint32_t orthogonal;
-		uint32_t pad;
+		uint32_t working_color_space;
 	};
 
 	enum Mode {
