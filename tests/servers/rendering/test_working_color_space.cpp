@@ -361,6 +361,35 @@ TEST_CASE("[SceneTree][WorkingColorSpace] Mixed source_color and data samplers i
 			CHECK(frag.contains("m_triplanar_texture(m_texture_metallic, false,"));
 			CHECK(frag.contains("m_triplanar_texture(m_texture_roughness, false,"));
 		}
+
+		// ORMMaterial3D with FLAG_UV1_USE_TRIPLANAR: texture_albedo (source_color) + texture_orm (data).
+		Ref<ORMMaterial3D> orm_mat;
+		orm_mat.instantiate();
+		orm_mat->set_flag(BaseMaterial3D::FLAG_UV1_USE_TRIPLANAR, true);
+		String orm_triplanar_code = RenderingServer::get_singleton()->shader_get_code(orm_mat->get_shader_rid());
+		REQUIRE(!orm_triplanar_code.is_empty());
+		REQUIRE(orm_triplanar_code.contains("triplanar_texture(texture_albedo"));
+		REQUIRE(orm_triplanar_code.contains("triplanar_texture(texture_orm"));
+
+		{
+			ShaderCompiler::GeneratedCode gen_709;
+			CHECK(compile_spatial(RenderingDeviceCommons::WORKING_COLOR_SPACE_REC709, orm_triplanar_code, true, gen_709) == OK);
+			String all_709 = gen_709.stage_globals[ShaderCompiler::STAGE_FRAGMENT] + gen_709.code["fragment"];
+			CHECK(!all_709.contains("wcs_sc_"));
+			CHECK(!all_709.contains("rec709_to_rec2020_rgba"));
+			CHECK(!all_709.contains("rec709_to_acescg_rgba"));
+		}
+
+		for (const auto &wc : wide_cases) {
+			ShaderCompiler::GeneratedCode gen;
+			CHECK(compile_spatial(wc.first, orm_triplanar_code, true, gen) == OK);
+			const String &globals = gen.stage_globals[ShaderCompiler::STAGE_FRAGMENT];
+			const String &frag = gen.code["fragment"];
+			CHECK(globals.contains("bool wcs_sc_p_sampler"));
+			CHECK(globals.count(wc.second + "(texture(sampler2D(m_p_sampler") == 3);
+			CHECK(frag.contains("m_triplanar_texture(m_texture_albedo, true,"));
+			CHECK(frag.contains("m_triplanar_texture(m_texture_orm, false,"));
+		}
 	}
 
 	// 2. Custom spatial shader passing both a source_color sampler and a data sampler into the same helper (including nested helper forwarding).
