@@ -20,8 +20,8 @@ Instead, pursue a **two-track strategy**:
 
 | Option | Core Blast Radius | VRAM Overhead | Dynamic Rigid Sky Occlusion | Thin Features & Deforming Meshes | Best Fit |
 | :--- | :---: | :---: | :---: | :---: | :--- |
-| **A. Core DFAO (`RendererRD::GI` + `Mesh` SDF baker)** | **Very High** (importer, `MeshStorage`, `RenderingServer`, `GI`, Forward+ shaders) | **+90–290 MiB** (mesh atlas + 4× `128³` FP16 clipmaps + screen targets) | **Strong** (per-mesh rigid SDFs + bent normals up to ~10 m+) | **Poor** (voxelized mesh SDFs fail on thin/skinned/scaled meshes) | Only if shipping large open-world outdoor games on **non-HWRT** GPUs where `SDFGI` static-only updates are unacceptable |
-| **B. Plugin DFAO (`GDExtension` + `CompositorEffect`)** | **Low** (optional narrow hook for screen-space bent normal / sky AO buffer) | **+90–290 MiB** (opt-in per project) | **Strong** (same algorithm, isolated lifecycle) | **Poor** (same algorithmic limits) | **Recommended path if DFAO is pursued** — validates quality/cost on real scenes without bloating core |
+| **A. Core DFAO (`RendererRD::GI` + `Mesh` SDF baker)** | **Very High** (importer, `MeshStorage`, `RenderingServer`, `GI`, Forward+ shaders) | **+98–300 MiB** (mesh atlas + 4× `128³` FP16 clipmaps + screen targets) | **Strong** (per-mesh rigid SDFs + bent normals up to ~10 m+) | **Poor** (voxelized mesh SDFs fail on thin/skinned/scaled meshes) | Only if shipping large open-world outdoor games on **non-HWRT** GPUs where `SDFGI` static-only updates are unacceptable |
+| **B. Plugin DFAO (`GDExtension` + `CompositorEffect`)** | **Low** (optional narrow hook for screen-space bent normal / sky AO buffer) | **+98–300 MiB** (opt-in per project) | **Strong** (same algorithm, isolated lifecycle) | **Poor** (same algorithmic limits) | **Recommended path if DFAO is pursued** — validates quality/cost on real scenes without bloating core |
 | **C. Enhance Existing `SDFGI` + `SSAO` Stack** | **Low–Medium** (scoped to `gi.{h,cpp}`, `sdfgi_*.glsl`, `scene_forward_clustered.glsl`) | **0 to +16 MiB** (reuses existing `128³` cascades) | **Partial** (static geometry only in cascades unless dynamic splatting added; `SSAO` covers near-field dynamic) | **Moderate** (`SDFGI` cascades are coarse `R8_UNORM`, but `SSAO` handles fine/skinned near-field) | **Recommended immediate core investment** |
 | **D. HWRT Sky Occlusion (Post-Phase 3.1 TLAS)** | **Low** (once Phase 3.1 TLAS lands) | **Low** (shared scene TLAS + ~8 MiB screen targets) | **Excellent** (exact triangles, animated/skinned via BLAS refit) | **Excellent** (exact alpha-test foliage & thin walls) | **Long-term core target** on Vulkan/D3D12/Metal RT GPUs |
 
@@ -36,7 +36,7 @@ Godot's Forward+ renderer (`RendererSceneRenderRD` / `RenderForwardClustered`) a
 | Dimension | Wright (2015) DFAO | Godot `SDFGI` | Godot `VoxelGI` | Godot `SSAO` / `SSIL` |
 | :--- | :--- | :--- | :--- | :--- |
 | **Core Implementation** | Per-mesh dense FP16 SDF atlas + 4 camera-centered `128³` global SDF clipmaps | `RendererRD::GI::SDFGI` (`gi.h:556–706`, `gi.cpp:414–2620`) | `RendererRD::GI::VoxelGI` (`gi.h:68–151`, `gi.cpp:67–3578`) | `RendererRD::SSEffects` (`ss_effects.h`, `ss_effects.cpp:663–1290`) |
-| **Distance Representation** | **Signed** FP16 (`R16_SFLOAT`), per-mesh (`~50³`) + 4× `128³` global clipmaps | **Unsigned** 8-bit (`R8_UNORM`, `gi.cpp:434`, `sdfgi_preprocess.glsl:957–968`: `0` solid, `(1 + dist)/255`) across 4–8× `128³` cascades (default `6`, `gi.h:663`) | Static octree (`32 B/cell` + `16 B/cell` data, `gi.cpp:94–102`) + optional `R8_UNORM` 3D `sdf_texture` (`gi.cpp:104–116`) + 3D radiance mipmap volume | Screen-space 5-mip `R16_SFLOAT` linear depth (`ss_effects.cpp:549`) — no world-space SDF |
+| **Distance Representation** | **Signed** FP16 (`R16_SFLOAT`), per-mesh (`~50³`) + 4× `128³` global clipmaps | **Unsigned** 8-bit (`R8_UNORM`, `gi.cpp:434`, `sdfgi_preprocess.glsl:957–968`: `0` solid, `(1 + dist)/255`) across 1–8× `128³` cascades (`Environment` default **`4`**, `environment.h:160`, `environment.cpp:1568`; `gi.h:663` initializes `num_cascades = 6` before `gi.cpp:419` overwrites it from `Environment`) | Static octree (`32 B/cell` + `16 B/cell` data, `gi.cpp:94–102`) + optional `R8_UNORM` 3D `sdf_texture` (`gi.cpp:104–116`) + 3D radiance mipmap volume | Screen-space 5-mip `R16_SFLOAT` linear depth (`ss_effects.cpp:549`) — no world-space SDF |
 | **Sky Occlusion & Bent Normal** | 9 hemispherical cones (~10 m range) → scalar sky visibility + **bent normal** for sky IBL & specular occlusion | Probe-based (`17³` probes/cascade, `gi.h:563, 427`): `sdfgi_integrate.glsl:189–291` traces Vogel rays (default 16/frame over 30-frame history) against `sdf_cascades`, samples `sky_irradiance` mip 2 on miss (`:278–281`), stores 16-coeff SH → `6×6` octahedral `E5B9G9R9` probes (`:350–433`). **No bent normal output.** | 4- or 6-cone voxel cone tracing (`gi.glsl:556–586`) inside bounded AABB volumes (`MAX_VOXEL_GI_INSTANCES = 8`, `gi.h:449`). Optional `blend_ambient` (`gi.glsl:589–591`). **No bent normal.** | `SSAO` outputs scalar `R8_UNORM` visibility (`ao = min(ao, ssao)`, `scene_forward_clustered.glsl:2237–2245`). `SSIL` outputs `RGBA16F` bounce + occlusion alpha (`:2409–2417`). **No bent normal.** |
 | **Shader Integration Point** | Modulates sky diffuse IBL via bent normal + specular occlusion; never multiplies direct lights | `gi.glsl:192–482` (deferred GI buffers `RB_TEX_AMBIENT`/`RB_TEX_REFLECTION`) or inline forward (`scene_forward_clustered.glsl:2084–2154`) | `gi.glsl:531–605` or inline forward (`scene_forward_clustered.glsl:2156–2189`) | `scene_forward_clustered.glsl:2237–2245` (`SSAO`), `:2350–2363` (Jimenez 2016 multi-bounce AO), `:2409–2417` (`SSIL`), `:2455` (`ao_light_affect`) |
 | **Bent-Normal Specular Occlusion** | Native (DFAO bent normal + visibility cone) | Uses ambient-luminance heuristic (`scene_forward_clustered.glsl:2397–2404`) unless material supplies `BENT_NORMAL_MAP_USED` (`:2365–2395`, Oat & Sander 2006 / Jimenez 2016 spherical-cap intersection) | Same luminance heuristic | Same luminance heuristic |
@@ -47,47 +47,50 @@ Godot's Forward+ renderer (`RendererSceneRenderRD` / `RenderForwardClustered`) a
 
 ### 2.2 Quantitative VRAM Footprint Comparison (1080p Baseline)
 
-All Godot figures below are derived directly from the texture/buffer formats in `gi.cpp`, `ss_effects.cpp`, and `gi.h`.
+All Godot figures below are derived directly from the texture/buffer formats in `gi.cpp`, `ss_effects.cpp`, and `gi.h`, using exact binary units (`1 KiB = 1,024 B`, `1 MiB = 1,048,576 B`).
 
 #### A. Wright (2015) DFAO Budget
 
 | Resource | Format & Dimensions | Memory (MiB) | Notes |
 | :--- | :--- | ---: | :--- |
-| Per-mesh SDF 3D atlas (conservative) | `R16_SFLOAT`, `256×256×512` (fits ~230 meshes @ `50³` + 1-texel pad = `52³` ≈ 275 KiB each) | `64.0` | Scales linearly; Wright's `50³` example is 250 KB raw before padding |
-| Per-mesh SDF 3D atlas (large open world) | `R16_SFLOAT`, `512×512×512` (fits ~950 meshes @ `52³`) | `256.0` | Typical upper cap for streaming desktop/console atlas |
+| Per-mesh SDF 3D atlas (conservative) | `R16_SFLOAT`, `256×256×512` (fits ~238 meshes @ `50³` + 1-texel pad = `52³` = `274.6 KiB` each) | `64.0` | Scales linearly; Wright's `50³` example is `250,000 B` (`244.1 KiB`) raw before 1-texel border padding |
+| Per-mesh SDF 3D atlas (large open world) | `R16_SFLOAT`, `512×512×512` (fits ~954 meshes @ `52³`) | `256.0` | Typical upper cap for streaming desktop/console atlas |
 | Global distance-field clipmaps (4 cascades) | `R16_SFLOAT`, `4 × 128³` | `16.0` | `8.0 MiB` if quantized to `R8_UNORM` (loses interior sign & sub-voxel accuracy) |
-| Half-res AO + bent normal (current + history) | `RGBA16F`, `960×540 × 2` | `7.9` | Temporal reconstruction buffer + ping-pong |
-| Full-res upsampled AO + bent normal | `RGBA8` (`3 B` oct/xyz normal + `1 B` AO) or `RGBA16F`, `1920×1080` | `7.9–15.8` | `7.9 MiB` at `RGBA8`, `15.8 MiB` at `RGBA16F` |
+| Half-res AO + bent normal (current + history) | `RGBA16F`, `960×540 × 2` | `7.9` | `8,294,400 B` (`7.91 MiB`); temporal reconstruction buffer + ping-pong |
+| Full-res upsampled AO + bent normal | `RGBA8` (`3 B` oct/xyz normal + `1 B` AO) or `RGBA16F`, `1920×1080` | `7.9–15.8` | `7.91 MiB` at `RGBA8`, `15.82 MiB` at `RGBA16F` |
 | Screen-tile object cull lists + object metadata SSBO | `uint16`/`uint32` tile lists + per-instance transform/bounds | `2.0–4.0` | Depends on max active rigid SDF instances |
-| **Total DFAO VRAM** | — | **`~98–298 MiB`** | **Dominated by the mesh SDF atlas** |
+| **Total DFAO VRAM** | — | **`~97.8–299.7 MiB`** | **Dominated by the mesh SDF atlas** |
 
-#### B. Godot's Existing `SDFGI` Budget (Default: `num_cascades = 6`, `cascade_size = 128`, `history_size = 30`, `solid_cell_ratio = 0.25`)
+#### B. Godot's Existing `SDFGI` Budget (`Environment` Default: `sdfgi_cascades = 4` vs. `6`-Cascade Config)
 
-| Resource (`gi.cpp` line) | Format & Dimensions | Memory (MiB) |
-| :--- | :--- | ---: |
-| `cascade.sdf_tex` (`:434, 552`) | `R8_UNORM`, `128³ × 6` | `12.0` |
-| `cascade.light_data` (`:481, 554`) | `R32_UINT` / `E5B9G9R9`, `128³ × 6` | `48.0` |
-| `cascade.light_aniso_0_tex` (`:486, 556`) | `R8G8B8A8_UNORM`, `128³ × 6` | `48.0` |
-| `cascade.light_aniso_1_tex` (`:488, 557`) | `R8G8_UNORM`, `128³ × 6` | `24.0` |
-| `cascade.solid_cell_buffer` (`:429, 589`) | `16 B × (128³ × 0.25) × 6` | `48.0` |
-| `cascade.lightprobe_history_tex` (`:503, 579`) | `RGBA16_SINT`, `289 × 272 × 30 × 6` | `113.2` |
-| `cascade.lightprobe_average_tex` (`:507, 583`) | `RGBA32_SINT`, `289 × 272 × 6` | `7.5` |
-| Shared `occlusion_data` (`:474–478, 542`) | `R16_UINT` / `RGBA4`, `256 × 128 × (128 × 6)` | `48.0` |
-| Shared `lightprobe_data` (`:516–524`) | `R32_UINT` / `E5B9G9R9`, `(289×8) × (17×8) × 12` | `14.4` |
-| Shared `ambient_texture` (`:531–537`) | `RGBA16F`, `289 × 17 × 6` | `0.2` |
-| Shared voxelization / JFA / scroll scratch (`:442–471, 510–511`) | `render_albedo` (4) + `emission` (8) + `aniso` (8) + `geom_facing` (8) + `occlusion[8]` (16) + `sdf[2]` (16) + `sdf_half[2]` (2) + probe scroll (20.1) | `82.1` |
-| Screen GI buffers (`GI::process_gi`, `:4008–4009`) | `RGBA16F × 2` (`ambient` + `reflection`), 1080p half-res (full-res: `31.6`) | `7.9` |
-| **Total `SDFGI` VRAM (6 cascades)** | — | **`~453 MiB`** (`~477 MiB` full-res GI) |
+`scene/resources/environment.h:160` defaults `sdfgi_cascades = 4` (range `1–8`, `scene/resources/environment.cpp:1568`). Although `gi.h:663` initializes `int num_cascades = 6;`, `GI::SDFGI::create` (`gi.cpp:419`) immediately overwrites it with `environment_get_sdfgi_cascades(p_env)`. Both the **4-cascade default** and the **6-cascade** configuration are shown below (`cascade_size = 128`, `history_size = 30`, `solid_cell_ratio = 0.25`):
+
+| Resource (`gi.cpp` line) | Format & Dimensions | 4 Cascades (Default, MiB) | 6 Cascades (MiB) |
+| :--- | :--- | ---: | ---: |
+| `cascade.sdf_tex` (`:434, 552`) | `R8_UNORM`, `128³ × N` | `8.0` | `12.0` |
+| `cascade.light_data` (`:481, 554`) | `R32_UINT` / `E5B9G9R9`, `128³ × N` | `32.0` | `48.0` |
+| `cascade.light_aniso_0_tex` (`:486, 556`) | `R8G8B8A8_UNORM`, `128³ × N` | `32.0` | `48.0` |
+| `cascade.light_aniso_1_tex` (`:488, 557`) | `R8G8_UNORM`, `128³ × N` | `16.0` | `24.0` |
+| `cascade.solid_cell_buffer` (`:429, 589`) | `16 B × (128³ × 0.25) × N` | `32.0` | `48.0` |
+| `cascade.lightprobe_history_tex` (`:503, 579`) | `RGBA16_SINT` (`8 B`), `289 × 272 × 30 × N` | `72.0` | `108.0` |
+| `cascade.lightprobe_average_tex` (`:507, 583`) | `RGBA32_SINT` (`16 B`), `289 × 272 × N` | `4.8` | `7.2` |
+| Shared `occlusion_data` (`:474–478, 542`) | `R16_UINT` / `RGBA4`, `256 × 128 × (128 × N)` | `32.0` | `48.0` |
+| Shared `lightprobe_data` (`:516–524`) | `R32_UINT` / `E5B9G9R9`, `(289×8) × (17×8) × (2N)` | `9.6` | `14.4` |
+| Shared `ambient_texture` (`:531–537`) | `RGBA16F`, `289 × 17 × N` | `0.15` | `0.22` |
+| Shared voxelization / JFA / scroll scratch (`:442–471, 510–511`) | `render_albedo` (`4.0`) + `emission` (`8.0`) + `aniso` (`8.0`) + `geom_facing` (`8.0`) + `occlusion[8]` (`16.0`) + `sdf[2]` (`16.0`) + `sdf_half[2]` (`2.0`) + probe scroll (`19.2`, `20,123,648 B`) | `81.2` | `81.2` |
+| Screen GI buffers (`GI::process_gi`, `:4008–4009`) | `RGBA16F × 2` (`ambient` + `reflection`), 1080p half-res (full-res: `31.6`) | `7.9` | `7.9` |
+| **Total `SDFGI` VRAM (half-res GI)** | — | **`~327.6 MiB`** | **`~446.9 MiB`** |
+| **Total `SDFGI` VRAM (full-res GI)** | — | **`~351.3 MiB`** | **`~470.6 MiB`** |
 
 #### C. Godot's Existing `VoxelGI` & `SSAO`/`SSIL` Budgets (1080p, Default Half-Size)
 
 | System | Key Buffers (`gi.cpp`, `ss_effects.cpp`) | Typical Memory (MiB) |
 | :--- | :--- | ---: |
-| **`VoxelGI` (per active volume)** | Static octree (`32 B/cell`) + data (`16 B/cell`) + `R8_UNORM` SDF (`2 MiB` @ `128³`) + 3D radiance mipmap volume (`10.7–21.3 MiB`) + dynamic voxelization maps | **`15–50 MiB`** per volume |
-| **`SSAO` (1080p half-size)** | Shared `RB_LINEAR_DEPTH` (`R16F`, 4 layers, 5 mips, ~`2.7 MiB`) + `R8G8` deinterleaved/pong + `R8` final (`ss_effects.cpp:549, 1155–1159`) | **`~5–6 MiB`** |
-| **`SSIL` (1080p half-size)** | `RB_LAST_FRAME` (`RGBA16F`, 6 mips, ~`5.3–21.1 MiB`) + `RB_FINAL` (`RGBA16F`, `15.8 MiB`) + `RGBA16F` 4-layer deinterleaved/pong + `R8` edges (`ss_effects.cpp:419, 742–753`) | **`~28–45 MiB`** |
+| **`VoxelGI` (per active volume)** | Static octree (`32 B/cell`) + data (`16 B/cell`) + `R8_UNORM` SDF (`2.0 MiB` @ `128³`) + `RGBA8` 3D radiance mipmap volume (`9.1 MiB` @ `128³`, `gi.cpp:2640`) + dynamic voxelization maps | **`~15–45 MiB`** per `128³` volume |
+| **`SSAO` (1080p half-size)** | Shared `RB_LINEAR_DEPTH` (`R16F`, `960×540`, 4 layers, 5 mips = `5.3 MiB`) + `R8G8` 4-layer deinterleaved/pong (`2.0 MiB`) + `R8` importance/pong (`0.06 MiB`) + `R8` final (`2.0 MiB`, `ss_effects.cpp:549, 1155–1159`) | **`~9.3 MiB`** (`~4.0 MiB` excl. shared depth) |
+| **`SSIL` (1080p half-size)** | `RB_LAST_FRAME` (`RGBA16F`, `1920×1080`, 6 mips = `21.1 MiB`) + `RB_FINAL` (`RGBA16F`, `15.8 MiB`) + `RGBA16F` 4-layer deinterleaved/pong (`7.9 MiB`) + `R8` edges/importance (`0.55 MiB`, `ss_effects.cpp:419, 742–753`) | **`~45.4 MiB`** (`~50.6 MiB` incl. shared depth) |
 
-**VRAM Takeaway:** Running DFAO *on top of* `SDFGI` (6 cascades) would push GI/AO VRAM to **~550–750 MiB** before textures, shadow maps, and framebuffers — untenable on 4–6 GiB GPUs and Steam Deck-class APUs. DFAO only makes VRAM sense as a **replacement for `SDFGI` in sky-dominated scenes** (where DFAO + SSAO totals ~105–305 MiB, lower than `SDFGI`'s ~453 MiB) or with an aggressive mesh-atlas cap (`<= 64 MiB`).
+**VRAM Takeaway:** Running DFAO (`~97.8–299.7 MiB`) *on top of* `SDFGI` pushes GI/AO VRAM to **`~425–627 MiB`** at the default 4 cascades (**`~545–747 MiB`** at 6 cascades) before textures, shadow maps, and framebuffers — untenable on 4–6 GiB GPUs and Steam Deck-class APUs. DFAO only makes VRAM sense as a **replacement for `SDFGI` in sky-dominated scenes** (where DFAO + SSAO totals `~107–309 MiB`, lower than `SDFGI`'s `~327.6 MiB` default / `~446.9 MiB` 6-cascade footprint) or with an aggressive mesh-atlas cap (`<= 64 MiB`).
 
 ### 2.3 Frame-Time Breakdown & Hardware Scaling
 
@@ -219,4 +222,4 @@ If a future project or milestone decides to prototype DFAO for Godot Forward+, t
    - Benchmark GPU timestamps (RenderDoc / RGP / Nsight) at 1080p & 1440p on mid-range desktop and handheld iGPU against `SDFGI` + `SSAO` and `SSAO` + `SSIL`.
 3. **Phase C — Go / No-Go Gate for Core Promotion:**
    - **Promote to core `RendererRD::GI` ONLY IF:** (a) total DFAO frame time stays `<= 1.5 ms` at 1440p on mid-range desktop (`<= 2.5 ms` at 1080p on handheld), (b) atlas VRAM stays `<= 128 MiB` on representative outdoor scenes, (c) two-sided foliage & thin-wall artifacts are acceptable without excessive per-asset tuning, **and** (d) Phase 3.1 HWRT sky occlusion is not already covering the target hardware tier.
-   - Otherwise, keep DFAO as an optional `GDExtension` plugin and focus core GI work on `SDFGI` optimization (e.g., reducing `lightprobe_history_tex`'s `113.2 MiB` footprint, adding bent-normal output to `SSAO`/GTAO) and Phase 3.1 HWRT BLAS/TLAS scene sync.
+   - Otherwise, keep DFAO as an optional `GDExtension` plugin and focus core GI work on `SDFGI` optimization (e.g., reducing `lightprobe_history_tex`'s `72.0 MiB` default 4-cascade / `108.0 MiB` 6-cascade footprint, adding bent-normal output to `SSAO`/GTAO) and Phase 3.1 HWRT BLAS/TLAS scene sync.
