@@ -1844,7 +1844,8 @@ void main() {
 				if (sc_use_lightmap_specular()) {
 					vec3 lightmap_direction;
 					float directionality;
-					if (lightmap_rnm_dominant_direction(geo_n, lm_rnm_0, lm_rnm_1, lm_rnm_2, lightmap_direction, directionality)) {
+					vec3 rnm_luminance_weights = working_color_space_luminance_weights((scene_data.flags >> SCENE_DATA_FLAGS_WORKING_COLOR_SPACE_SHIFT) & SCENE_DATA_FLAGS_WORKING_COLOR_SPACE_MASK);
+					if (lightmap_rnm_dominant_direction(geo_n, lm_rnm_0, lm_rnm_1, lm_rnm_2, rnm_luminance_weights, lightmap_direction, directionality)) {
 						vec3 L_view_highp = normalize(lightmap_direction * normal_xform);
 						float NdotL = max(dot(vec3(normal), L_view_highp), 0.0);
 
@@ -1913,7 +1914,7 @@ void main() {
 				if (sc_use_lightmap_specular()) {
 					// Fake specular light to create some direct light specular lobes for directional lightmaps.
 					// https://media.contentapi.ea.com/content/dam/eacom/frostbite/files/gdc2018-precomputedgiobalilluminationinfrostbite.pdf (slides 66-71)
-					const vec3 luminance_weights = vec3(0.2126, 0.7152, 0.0722);
+					vec3 luminance_weights = working_color_space_luminance_weights((scene_data.flags >> SCENE_DATA_FLAGS_WORKING_COLOR_SPACE_SHIFT) & SCENE_DATA_FLAGS_WORKING_COLOR_SPACE_MASK);
 					vec3 l1 = vec3(
 							dot(vec3(lm_light_l0 * lm_light_l1p1), luminance_weights),
 							dot(vec3(lm_light_l0 * lm_light_l1n1), luminance_weights),

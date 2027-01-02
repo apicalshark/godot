@@ -38,6 +38,7 @@
 #include "servers/rendering/renderer_rd/forward_clustered/render_forward_clustered.h"
 #include "servers/rendering/renderer_rd/forward_mobile/render_forward_mobile.h"
 #include "servers/rendering/rendering_server_types.h"
+#include "servers/rendering/working_color_space.h"
 
 void RendererCompositorRD::blit_render_targets_to_screen(DisplayServerEnums::WindowID p_screen, const RenderingServerTypes::BlitToScreen *p_render_targets, int p_amount) {
 	Error err = RD::get_singleton()->screen_prepare_for_drawing(p_screen);
@@ -113,6 +114,7 @@ void RendererCompositorRD::blit_render_targets_to_screen(DisplayServerEnums::Win
 		blit.push_constant.target_color_space = color_space;
 		blit.push_constant.reference_multiplier = reference_multiplier;
 		blit.push_constant.output_max_value = output_max_value;
+		blit.push_constant.working_color_space = uint32_t(WorkingColorSpaceUtil::get_working_color_space());
 
 		RD::get_singleton()->draw_list_set_push_constant(draw_list, &blit.push_constant, sizeof(BlitPushConstant));
 		RD::get_singleton()->draw_list_draw(draw_list, true);
@@ -206,6 +208,8 @@ RendererCompositorRD::BlitPipelines RendererCompositorRD::_get_blit_pipelines_fo
 float RendererCompositorRD::_compute_reference_multiplier(RD::ColorSpace p_color_space, const float p_reference_luminance, const float p_linear_luminance_scale) {
 	switch (p_color_space) {
 		case RD::COLOR_SPACE_REC709_LINEAR:
+		case RD::COLOR_SPACE_REC2020_LINEAR:
+		case RD::COLOR_SPACE_ACESCG_LINEAR:
 			return p_reference_luminance / p_linear_luminance_scale;
 		default:
 			return 1.0f;
@@ -299,6 +303,7 @@ void RendererCompositorRD::set_boot_image_with_stretch(const Ref<Image> &p_image
 	blit.push_constant.target_color_space = color_space;
 	blit.push_constant.reference_multiplier = reference_multiplier;
 	blit.push_constant.output_max_value = output_max_value;
+	blit.push_constant.working_color_space = uint32_t(RD::WORKING_COLOR_SPACE_REC709);
 
 	RD::get_singleton()->draw_list_set_push_constant(draw_list, &blit.push_constant, sizeof(BlitPushConstant));
 	RD::get_singleton()->draw_list_draw(draw_list, true);
