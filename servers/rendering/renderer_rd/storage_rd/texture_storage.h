@@ -908,6 +908,8 @@ public:
 
 	/* DECAL DATA API */
 
+	static constexpr size_t DECAL_DATA_BYTE_SIZE = sizeof(DecalData);
+
 	void free_decal_data();
 	void set_max_decals(const uint32_t p_max_decals);
 	RID get_decal_buffer() { return decal_buffer; }
