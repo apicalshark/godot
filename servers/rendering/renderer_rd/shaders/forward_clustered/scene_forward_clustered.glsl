@@ -1025,8 +1025,9 @@ layout(location = 1) out uvec2 voxel_gi_buffer;
 
 #ifdef MODE_SEPARATE_SPECULAR
 
-layout(location = 0) out vec4 diffuse_buffer; //diffuse (rgb) and roughness
-layout(location = 1) out vec4 specular_buffer; //specular and SSS (subsurface scatter)
+layout(location = 0) out vec4 diffuse_buffer; //diffuse (rgb) and roughness / alpha
+layout(location = 1) out vec4 specular_buffer; //specular and metallic
+layout(location = 3) out vec4 sss_diffuse_buffer; //diffuse-only irradiance (rgb) and signed sss_strength (a)
 #elif defined(MODE_WBOIT)
 
 layout(location = 0) out vec4 wboit_accum;
@@ -2508,12 +2509,19 @@ void fragment_shader(in SceneData scene_data) {
 		// Base Layer
 		float NdotV = clamp(dot(normal, view), 0.0001, 1.0);
 		vec2 envBRDF = prefiltered_dfg(roughness, NdotV);
-		// Multiscattering
-		energy_compensation = get_energy_compensation(f0, envBRDF.y);
-
 		// cheap luminance approximation
 		float f90 = clamp(50.0 * f0.g, metallic, 1.0);
-		indirect_specular_light *= energy_compensation * ((f90 - f0) * envBRDF.x + f0 * envBRDF.y);
+		if (sc_use_kulla_conty_ms()) {
+			// Direct lights evaluate reciprocal additive f_ms instead of Turquin view-only scaling.
+			energy_compensation = vec3(1.0);
+			vec3 f_ss_ibl = (f90 - f0) * envBRDF.x + f0 * envBRDF.y;
+			vec3 f_ms_ibl = eval_kulla_conty_ibl_ms(f0, envBRDF.y, roughness * roughness);
+			indirect_specular_light *= f_ss_ibl + f_ms_ibl;
+		} else {
+			// Multiscattering (Turquin split-sum scaling)
+			energy_compensation = get_energy_compensation(f0, envBRDF.y);
+			indirect_specular_light *= energy_compensation * ((f90 - f0) * envBRDF.x + f0 * envBRDF.y);
+		}
 
 #ifdef LIGHT_CLEARCOAT_USED
 		float geo_NdotV = clamp(dot(geo_normal, view), 0.0001, 1.0); // We want to use geometric normal, not normal_map
@@ -3349,21 +3357,33 @@ void fragment_shader(in SceneData scene_data) {
 #ifdef MODE_SEPARATE_SPECULAR
 
 #ifdef MODE_UNSHADED
-	diffuse_buffer = vec4(albedo.rgb, 0.0);
+	diffuse_buffer = vec4(albedo.rgb, sc_use_sss_diffuse_only() ? (alpha * scene_data.pass_alpha_multiplier) : 0.0);
 	specular_buffer = vec4(0.0);
+	sss_diffuse_buffer = vec4(0.0);
 
 #else
 
 #ifdef SSS_MODE_SKIN
 	sss_strength = -sss_strength;
 #endif
-	diffuse_buffer = vec4(emission + diffuse_light + ambient_light, sss_strength);
-	specular_buffer = vec4(direct_specular_light + indirect_specular_light, metallic);
+	if (sc_use_sss_diffuse_only()) {
+		bool has_sss = abs(sss_strength) > 0.001;
+		// Isolate diffuse-only irradiance into sss_diffuse_buffer so emission, ambient, fog, and specular are never blurred,
+		// and preserve true viewport alpha in diffuse_buffer.a for transparent backgrounds.
+		diffuse_buffer = vec4(emission + ambient_light + (has_sss ? vec3(0.0) : diffuse_light), alpha * scene_data.pass_alpha_multiplier);
+		specular_buffer = vec4(direct_specular_light + indirect_specular_light, metallic);
+		sss_diffuse_buffer = vec4(has_sss ? diffuse_light : vec3(0.0), sss_strength);
+	} else {
+		diffuse_buffer = vec4(emission + diffuse_light + ambient_light, sss_strength);
+		specular_buffer = vec4(direct_specular_light + indirect_specular_light, metallic);
+		sss_diffuse_buffer = vec4(0.0);
+	}
 #endif
 
 #ifndef FOG_DISABLED
 	diffuse_buffer.rgb = diffuse_buffer.rgb * fog.a + fog.rgb;
 	specular_buffer.rgb = specular_buffer.rgb * fog.a;
+	sss_diffuse_buffer.rgb = sss_diffuse_buffer.rgb * fog.a;
 #endif //!FOG_DISABLED
 
 #else //MODE_SEPARATE_SPECULAR

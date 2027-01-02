@@ -67,6 +67,18 @@ void RenderForwardClustered::RenderBufferDataForwardClustered::ensure_specular()
 	}
 }
 
+void RenderForwardClustered::RenderBufferDataForwardClustered::ensure_sss_diffuse() {
+	ERR_FAIL_NULL(render_buffers);
+
+	if (!render_buffers->has_texture(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_SSS_DIFFUSE)) {
+		bool msaa = render_buffers->get_msaa_3d() != RSE::VIEWPORT_MSAA_DISABLED;
+		render_buffers->create_texture(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_SSS_DIFFUSE, get_specular_format(), get_specular_usage_bits(msaa, false, render_buffers->get_can_be_storage()));
+		if (msaa) {
+			render_buffers->create_texture(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_SSS_DIFFUSE_MSAA, get_specular_format(), get_specular_usage_bits(false, msaa, render_buffers->get_can_be_storage()), render_buffers->get_texture_samples());
+		}
+	}
+}
+
 void RenderForwardClustered::RenderBufferDataForwardClustered::ensure_normal_roughness_texture() {
 	ERR_FAIL_NULL(render_buffers);
 
@@ -233,7 +245,7 @@ RID RenderForwardClustered::RenderBufferDataForwardClustered::get_color_only_fb(
 	}
 }
 
-RID RenderForwardClustered::RenderBufferDataForwardClustered::get_color_pass_fb(uint32_t p_color_pass_flags) {
+RID RenderForwardClustered::RenderBufferDataForwardClustered::get_color_pass_fb(uint32_t p_color_pass_flags, bool p_use_sss_diffuse) {
 	ERR_FAIL_NULL_V(render_buffers, RID());
 	bool use_msaa = render_buffers->get_msaa_3d() != RSE::VIEWPORT_MSAA_DISABLED;
 
@@ -252,7 +264,22 @@ RID RenderForwardClustered::RenderBufferDataForwardClustered::get_color_pass_fb(
 		velocity_buffer = render_buffers->get_velocity_buffer(use_msaa);
 	}
 
+	RID sss_diffuse;
+	if (p_use_sss_diffuse && (p_color_pass_flags & COLOR_PASS_FLAG_SEPARATE_SPECULAR)) {
+		ensure_sss_diffuse();
+		sss_diffuse = render_buffers->get_texture(RB_SCOPE_FORWARD_CLUSTERED, use_msaa ? RB_TEX_SSS_DIFFUSE_MSAA : RB_TEX_SSS_DIFFUSE);
+	}
+
 	RID depth = use_msaa ? render_buffers->get_texture(RB_SCOPE_BUFFERS, RB_TEX_DEPTH_MSAA) : render_buffers->get_depth_texture();
+
+	if (p_use_sss_diffuse && sss_diffuse.is_valid()) {
+		if (render_buffers->has_texture(RB_SCOPE_VRS, RB_TEXTURE)) {
+			RID vrs_texture = render_buffers->get_texture(RB_SCOPE_VRS, RB_TEXTURE);
+			return FramebufferCacheRD::get_singleton()->get_cache_multiview(v_count, color, specular, velocity_buffer, sss_diffuse, depth, vrs_texture);
+		} else {
+			return FramebufferCacheRD::get_singleton()->get_cache_multiview(v_count, color, specular, velocity_buffer, sss_diffuse, depth);
+		}
+	}
 
 	if (render_buffers->has_texture(RB_SCOPE_VRS, RB_TEXTURE)) {
 		RID vrs_texture = render_buffers->get_texture(RB_SCOPE_VRS, RB_TEXTURE);
@@ -336,6 +363,14 @@ RID RenderForwardClustered::RenderBufferDataForwardClustered::get_specular_only_
 	RID specular = render_buffers->get_texture(RB_SCOPE_FORWARD_CLUSTERED, use_msaa ? RB_TEX_SPECULAR_MSAA : RB_TEX_SPECULAR);
 
 	return FramebufferCacheRD::get_singleton()->get_cache_multiview(render_buffers->get_view_count(), specular);
+}
+
+RID RenderForwardClustered::RenderBufferDataForwardClustered::get_sss_diffuse_only_fb() {
+	bool use_msaa = render_buffers->get_msaa_3d() != RSE::VIEWPORT_MSAA_DISABLED;
+
+	RID sss_diffuse = render_buffers->get_texture(RB_SCOPE_FORWARD_CLUSTERED, use_msaa ? RB_TEX_SSS_DIFFUSE_MSAA : RB_TEX_SSS_DIFFUSE);
+
+	return FramebufferCacheRD::get_singleton()->get_cache_multiview(render_buffers->get_view_count(), sss_diffuse);
 }
 
 RID RenderForwardClustered::RenderBufferDataForwardClustered::get_velocity_only_fb() {
@@ -1937,7 +1972,7 @@ void RenderForwardClustered::_pre_opaque_render(RenderDataRD *p_render_data, boo
 	}
 }
 
-void RenderForwardClustered::_process_sss(Ref<RenderSceneBuffersRD> p_render_buffers, const Projection &p_camera) {
+void RenderForwardClustered::_process_sss(Ref<RenderSceneBuffersRD> p_render_buffers, const Projection &p_camera, bool p_diffuse_only) {
 	ERR_FAIL_COND(p_render_buffers.is_null());
 
 	Size2i internal_size = p_render_buffers->get_internal_size();
@@ -1950,10 +1985,15 @@ void RenderForwardClustered::_process_sss(Ref<RenderSceneBuffersRD> p_render_buf
 
 	p_render_buffers->allocate_blur_textures();
 
+	Ref<RenderBufferDataForwardClustered> rb_data;
+	if (p_diffuse_only && p_render_buffers->has_custom_data(RB_SCOPE_FORWARD_CLUSTERED)) {
+		rb_data = p_render_buffers->get_custom_data(RB_SCOPE_FORWARD_CLUSTERED);
+	}
+
 	for (uint32_t v = 0; v < p_render_buffers->get_view_count(); v++) {
-		RID internal_texture = p_render_buffers->get_internal_texture(v);
+		RID sss_source = (p_diffuse_only && rb_data.is_valid() && rb_data->has_sss_diffuse()) ? rb_data->get_sss_diffuse(v) : p_render_buffers->get_internal_texture(v);
 		RID depth_texture = p_render_buffers->get_depth_texture(v);
-		ss_effects->sub_surface_scattering(p_render_buffers, internal_texture, depth_texture, p_camera, internal_size);
+		ss_effects->sub_surface_scattering(p_render_buffers, sss_source, depth_texture, p_camera, internal_size);
 	}
 }
 
@@ -2050,21 +2090,31 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 		SCALE_NONE,
 		SCALE_FSR2,
 		SCALE_MFX,
+		SCALE_CHECKERBOARD,
+		SCALE_CUSTOM_TEMPORAL,
 	} scale_type = SCALE_NONE;
 
-	switch (rb->get_scaling_3d_mode()) {
-		case RSE::VIEWPORT_SCALING_3D_MODE_FSR2:
-			scale_type = SCALE_FSR2;
-			break;
-		case RSE::VIEWPORT_SCALING_3D_MODE_METALFX_TEMPORAL:
+	SpatialUpscaler *plugin_upscaler = SpatialUpscaler::get_plugin(rb->get_scaling_3d_mode());
+	if (plugin_upscaler != nullptr && plugin_upscaler->is_temporal()) {
+		scale_type = SCALE_CUSTOM_TEMPORAL;
+	} else {
+		switch (rb->get_scaling_3d_mode()) {
+			case RSE::VIEWPORT_SCALING_3D_MODE_FSR2:
+				scale_type = SCALE_FSR2;
+				break;
+			case RSE::VIEWPORT_SCALING_3D_MODE_METALFX_TEMPORAL:
 #ifdef METAL_MFXTEMPORAL_ENABLED
-			scale_type = SCALE_MFX;
+				scale_type = SCALE_MFX;
 #else
-			scale_type = SCALE_NONE;
+				scale_type = SCALE_NONE;
 #endif
-			break;
-		default:
-			break;
+				break;
+			case RSE::VIEWPORT_SCALING_3D_MODE_CHECKERBOARD:
+				scale_type = SCALE_CHECKERBOARD;
+				break;
+			default:
+				break;
+		}
 	}
 
 	bool using_upscaling = scale_type != SCALE_NONE;
@@ -2107,7 +2157,7 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 	bool using_voxelgi = false;
 	bool reverse_cull = p_render_data->scene_data->cam_transform.basis.determinant() < 0;
 	bool using_ssil = !is_reflection_probe && p_render_data->environment.is_valid() && environment_get_ssil_enabled(p_render_data->environment);
-	const bool apply_opaque_alpha_multiplier = rb_data.is_valid() && using_upscaling;
+	const bool apply_opaque_alpha_multiplier = rb_data.is_valid() && (scale_type == SCALE_FSR2 || scale_type == SCALE_MFX);
 	const RendererRD::HiZCullingRD::BasepassMotionPolicy motion_policy = RendererRD::HiZCullingRD::evaluate_basepass_motion_policy(
 			p_render_data->scene_data->calculate_motion_vectors,
 			scale_type == SCALE_FSR2,
@@ -2303,16 +2353,12 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 	}
 
 	bool using_sss = rb_data.is_valid() && !is_reflection_probe && scene_state.used_sss && ss_effects->sss_get_quality() != RSE::SUB_SURFACE_SCATTERING_QUALITY_DISABLED;
-
-	if (using_sss && p_render_data->transparent_bg) {
-		WARN_PRINT_ONCE("Sub-surface scattering is not supported in viewports with a transparent background. Disabling SSS in transparent viewport.");
-		using_sss = false;
-	}
+	bool using_sss_diffuse_only = using_sss && (ss_effects->sss_get_diffuse_only_rt() || p_render_data->transparent_bg);
 
 	if ((using_sss || ce_needs_separate_specular) && !using_separate_specular) {
 		using_separate_specular = true;
 		color_pass_flags |= COLOR_PASS_FLAG_SEPARATE_SPECULAR;
-		color_framebuffer = rb_data->get_color_pass_fb(color_pass_flags);
+		color_framebuffer = rb_data->get_color_pass_fb(color_pass_flags, using_sss_diffuse_only);
 	}
 
 	// Ensure this is allocated so we don't get a stutter the first time an object with SSS appears on screen.
@@ -2484,6 +2530,8 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 
 	SceneShaderForwardClustered::ShaderSpecialization base_specialization = scene_shader.default_specialization;
 	base_specialization.use_depth_fog = p_render_data->environment.is_valid() && environment_get_fog_mode(p_render_data->environment) == RSE::EnvironmentFogMode::ENV_FOG_MODE_DEPTH;
+	base_specialization.use_sss_diffuse_only = using_sss_diffuse_only;
+	base_specialization.use_kulla_conty_ms = use_kulla_conty_ms;
 
 	const uint64_t current_frame = RSG::rasterizer->get_frame_number();
 	bool hiz_history_valid = false;
@@ -2862,24 +2910,32 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 
 	{
 		{
+			// Keep COLOR_PASS_FLAG_MOTION_VECTORS strictly in the opaque basepass (never in depth prepass
+			// and never stripped into a separate direct-draw RENDER_LIST_MOTION pass that bypasses Hi-Z).
+			const uint32_t opaque_color_pass_flags = color_pass_flags;
+			const RID opaque_framebuffer = color_framebuffer;
 			const Color velocity_clear_color = motion_policy.clear_velocity_to_invalid_sentinel ? Color(-1, -1, 0, 0) : Color(0, 0, 0, 0);
+
 			Vector<Color> c;
 			if (!load_color) {
-				if (using_separate_specular || rb_data.is_valid()) {
-					// Effects that rely on separate specular, like subsurface scattering, must clear the alpha to zero.
+				if ((using_separate_specular || rb_data.is_valid()) && !using_sss_diffuse_only) {
+					// Legacy SSS packs sss_strength into main color alpha and requires clearing alpha to zero.
 					clear_color.a = 0;
 				}
 				c.push_back(clear_color);
 
 				if (rb_data.is_valid()) {
-					if (using_separate_specular) {
+					if (opaque_color_pass_flags & COLOR_PASS_FLAG_SEPARATE_SPECULAR) {
 						c.push_back(Color(0, 0, 0, 0)); // Separate specular.
 					}
-					if (color_pass_flags & COLOR_PASS_FLAG_MOTION_VECTORS) {
+					if (opaque_color_pass_flags & COLOR_PASS_FLAG_MOTION_VECTORS) {
 						c.push_back(velocity_clear_color); // Motion vector.
 					}
+					if (using_sss_diffuse_only && (opaque_color_pass_flags & COLOR_PASS_FLAG_SEPARATE_SPECULAR)) {
+						c.push_back(Color(0, 0, 0, 0)); // Auxiliary diffuse-only SSSS target.
+					}
 				}
-			} else if (rb_data.is_valid() && (color_pass_flags & COLOR_PASS_FLAG_MOTION_VECTORS)) {
+			} else if (rb_data.is_valid() && (opaque_color_pass_flags & COLOR_PASS_FLAG_MOTION_VECTORS)) {
 				// When load_color is true (e.g. ENV_BG_CANVAS / ENV_BG_KEEP), the opaque basepass uses
 				// RD::DRAW_DEFAULT_ALL rather than RD::DRAW_CLEAR_COLOR_ALL, so explicitly clear the
 				// velocity buffer before the opaque basepass to avoid stale previous-frame velocity.
@@ -2888,11 +2944,6 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 				RD::get_singleton()->draw_list_begin(rb_data->get_velocity_only_fb(), RD::DRAW_CLEAR_ALL, motion_vector_clear_colors);
 				RD::get_singleton()->draw_list_end();
 			}
-
-			// Keep COLOR_PASS_FLAG_MOTION_VECTORS strictly in the opaque basepass (never in depth prepass
-			// and never stripped into a separate direct-draw RENDER_LIST_MOTION pass that bypasses Hi-Z).
-			const uint32_t opaque_color_pass_flags = color_pass_flags;
-			const RID opaque_framebuffer = color_framebuffer;
 			RenderListParameters render_list_params(
 					render_list[RENDER_LIST_OPAQUE].elements.ptr(),
 					render_list[RENDER_LIST_OPAQUE].element_info.ptr(),
@@ -3039,6 +3090,11 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 				for (uint32_t v = 0; v < rb->get_view_count(); v++) {
 					RD::get_singleton()->texture_resolve_multisample(rb_data->get_specular_msaa(v), rb_data->get_specular(v));
 				}
+				if (using_sss_diffuse_only && rb_data->has_sss_diffuse()) {
+					for (uint32_t v = 0; v < rb->get_view_count(); v++) {
+						RD::get_singleton()->texture_resolve_multisample(rb_data->get_sss_diffuse_msaa(v), rb_data->get_sss_diffuse(v));
+					}
+				}
 			}
 		}
 
@@ -3059,14 +3115,20 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 		if (using_sss) {
 			RENDER_TIMESTAMP("Sub-Surface Scattering");
 			RD::get_singleton()->draw_command_begin_label("Process Sub-Surface Scattering");
-			_process_sss(rb, p_render_data->scene_data->cam_projection);
+			_process_sss(rb, p_render_data->scene_data->cam_projection, using_sss_diffuse_only);
 			RD::get_singleton()->draw_command_end_label();
 		}
 
+		if (using_sss_diffuse_only && rb_data->has_sss_diffuse()) {
+			// Add blurred diffuse-only SSSS back into color before merging specular (preserving viewport alpha).
+			RENDER_TIMESTAMP("Merge SSS Diffuse");
+			copy_effects->merge_specular(color_only_framebuffer, rb_data->get_sss_diffuse(), RID(), RID(), p_render_data->scene_data->view_count, true);
+		}
+
 		{
-			//just mix specular back
+			//just mix specular back (strictly after _process_sss)
 			RENDER_TIMESTAMP("Merge Specular");
-			copy_effects->merge_specular(color_only_framebuffer, rb_data->get_specular(), !use_msaa ? RID() : rb->get_internal_texture(), RID(), p_render_data->scene_data->view_count);
+			copy_effects->merge_specular(color_only_framebuffer, rb_data->get_specular(), (!use_msaa || using_sss_diffuse_only) ? RID() : rb->get_internal_texture(), RID(), p_render_data->scene_data->view_count, using_sss_diffuse_only || p_render_data->transparent_bg);
 		}
 	}
 
@@ -3078,6 +3140,10 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 		blank_clear_color.push_back(Color(0.0, 0.0, 0.0));
 		RD::get_singleton()->draw_list_begin(rb_data->get_specular_only_fb(), RD::DRAW_CLEAR_ALL, blank_clear_color);
 		RD::get_singleton()->draw_list_end();
+		if (using_sss_diffuse_only && rb_data->has_sss_diffuse()) {
+			RD::get_singleton()->draw_list_begin(rb_data->get_sss_diffuse_only_fb(), RD::DRAW_CLEAR_ALL, blank_clear_color);
+			RD::get_singleton()->draw_list_end();
+		}
 	}
 
 	if (rb_data.is_valid() && using_upscaling) {
@@ -3370,6 +3436,56 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 
 			RD::get_singleton()->draw_command_end_label();
 #endif
+		} else if (scale_type == SCALE_CHECKERBOARD && checkerboard_effect != nullptr) {
+			RD::get_singleton()->draw_command_begin_label("Checkerboard 2x2 Q-Buffer Reconstruct");
+			RENDER_TIMESTAMP("Checkerboard Reconstruct");
+
+			uint32_t frame_parity = uint32_t(p_render_data->scene_data->taa_frame_count) & 1u;
+			bool cb_use_msaa = use_msaa && rb->has_velocity_buffer(true);
+			// Ensure multiview history textures once before looping over views so view >= 1 does not sample uninitialized VRAM on frame 0.
+			bool cb_has_history = checkerboard_effect->ensure_history(rb);
+			for (uint32_t v = 0; v < rb->get_view_count(); v++) {
+				RendererRD::CheckerboardEffect::Parameters params;
+				params.render_buffers = rb;
+				params.view = v;
+				params.current_color = cb_use_msaa ? rb->get_color_msaa(v) : rb->get_internal_texture(v);
+				params.current_depth = cb_use_msaa ? rb->get_depth_msaa(v) : rb->get_depth_texture(v);
+				params.velocity = rb->get_velocity_buffer(cb_use_msaa, v);
+				params.output = rb->get_upscaled_texture(v);
+				params.z_near = p_render_data->scene_data->z_near;
+				params.z_far = p_render_data->scene_data->z_far;
+				params.frame_parity = frame_parity;
+				params.has_history = cb_has_history;
+				params.orthogonal = p_render_data->scene_data->cam_orthogonal;
+				params.use_msaa = cb_use_msaa;
+
+				checkerboard_effect->process(params);
+			}
+
+			RD::get_singleton()->draw_command_end_label();
+		} else if (scale_type == SCALE_CUSTOM_TEMPORAL && plugin_upscaler != nullptr) {
+			RD::get_singleton()->draw_command_begin_label(plugin_upscaler->get_label());
+			RENDER_TIMESTAMP("Custom Temporal Upscaler");
+
+			plugin_upscaler->ensure_context(rb);
+			Vector2 jitter = p_render_data->scene_data->taa_jitter * Vector2(rb->get_internal_size()) * 0.5f;
+			uint32_t frame_index = uint32_t(p_render_data->scene_data->taa_frame_count);
+			for (uint32_t v = 0; v < rb->get_view_count(); v++) {
+				SpatialUpscaler::Context ctx;
+				ctx.render_buffers = rb;
+				ctx.source_texture = rb->get_internal_texture(v);
+				ctx.destination_texture = rb->get_upscaled_texture(v);
+				ctx.depth_texture = rb->get_depth_texture(v);
+				ctx.velocity_texture = rb->get_velocity_buffer(false, v);
+				ctx.view_index = v;
+				ctx.frame_index = frame_index;
+				ctx.jitter = jitter;
+				ctx.is_temporal = true;
+
+				plugin_upscaler->process_with_context(ctx);
+			}
+
+			RD::get_singleton()->draw_command_end_label();
 		} else if (using_taa) {
 			RD::get_singleton()->draw_command_begin_label("TAA");
 			RENDER_TIMESTAMP("TAA");
@@ -4214,6 +4330,22 @@ void RenderForwardClustered::_update_render_base_uniform_set() {
 			u.binding = 21;
 			u.uniform_type = RD::UNIFORM_TYPE_STORAGE_BUFFER;
 			u.append_id(RendererRD::TextureStorage::get_singleton()->decal_atlas_get_rects_buffer());
+			uniforms.push_back(u);
+		}
+
+		{
+			RD::Uniform u;
+			u.binding = 22;
+			u.uniform_type = RD::UNIFORM_TYPE_TEXTURE;
+			u.append_id(dfg_lut.kulla_conty_texture);
+			uniforms.push_back(u);
+		}
+
+		{
+			RD::Uniform u;
+			u.binding = 23;
+			u.uniform_type = RD::UNIFORM_TYPE_TEXTURE;
+			u.append_id(dfg_lut.kulla_conty_avg_texture);
 			uniforms.push_back(u);
 		}
 
@@ -5437,7 +5569,7 @@ void RenderForwardClustered::_geometry_instance_update(RenderGeometryInstance *p
 	ginstance->dirty_list_element.remove_from_list();
 }
 
-static RD::FramebufferFormatID _get_color_framebuffer_format_for_pipeline(RD::DataFormat p_color_format, bool p_can_be_storage, RD::TextureSamples p_samples, bool p_specular, bool p_velocity, uint32_t p_view_count) {
+static RD::FramebufferFormatID _get_color_framebuffer_format_for_pipeline(RD::DataFormat p_color_format, bool p_can_be_storage, RD::TextureSamples p_samples, bool p_specular, bool p_velocity, uint32_t p_view_count, bool p_sss_diffuse = false) {
 	const bool multisampling = p_samples > RD::TEXTURE_SAMPLES_1;
 	RD::AttachmentFormat attachment;
 	attachment.samples = p_samples;
@@ -5467,6 +5599,12 @@ static RD::FramebufferFormatID _get_color_framebuffer_format_for_pipeline(RD::Da
 		attachments.push_back(attachment);
 	} else {
 		attachments.push_back(unused_attachment);
+	}
+
+	if (p_sss_diffuse && p_specular) {
+		attachment.format = RenderForwardClustered::RenderBufferDataForwardClustered::get_specular_format();
+		attachment.usage_flags = RenderForwardClustered::RenderBufferDataForwardClustered::get_specular_usage_bits(false, multisampling, p_can_be_storage);
+		attachments.push_back(attachment);
 	}
 
 	// Depth attachment.
@@ -5666,8 +5804,17 @@ void RenderForwardClustered::_mesh_compile_pipelines_for_surface(const SurfacePi
 								pipeline_key.color_pass_flags |= SceneShaderForwardClustered::PIPELINE_COLOR_PASS_FLAG_MOTION_VECTORS;
 							}
 
-							pipeline_key.framebuffer_format_id = _get_color_framebuffer_format_for_pipeline(buffers_color_format, buffers_can_be_storage, RD::TextureSamples(p_global.texture_samples), separate_specular, motion_vectors, view_count);
+							pipeline_key.framebuffer_format_id = _get_color_framebuffer_format_for_pipeline(buffers_color_format, buffers_can_be_storage, RD::TextureSamples(p_global.texture_samples), separate_specular, motion_vectors, view_count, false);
 							_mesh_compile_pipeline_for_surface(p_surface.shader, p_surface.mesh_surface, true, p_surface.instanced, p_source, pipeline_key, r_pipeline_pairs);
+
+							if (separate_specular) {
+								// Precompile the 4-attachment (sss_diffuse) framebuffer format variant used by diffuse-only / transparent SSSS.
+								SceneShaderForwardClustered::ShaderSpecialization prev_spec = pipeline_key.shader_specialization;
+								pipeline_key.shader_specialization.use_sss_diffuse_only = true;
+								pipeline_key.framebuffer_format_id = _get_color_framebuffer_format_for_pipeline(buffers_color_format, buffers_can_be_storage, RD::TextureSamples(p_global.texture_samples), true, motion_vectors, view_count, true);
+								_mesh_compile_pipeline_for_surface(p_surface.shader, p_surface.mesh_surface, true, p_surface.instanced, p_source, pipeline_key, r_pipeline_pairs);
+								pipeline_key.shader_specialization = prev_spec;
+							}
 						}
 					}
 				}
@@ -6148,13 +6295,19 @@ RenderForwardClustered::RenderForwardClustered() {
 		RD::get_singleton()->compute_list_end();
 	}
 
-	/* DFG LUT */
+	/* DFG LUT & Kulla-Conty R_sF1 / R_sF1_avg LUTs */
 	{
+		use_kulla_conty_ms = GLOBAL_GET("rendering/lights_and_shadows/kulla_conty_energy_compensation/enable");
+
 		Vector<String> modes;
 		modes.push_back("\n");
+		modes.push_back("\n#define MODE_KULLA_CONTY_RSF1\n");
+		modes.push_back("\n#define MODE_KULLA_CONTY_RSF1_AVG\n");
 		dfg_lut.shader.initialize(modes);
 		dfg_lut.shader_version = dfg_lut.shader.version_create();
 		dfg_lut.pipeline = RD::get_singleton()->compute_pipeline_create(dfg_lut.shader.version_get_shader(dfg_lut.shader_version, 0));
+		dfg_lut.kulla_conty_pipeline = RD::get_singleton()->compute_pipeline_create(dfg_lut.shader.version_get_shader(dfg_lut.shader_version, 1));
+		dfg_lut.kulla_conty_avg_pipeline = RD::get_singleton()->compute_pipeline_create(dfg_lut.shader.version_get_shader(dfg_lut.shader_version, 2));
 
 		RD::TextureFormat tformat;
 		tformat.format = RD::DATA_FORMAT_R16G16_SFLOAT;
@@ -6163,6 +6316,22 @@ RenderForwardClustered::RenderForwardClustered() {
 		tformat.usage_bits = RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_STORAGE_BIT;
 		tformat.texture_type = RD::TEXTURE_TYPE_2D;
 		dfg_lut.texture = RD::get_singleton()->texture_create(tformat, RD::TextureView());
+
+		RD::TextureFormat kc_format;
+		kc_format.format = RD::DATA_FORMAT_R16_SFLOAT;
+		kc_format.width = 32;
+		kc_format.height = 32;
+		kc_format.usage_bits = RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_STORAGE_BIT;
+		kc_format.texture_type = RD::TEXTURE_TYPE_2D;
+		dfg_lut.kulla_conty_texture = RD::get_singleton()->texture_create(kc_format, RD::TextureView());
+
+		RD::TextureFormat kc_avg_format;
+		kc_avg_format.format = RD::DATA_FORMAT_R16_SFLOAT;
+		kc_avg_format.width = 32;
+		kc_avg_format.height = 1;
+		kc_avg_format.usage_bits = RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_STORAGE_BIT;
+		kc_avg_format.texture_type = RD::TEXTURE_TYPE_2D;
+		dfg_lut.kulla_conty_avg_texture = RD::get_singleton()->texture_create(kc_avg_format, RD::TextureView());
 
 		RID shader = dfg_lut.shader.version_get_shader(dfg_lut.shader_version, 0);
 		ERR_FAIL_COND(shader.is_null());
@@ -6178,10 +6347,51 @@ RenderForwardClustered::RenderForwardClustered() {
 		}
 		RID uniform_set = RD::get_singleton()->uniform_set_create(uniforms, shader, 0);
 
+		RID kc_shader = dfg_lut.shader.version_get_shader(dfg_lut.shader_version, 1);
+		ERR_FAIL_COND(kc_shader.is_null());
+		Vector<RD::Uniform> kc_uniforms;
+		{
+			RD::Uniform u;
+			u.binding = 0;
+			u.uniform_type = RD::UNIFORM_TYPE_IMAGE;
+			u.append_id(dfg_lut.kulla_conty_texture);
+			kc_uniforms.push_back(u);
+		}
+		RID kc_uniform_set = RD::get_singleton()->uniform_set_create(kc_uniforms, kc_shader, 0);
+
+		RID kc_avg_shader = dfg_lut.shader.version_get_shader(dfg_lut.shader_version, 2);
+		ERR_FAIL_COND(kc_avg_shader.is_null());
+		Vector<RD::Uniform> kc_avg_uniforms;
+		{
+			RD::Uniform u;
+			u.binding = 0;
+			u.uniform_type = RD::UNIFORM_TYPE_IMAGE;
+			u.append_id(dfg_lut.kulla_conty_avg_texture);
+			kc_avg_uniforms.push_back(u);
+		}
+		{
+			RD::Uniform u;
+			u.binding = 1;
+			u.uniform_type = RD::UNIFORM_TYPE_IMAGE;
+			u.append_id(dfg_lut.kulla_conty_texture);
+			kc_avg_uniforms.push_back(u);
+		}
+		RID kc_avg_uniform_set = RD::get_singleton()->uniform_set_create(kc_avg_uniforms, kc_avg_shader, 0);
+
 		RD::ComputeListID compute_list = RD::get_singleton()->compute_list_begin();
 		RD::get_singleton()->compute_list_bind_compute_pipeline(compute_list, dfg_lut.pipeline);
 		RD::get_singleton()->compute_list_bind_uniform_set(compute_list, uniform_set, 0);
 		RD::get_singleton()->compute_list_dispatch_threads(compute_list, tformat.width, tformat.height, 1);
+
+		RD::get_singleton()->compute_list_bind_compute_pipeline(compute_list, dfg_lut.kulla_conty_pipeline);
+		RD::get_singleton()->compute_list_bind_uniform_set(compute_list, kc_uniform_set, 0);
+		RD::get_singleton()->compute_list_dispatch_threads(compute_list, kc_format.width, kc_format.height, 1);
+
+		RD::get_singleton()->compute_list_add_barrier(compute_list);
+
+		RD::get_singleton()->compute_list_bind_compute_pipeline(compute_list, dfg_lut.kulla_conty_avg_pipeline);
+		RD::get_singleton()->compute_list_bind_uniform_set(compute_list, kc_avg_uniform_set, 0);
+		RD::get_singleton()->compute_list_dispatch_threads(compute_list, kc_avg_format.width, 1, 1);
 		RD::get_singleton()->compute_list_end();
 	}
 
@@ -6190,6 +6400,7 @@ RenderForwardClustered::RenderForwardClustered() {
 
 	taa = memnew(RendererRD::TAA);
 	fsr2_effect = memnew(RendererRD::FSR2Effect);
+	checkerboard_effect = memnew(RendererRD::CheckerboardEffect);
 	ss_effects = memnew(RendererRD::SSEffects);
 	hiz_culling = memnew(RendererRD::HiZCullingRD);
 	hiz_culling->init();
@@ -6227,6 +6438,11 @@ RenderForwardClustered::~RenderForwardClustered() {
 		fsr2_effect = nullptr;
 	}
 
+	if (checkerboard_effect) {
+		memdelete(checkerboard_effect);
+		checkerboard_effect = nullptr;
+	}
+
 #ifdef METAL_MFXTEMPORAL_ENABLED
 	if (mfx_temporal_effect) {
 		memdelete(mfx_temporal_effect);
@@ -6248,6 +6464,10 @@ RenderForwardClustered::~RenderForwardClustered() {
 
 	RD::get_singleton()->free_rid(dfg_lut.pipeline);
 	RD::get_singleton()->free_rid(dfg_lut.texture);
+	RD::get_singleton()->free_rid(dfg_lut.kulla_conty_pipeline);
+	RD::get_singleton()->free_rid(dfg_lut.kulla_conty_texture);
+	RD::get_singleton()->free_rid(dfg_lut.kulla_conty_avg_pipeline);
+	RD::get_singleton()->free_rid(dfg_lut.kulla_conty_avg_texture);
 	dfg_lut.shader.version_free(dfg_lut.shader_version);
 
 	if (ltc.lut1_texture.is_valid()) {

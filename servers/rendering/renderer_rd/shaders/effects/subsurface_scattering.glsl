@@ -98,15 +98,72 @@ layout(push_constant, std430) uniform Params {
 	float scale;
 
 	float depth_scale;
-	uint pad[3];
+	float depth_rejection;
+	uint use_tile_mask;
+	uint tile_count_x;
 }
 params;
 
 layout(set = 0, binding = 0) uniform sampler2D source_image;
+
+#ifdef TILE_CLASSIFY
+
+layout(set = 1, binding = 0, std430) restrict buffer DispatchIndirect {
+	uint x;
+	uint y;
+	uint z;
+	uint pad;
+}
+dispatch_indirect;
+
+layout(set = 2, binding = 0, std430) restrict writeonly buffer ActiveTileList {
+	uint tiles[];
+}
+active_tiles;
+
+shared uint s_tile_has_sss;
+
+void main() {
+	if (gl_LocalInvocationIndex == 0u) {
+		s_tile_has_sss = 0u;
+	}
+	barrier();
+
+	ivec2 ssC = ivec2(gl_GlobalInvocationID.xy);
+	if (all(lessThan(ssC, params.screen_size))) {
+		float strength = abs(texelFetch(source_image, ssC, 0).a);
+		if (strength > 0.001) {
+			atomicOr(s_tile_has_sss, 1u);
+		}
+	}
+	barrier();
+
+	if (gl_LocalInvocationIndex == 0u && s_tile_has_sss != 0u) {
+		uint idx = atomicAdd(dispatch_indirect.x, 1u);
+		uint tile_id = gl_WorkGroupID.y * params.tile_count_x + gl_WorkGroupID.x;
+		active_tiles.tiles[idx] = tile_id;
+	}
+}
+
+#else // TILE_CLASSIFY
+
 layout(rgba16f, set = 1, binding = 0) uniform restrict writeonly image2D dest_image;
 layout(set = 2, binding = 0) uniform sampler2D source_depth;
+layout(set = 3, binding = 0, std430) restrict readonly buffer ActiveTileList {
+	uint tiles[];
+}
+active_tiles;
 
-void do_filter(inout vec3 color_accum, inout vec3 divisor, vec2 uv, vec2 step, bool p_skin) {
+float linearize_depth(float raw_depth) {
+	float depth = raw_depth * 2.0 - 1.0;
+	if (params.orthogonal) {
+		return -(depth * (params.camera_z_far - params.camera_z_near) - (params.camera_z_far + params.camera_z_near)) / 2.0;
+	} else {
+		return 2.0 * params.camera_z_near * params.camera_z_far / (params.camera_z_far + params.camera_z_near + depth * (params.camera_z_far - params.camera_z_near));
+	}
+}
+
+void do_filter(inout vec3 color_accum, inout vec3 divisor, vec2 uv, vec2 step, bool p_skin, float center_depth) {
 	// Accumulate the other samples:
 	for (int i = 1; i < kernel_size; i++) {
 		// Fetch color and depth for current sample:
@@ -117,6 +174,13 @@ void do_filter(inout vec3 color_accum, inout vec3 divisor, vec2 uv, vec2 step, b
 			break; //mix no more
 		}
 
+		float sample_depth = linearize_depth(texture(source_depth, offset).r);
+		float depth_delta = abs(sample_depth - center_depth);
+		float depth_weight = 1.0 - clamp(params.depth_rejection * depth_delta, 0.0, 1.0);
+		if (depth_weight <= 0.001) {
+			continue;
+		}
+
 		vec3 w;
 		if (p_skin) {
 			//skin
@@ -124,6 +188,7 @@ void do_filter(inout vec3 color_accum, inout vec3 divisor, vec2 uv, vec2 step, b
 		} else {
 			w = vec3(kernel[i].x);
 		}
+		w *= depth_weight;
 
 		color_accum += color.rgb * w;
 		divisor += w;
@@ -132,7 +197,14 @@ void do_filter(inout vec3 color_accum, inout vec3 divisor, vec2 uv, vec2 step, b
 
 void main() {
 	// Pixel being shaded
-	ivec2 ssC = ivec2(gl_GlobalInvocationID.xy);
+	ivec2 ssC;
+	if (params.use_tile_mask != 0u) {
+		uint tile_id = active_tiles.tiles[gl_WorkGroupID.x];
+		uvec2 tile_coord = uvec2(tile_id % params.tile_count_x, tile_id / params.tile_count_x);
+		ssC = ivec2(tile_coord * 8u + gl_LocalInvocationID.xy);
+	} else {
+		ssC = ivec2(gl_GlobalInvocationID.xy);
+	}
 
 	if (any(greaterThanEqual(ssC, params.screen_size))) { //too large, do nothing
 		return;
@@ -140,24 +212,16 @@ void main() {
 
 	vec2 uv = (vec2(ssC) + 0.5) / vec2(params.screen_size);
 
-	// Fetch color of current pixel:
-	vec4 base_color = texture(source_image, uv);
+	// Fetch color of current pixel via texelFetch to avoid bilinear alpha bleeding across boundaries:
+	vec4 base_color = texelFetch(source_image, ssC, 0);
 	float strength = abs(base_color.a);
 
 	if (strength > 0.0) {
 		vec2 dir = params.vertical ? vec2(0.0, 1.0) : vec2(1.0, 0.0);
 
 		// Fetch linear depth of current pixel:
-		float depth = texture(source_depth, uv).r * 2.0 - 1.0;
-		float depth_scale;
-
-		if (params.orthogonal) {
-			depth = -(depth * (params.camera_z_far - params.camera_z_near) - (params.camera_z_far + params.camera_z_near)) / 2.0;
-			depth_scale = params.unit_size; //remember depth is negative by default in OpenGL
-		} else {
-			depth = 2.0 * params.camera_z_near * params.camera_z_far / (params.camera_z_far + params.camera_z_near + depth * (params.camera_z_far - params.camera_z_near));
-			depth_scale = params.unit_size / depth; //remember depth is negative by default in OpenGL
-		}
+		float depth = linearize_depth(texelFetch(source_depth, ssC, 0).r);
+		float depth_scale = params.orthogonal ? params.unit_size : (params.unit_size / depth);
 
 		float scale = mix(params.scale, depth_scale, params.depth_scale);
 
@@ -179,11 +243,13 @@ void main() {
 
 		vec3 color = base_color.rgb * divisor;
 
-		do_filter(color, divisor, uv, step, skin);
-		do_filter(color, divisor, uv, -step, skin);
+		do_filter(color, divisor, uv, step, skin, depth);
+		do_filter(color, divisor, uv, -step, skin, depth);
 
 		base_color.rgb = color / divisor;
 	}
 
 	imageStore(dest_image, ssC, base_color);
 }
+
+#endif // TILE_CLASSIFY
