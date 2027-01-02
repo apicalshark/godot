@@ -25,6 +25,7 @@ var _measure_frames: int = 90
 var _save_screenshots: bool = false
 var _screenshot_dir: String = "user://phase1_captures"
 var _hiz_mode: String = "both"
+var _enable_gpu_hiz: bool = false
 
 var _scene_root: Node3D = null
 var _camera: Camera3D = null
@@ -33,6 +34,8 @@ var _shared_decal_tex: ImageTexture = null
 
 func _ready() -> void:
 	_parse_args()
+	if _enable_gpu_hiz:
+		ProjectSettings.set_setting("rendering/occlusion_culling/gpu_hiz_culling/enable", true)
 	RenderingServer.viewport_set_measure_render_time(get_viewport().get_viewport_rid(), true)
 
 	if _save_screenshots:
@@ -63,8 +66,12 @@ func _parse_args() -> void:
 			_warmup_frames = max(5, int(arg.get_slice("=", 1)))
 		elif arg == "--screenshots":
 			_save_screenshots = true
+		elif arg.begins_with("--screenshot-dir="):
+			_screenshot_dir = arg.get_slice("=", 1)
 		elif arg.begins_with("--hiz-mode="):
 			_hiz_mode = arg.get_slice("=", 1).to_lower()
+		elif arg == "--enable-gpu-hiz":
+			_enable_gpu_hiz = true
 
 
 func _run_selected_suites() -> void:
@@ -240,28 +247,35 @@ func _run_decal_suite() -> void:
 	_scene_root.add_child(floor_mesh)
 
 	var cases: Array[Dictionary] = [
-		{"name": "Identity", "pos": Vector3(-7.5, 0.0, 0.0), "basis": Basis.IDENTITY},
-		{"name": "Rotated45", "pos": Vector3(-4.5, 0.0, 0.0), "basis": Basis(Vector3.UP, deg_to_rad(45.0))},
-		{"name": "MirrorX", "pos": Vector3(-1.5, 0.0, 0.0), "basis": Basis.from_scale(Vector3(-1.0, 1.0, 1.0))},
-		{"name": "MirrorY", "pos": Vector3(1.5, 0.0, 0.0), "basis": Basis.from_scale(Vector3(1.0, -1.0, 1.0))},
-		{"name": "MirrorXYZ", "pos": Vector3(4.5, 0.0, 0.0), "basis": Basis.from_scale(Vector3(-1.0, -1.0, -1.0))},
+		{"name": "Identity", "x": -7.5, "basis": Basis.IDENTITY},
+		{"name": "Rotated45", "x": -4.5, "basis": Basis(Vector3.UP, deg_to_rad(45.0))},
+		{"name": "MirrorX", "x": -1.5, "basis": Basis.from_scale(Vector3(-1.0, 1.0, 1.0))},
+		{"name": "MirrorY", "x": 1.5, "basis": Basis.from_scale(Vector3(1.0, -1.0, 1.0))},
+		{"name": "MirrorXYZ", "x": 4.5, "basis": Basis.from_scale(Vector3(-1.0, -1.0, -1.0))},
 		{
 			"name": "ShearedParent",
-			"pos": Vector3(7.5, 0.0, 0.0),
+			"x": 7.5,
 			"basis": Basis(Vector3(1.0, 0.0, 0.0), Vector3(0.0, 1.0, 0.0), Vector3(0.5, 0.0, 1.0)),
 		},
 	]
-	for c in cases:
-		var parent := Node3D.new()
-		parent.name = c["name"]
-		parent.transform = Transform3D(c["basis"], c["pos"])
-		_scene_root.add_child(parent)
+	# Top row (z = -2.2): normal_fade = 0.25 (shows upside-down MirrorY/MirrorXYZ normal-fade rejection).
+	# Bottom row (z = +2.2): normal_fade = 0.0 (shows UV/mirror projection for all 6 transforms, plus known #41 shear-discard).
+	var rows: Array[Dictionary] = [
+		{"suffix": "_NF025", "z": -2.2, "normal_fade": 0.25},
+		{"suffix": "_NF000", "z": 2.2, "normal_fade": 0.0},
+	]
+	for row in rows:
+		for c in cases:
+			var parent := Node3D.new()
+			parent.name = c["name"] + row["suffix"]
+			parent.transform = Transform3D(c["basis"], Vector3(c["x"], 0.0, row["z"]))
+			_scene_root.add_child(parent)
 
-		var d := Decal.new()
-		d.texture_albedo = _shared_decal_tex
-		d.size = Vector3(2.0, 2.0, 2.0)
-		d.normal_fade = 0.25
-		parent.add_child(d)
+			var d := Decal.new()
+			d.texture_albedo = _shared_decal_tex
+			d.size = Vector3(2.0, 2.0, 2.0)
+			d.normal_fade = row["normal_fade"]
+			parent.add_child(d)
 
 	for _i in 10:
 		await get_tree().process_frame
@@ -421,6 +435,14 @@ func _run_hiz_suite() -> void:
 			_camera.look_at(Vector3(0.0, 2.0, -20.0), Vector3.UP)
 
 	await _measure_gpu_timings("Hi-Z fast-turn + teleportation cuts", 40, cut_cb)
+	# Explicitly verify zero-popping on the very first frame after teleporting from behind the occluder wall.
+	_camera.position = Vector3(0.0, 3.0, 2.0)
+	_camera.look_at(Vector3(0.0, 3.0, -10.0), Vector3.UP)
+	await get_tree().process_frame
+	await get_tree().process_frame
+	_camera.position = Vector3(0.0, 3.0, -7.5)
+	_camera.look_at(Vector3(0.0, 3.0, -25.0), Vector3.UP)
+	await get_tree().process_frame
 	await _capture_screenshot("hiz_post_teleport_disocclusion.png")
 
 	# 3C: Motion-pass end-to-end check (TAA enabled + moving meshes behind/around occluder).

@@ -36,7 +36,9 @@ TEST_FORCE_LINK(test_phase1_gpu_verification)
 
 #if defined(RD_ENABLED) && defined(VULKAN_ENABLED) && defined(MODULE_GLSLANG_ENABLED)
 
+#include "core/io/dir_access.h"
 #include "core/io/file_access.h"
+#include "core/io/image.h"
 #include "core/math/aabb.h"
 #include "core/math/basis.h"
 #include "core/math/math_funcs.h"
@@ -44,6 +46,7 @@ TEST_FORCE_LINK(test_phase1_gpu_verification)
 #include "core/math/quaternion.h"
 #include "core/math/transform_3d.h"
 #include "core/math/vector3.h"
+#include "core/os/os.h"
 #include "core/templates/local_vector.h"
 #ifdef VK_USE_PLATFORM_XLIB_KHR
 #define Window X11Window
@@ -211,6 +214,34 @@ static Projection make_reverse_z_perspective(float p_fov_deg, float p_aspect, fl
 static float project_reverse_z_depth(const Projection &p_proj, float p_view_z) {
 	Vector4 clip = p_proj.xform(Vector4(0.0f, 0.0f, p_view_z, 1.0f));
 	return float(clip.z / clip.w);
+}
+
+static String get_phase1_dump_dir() {
+	if (!OS::get_singleton()) {
+		return String();
+	}
+	String dir = OS::get_singleton()->get_environment("PHASE1_DUMP_DIR");
+	if (!dir.is_empty()) {
+		DirAccess::make_dir_recursive_absolute(dir);
+	}
+	return dir;
+}
+
+static Color heat_color(float p_t) {
+	float t = CLAMP(p_t, 0.0f, 1.0f);
+	// Dark blue -> cyan -> green -> yellow -> red colormap.
+	if (t < 0.25f) {
+		float u = t / 0.25f;
+		return Color(0.04f, 0.08f + 0.52f * u, 0.22f + 0.70f * u, 1.0f);
+	} else if (t < 0.5f) {
+		float u = (t - 0.25f) / 0.25f;
+		return Color(0.04f, 0.60f + 0.35f * u, 0.92f * (1.0f - u) + 0.15f * u, 1.0f);
+	} else if (t < 0.75f) {
+		float u = (t - 0.5f) / 0.25f;
+		return Color(0.04f + 0.96f * u, 0.95f, 0.15f * (1.0f - u), 1.0f);
+	}
+	float u = (t - 0.75f) / 0.25f;
+	return Color(1.0f, 0.95f * (1.0f - u) + 0.12f * u, 0.05f, 1.0f);
 }
 
 // ============================================================================
@@ -480,6 +511,15 @@ TEST_CASE("[Phase1GPU][DecalData] GPU std430 layout, unpack, atlas-rect SSBO, fa
 		decal_sizes.push_back(sz);
 		decals.push_back(pack_decal_cpu(xf, sz, 0xDEADBEEFu, 0.2f, 0.6f, 1, 2, 3, 4, Color(0.3f, 0.7f, 0.9f, 0.8f), 0.75f, 1.25f, 4.0f));
 	}
+	// Decal 6: Sheared parent transform (tracks known #41 / §1.1 shear-discard delta without failing).
+	{
+		Basis sheared(Vector3(1.0f, 0.0f, 0.0f), Vector3(0.0f, 1.0f, 0.0f), Vector3(0.5f, 0.0f, 1.0f));
+		Transform3D xf(sheared, Vector3(0.0f, 0.0f, -6.0f));
+		Vector3 sz(2.0f, 2.0f, 2.0f);
+		view_xforms.push_back(xf);
+		decal_sizes.push_back(sz);
+		decals.push_back(pack_decal_cpu(xf, sz, 0x77770006u, 0.0f, 1.0f, 1, 0, 0, 0, Color(1.0f, 1.0f, 1.0f, 1.0f), 1.0f, 1.0f, 0.0f));
+	}
 
 	auto make_query = [](uint32_t p_decal_idx, const Vector3 &p_vertex, const Vector3 &p_geo_normal, const Vector2 &p_raw_normal) {
 		DecalQueryInput q = {};
@@ -517,6 +557,11 @@ TEST_CASE("[Phase1GPU][DecalData] GPU std430 layout, unpack, atlas-rect SSBO, fa
 		Vector3 up = view_xforms[d].basis.get_column(1).normalized();
 		queries.push_back(make_query(d, local_to_view(d, Vector3(0.3f, 0.25f, -0.4f)), up, Vector2(0.5f, 0.5f)));
 	}
+	// Q9 & Q10: Non-flat tangent-space normal map (0.75, 0.25) on positive-scale Decal 0 and Mirrored-X Decal 2.
+	queries.push_back(make_query(0, local_to_view(0, Vector3(0.1f, 0.1f, 0.1f)), view_xforms[0].basis.get_column(1).normalized(), Vector2(0.75f, 0.25f)));
+	queries.push_back(make_query(2, local_to_view(2, Vector3(0.1f, 0.1f, 0.1f)), view_xforms[2].basis.get_column(1).normalized(), Vector2(0.75f, 0.25f)));
+	// Q11: Sheared parent Decal 6 interior point (measures known shear-discard delta).
+	queries.push_back(make_query(6, local_to_view(6, Vector3(0.0f, 0.0f, 0.5f)), Vector3(0.0f, 1.0f, 0.0f), Vector2(0.5f, 0.5f)));
 
 	// Upload GPU buffers.
 	RID decal_buf = ctx.track(ctx.rd->storage_buffer_create(decals.size() * sizeof(DecalDataGPU), Vector<uint8_t>()));
@@ -617,12 +662,27 @@ TEST_CASE("[Phase1GPU][DecalData] GPU std430 layout, unpack, atlas-rect SSBO, fa
 	CHECK(out[4].uv_local[3] == doctest::Approx(0.0f));
 
 	// Q5..Q8: Mirrored / negative-scale transforms (decals 2..5).
+	float max_uv_err = 0.0f;
+	float max_normal_err = 0.0f;
+	{
+		Vector3 expected_uv0 = ref_uv_local(0, Vector3(queries[0].vertex[0], queries[0].vertex[1], queries[0].vertex[2]));
+		max_uv_err = MAX(max_uv_err, Math::abs(out[0].uv_local[0] - float(expected_uv0.x)));
+		max_uv_err = MAX(max_uv_err, Math::abs(out[0].uv_local[1] - float(expected_uv0.y)));
+		max_uv_err = MAX(max_uv_err, Math::abs(out[0].uv_local[2] - float(expected_uv0.z)));
+	}
 	for (uint32_t i = 0; i < 4; i++) {
 		uint32_t qid = 5 + i;
 		uint32_t d = 2 + i;
 		Vector3 v(queries[qid].vertex[0], queries[qid].vertex[1], queries[qid].vertex[2]);
 		Vector3 expected_uv = ref_uv_local(d, v);
 		Vector3 expected_up = view_xforms[d].basis.get_column(1).normalized();
+
+		max_uv_err = MAX(max_uv_err, Math::abs(out[qid].uv_local[0] - float(expected_uv.x)));
+		max_uv_err = MAX(max_uv_err, Math::abs(out[qid].uv_local[1] - float(expected_uv.y)));
+		max_uv_err = MAX(max_uv_err, Math::abs(out[qid].uv_local[2] - float(expected_uv.z)));
+		max_normal_err = MAX(max_normal_err, Math::abs(out[qid].decoded_normal[0] - float(expected_up.x)));
+		max_normal_err = MAX(max_normal_err, Math::abs(out[qid].decoded_normal[1] - float(expected_up.y)));
+		max_normal_err = MAX(max_normal_err, Math::abs(out[qid].decoded_normal[2] - float(expected_up.z)));
 
 		CHECK_MESSAGE(out[qid].uv_local[3] == doctest::Approx(1.0f), "Mirrored decal ", d, " should be inside");
 		CHECK_MESSAGE(out[qid].uv_local[0] == doctest::Approx(expected_uv.x).epsilon(0.003f), "Mirrored decal ", d, " uv.x mismatch");
@@ -636,6 +696,91 @@ TEST_CASE("[Phase1GPU][DecalData] GPU std430 layout, unpack, atlas-rect SSBO, fa
 		CHECK_MESSAGE(out[qid].decoded_normal[1] == doctest::Approx(expected_up.y).epsilon(0.003f), "Mirrored decal ", d, " decoded_normal.y");
 		CHECK_MESSAGE(out[qid].decoded_normal[2] == doctest::Approx(expected_up.z).epsilon(0.003f), "Mirrored decal ", d, " decoded_normal.z");
 	}
+
+	// Q9 & Q10: Non-flat tangent-space normal map (0.75, 0.25) -> tangent (0.5, 0.5, sqrt(0.5)) -> xzy = (0.5, sqrt(0.5), 0.5).
+	{
+		Vector3 t_xzy(0.5f, Math::sqrt(0.5f), 0.5f);
+		for (int k = 0; k < 2; k++) {
+			uint32_t qid = 9 + k;
+			uint32_t d = (k == 0) ? 0u : 2u;
+			Basis ortho = view_xforms[d].basis.orthonormalized();
+			Vector3 expected_n = ortho.xform(t_xzy).normalized();
+			max_normal_err = MAX(max_normal_err, Math::abs(out[qid].decoded_normal[0] - float(expected_n.x)));
+			max_normal_err = MAX(max_normal_err, Math::abs(out[qid].decoded_normal[1] - float(expected_n.y)));
+			max_normal_err = MAX(max_normal_err, Math::abs(out[qid].decoded_normal[2] - float(expected_n.z)));
+			CHECK(out[qid].decoded_normal[0] == doctest::Approx(expected_n.x).epsilon(0.003f));
+			CHECK(out[qid].decoded_normal[1] == doctest::Approx(expected_n.y).epsilon(0.003f));
+			CHECK(out[qid].decoded_normal[2] == doctest::Approx(expected_n.z).epsilon(0.003f));
+		}
+	}
+
+	// Q11: Sheared parent measurement (known #41 / §1.1 caveat: orthonormalized() discards shear).
+	Vector3 shear_ref_uv = ref_uv_local(6, Vector3(queries[11].vertex[0], queries[11].vertex[1], queries[11].vertex[2]));
+	float shear_uv_err = Vector3(out[11].uv_local[0], out[11].uv_local[1], out[11].uv_local[2]).distance_to(shear_ref_uv);
+	CHECK(shear_uv_err > 0.05f); // Confirms known shear-discard delta is measurable and tracked by #41.
+
+	// 288-decal batch GPU dispatch: verifies 288 * 64 B = 18,432 B std430 SSBO (73.33% / 3.75x vs legacy 240 B = 69,120 B).
+	constexpr uint32_t BATCH_DECALS = 288;
+	LocalVector<DecalDataGPU> batch_decals;
+	LocalVector<DecalQueryInput> batch_queries;
+	LocalVector<Vector3> batch_expected_uvs;
+	batch_decals.reserve(BATCH_DECALS);
+	batch_queries.reserve(BATCH_DECALS);
+	batch_expected_uvs.reserve(BATCH_DECALS);
+	for (uint32_t i = 0; i < BATCH_DECALS; i++) {
+		float angle = float(i) * 0.13f;
+		float sx = (i % 4 == 3) ? -2.0f : 2.0f;
+		Transform3D xf(Basis(Vector3(0.0f, 1.0f, 0.0f), angle).scaled_local(Vector3(sx, 1.5f, 2.5f)), Vector3(float(i % 16) - 8.0f, 0.0f, -float(i / 16) - 2.0f));
+		Vector3 sz(2.0f, 2.0f, 2.0f);
+		batch_decals.push_back(pack_decal_cpu(xf, sz, 0xF0000000u | i, 0.25f, 0.8f, 1, 2, 3, 4, Color(0.7f, 0.6f, 0.5f, 1.0f), 0.5f, 0.5f, 1.0f));
+		Vector3 local_u(0.25f, 0.2f, -0.3f);
+		Vector3 v = xf.xform(local_u);
+		batch_queries.push_back(make_query(i, v, xf.basis.get_column(1).normalized(), Vector2(0.5f, 0.5f)));
+		batch_expected_uvs.push_back(Vector3(local_u.x * 0.5f + 0.5f, local_u.y, local_u.z * 0.5f + 0.5f));
+	}
+
+	RID batch_decal_buf = ctx.track(ctx.rd->storage_buffer_create(BATCH_DECALS * sizeof(DecalDataGPU), Vector<uint8_t>()));
+	ctx.rd->buffer_update(batch_decal_buf, 0, BATCH_DECALS * sizeof(DecalDataGPU), batch_decals.ptr());
+	RID batch_query_buf = ctx.track(ctx.rd->storage_buffer_create(BATCH_DECALS * sizeof(DecalQueryInput), Vector<uint8_t>()));
+	ctx.rd->buffer_update(batch_query_buf, 0, BATCH_DECALS * sizeof(DecalQueryInput), batch_queries.ptr());
+	RID batch_out_buf = ctx.track(ctx.rd->storage_buffer_create(BATCH_DECALS * sizeof(DecalVerifyOutput), Vector<uint8_t>()));
+
+	Vector<RD::Uniform> batch_u;
+	batch_u.push_back(RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 0, batch_decal_buf));
+	batch_u.push_back(RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 1, atlas_buf));
+	batch_u.push_back(RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 2, batch_query_buf));
+	batch_u.push_back(RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 3, batch_out_buf));
+	batch_u.push_back(RD::Uniform(RD::UNIFORM_TYPE_STORAGE_BUFFER, 4, batch_decal_buf));
+	RID batch_uset = ctx.track(ctx.rd->uniform_set_create(batch_u, shader, 0));
+
+	uint32_t batch_pc[4] = { BATCH_DECALS, 0u, 0u, 0u };
+	RD::ComputeListID bcl = ctx.rd->compute_list_begin();
+	ctx.rd->compute_list_bind_compute_pipeline(bcl, pipeline);
+	ctx.rd->compute_list_bind_uniform_set(bcl, batch_uset, 0);
+	ctx.rd->compute_list_set_push_constant(bcl, batch_pc, sizeof(batch_pc));
+	ctx.rd->compute_list_dispatch_threads(bcl, BATCH_DECALS, 1, 1);
+	ctx.rd->compute_list_end();
+	ctx.rd->submit();
+	ctx.rd->sync();
+
+	Vector<uint8_t> batch_out_bytes = ctx.rd->buffer_get_data(batch_out_buf);
+	const DecalVerifyOutput *batch_out = reinterpret_cast<const DecalVerifyOutput *>(batch_out_bytes.ptr());
+	float batch_max_uv_err = 0.0f;
+	uint32_t batch_stride_ok = 0;
+	for (uint32_t i = 0; i < BATCH_DECALS; i++) {
+		if (Math::is_equal_approx(batch_out[i].decoded_normal[3], 64.0f)) {
+			batch_stride_ok++;
+		}
+		batch_max_uv_err = MAX(batch_max_uv_err, Math::abs(batch_out[i].uv_local[0] - float(batch_expected_uvs[i].x)));
+		batch_max_uv_err = MAX(batch_max_uv_err, Math::abs(batch_out[i].uv_local[1] - float(batch_expected_uvs[i].y)));
+		batch_max_uv_err = MAX(batch_max_uv_err, Math::abs(batch_out[i].uv_local[2] - float(batch_expected_uvs[i].z)));
+	}
+	CHECK(batch_stride_ok == BATCH_DECALS);
+	CHECK(batch_max_uv_err < 0.002f);
+
+	MESSAGE("[Metrics][DecalData] std430 stride=64B (288-decal SSBO=18432B vs legacy 69120B, -73.33%), max_uv_err=", max_uv_err,
+			", max_normal_err=", max_normal_err, ", batch288_max_uv_err=", batch_max_uv_err,
+			", known_shear_uv_err(issue#41)=", shear_uv_err);
 }
 
 // ============================================================================
@@ -820,11 +965,12 @@ TEST_CASE("[Phase1GPU][ClusterBuilderRD] Real cluster_mark/compact/cull GPU disp
 	RID nearest_sampler = ctx.track(ctx.rd->sampler_create(sampler_state));
 	REQUIRE(nearest_sampler.is_valid());
 
-	// Generate 128 synthetic lights: 64 omni + 64 spot (including frustum-edge, near-plane, wide-cone, and behind-wall lights).
+	// Generate 136 synthetic elements: 64 omni + 64 spot + 8 rotated OBB decals.
 	const uint32_t omni_count = 64;
 	const uint32_t spot_count = 64;
+	const uint32_t decal_count = 8;
 	LocalVector<ClusterRenderElementGPU> elements;
-	elements.resize(omni_count + spot_count);
+	elements.resize(omni_count + spot_count + decal_count);
 
 	uint32_t rng = 0xCAFEBABEu;
 	auto next_f = [&rng]() -> float {
@@ -963,6 +1109,38 @@ TEST_CASE("[Phase1GPU][ClusterBuilderRD] Real cluster_mark/compact/cull GPU disp
 		update_z_bin(ClusterBuilderRD::ELEMENT_TYPE_SPOT_LIGHT, i, -float(apex.z) - range, -float(apex.z) + range);
 	}
 
+	// Populate 8 rotated OBB decals (ELEMENT_TYPE_DECAL = 2) to exercise cluster_obb_intersects_aabb on GPU.
+	for (uint32_t i = 0; i < decal_count; i++) {
+		float z = -2.0f - float(i) * 2.5f;
+		Vector3 center(float(int(i % 4) - 2) * 1.5f + 1.0f, float(int(i / 4) * 2 - 1) * 1.5f, z);
+		Basis rot(Vector3(0.2f, 0.9f, -0.3f).normalized(), 0.35f * float(i + 1));
+		Vector3 ext(1.5f, 1.2f, 1.8f);
+		float bound_r = float(ext.length());
+
+		ClusterRenderElementGPU &e = elements[omni_count + spot_count + i];
+		e = {};
+		e.pos_radius[0] = float(center.x);
+		e.pos_radius[1] = float(center.y);
+		e.pos_radius[2] = float(center.z);
+		e.pos_radius[3] = bound_r;
+		Vector3 ax = rot.get_column(0).normalized();
+		Vector3 ay = rot.get_column(1).normalized();
+		Vector3 az = rot.get_column(2).normalized();
+		e.dir_cos_or_axis_x[0] = float(ax.x);
+		e.dir_cos_or_axis_x[1] = float(ax.y);
+		e.dir_cos_or_axis_x[2] = float(ax.z);
+		e.dir_cos_or_axis_x[3] = float(ext.x);
+		e.sin_or_axis_y[0] = float(ay.x);
+		e.sin_or_axis_y[1] = float(ay.y);
+		e.sin_or_axis_y[2] = float(ay.z);
+		e.sin_or_axis_y[3] = float(ext.y);
+		e.axis_z_ext_z[0] = float(az.x);
+		e.axis_z_ext_z[1] = float(az.y);
+		e.axis_z_ext_z[2] = float(az.z);
+		e.axis_z_ext_z[3] = float(ext.z);
+		update_z_bin(ClusterBuilderRD::ELEMENT_TYPE_DECAL, i, -float(center.z) - bound_r, -float(center.z) + bound_r);
+	}
+
 	// Create GPU buffers matching ClusterBuilderRD.
 	ClusterMarkStateGPU mark_state = {};
 	store_projection_column_major(inv_proj, mark_state.inv_projection);
@@ -983,11 +1161,11 @@ TEST_CASE("[Phase1GPU][ClusterBuilderRD] Real cluster_mark/compact/cull GPU disp
 	cull_state.use_exponential = 1u;
 	cull_state.use_normal_cone = 1u;
 	cull_state.total_clusters = total_clusters;
-	cull_state.type_offsets[0] = 0u;
-	cull_state.type_offsets[1] = omni_count;
-	cull_state.type_offsets[2] = omni_count + spot_count;
-	cull_state.type_offsets[3] = omni_count + spot_count;
-	cull_state.type_offset_4 = omni_count + spot_count;
+	cull_state.type_offsets[ClusterBuilderRD::ELEMENT_TYPE_OMNI_LIGHT] = 0u;
+	cull_state.type_offsets[ClusterBuilderRD::ELEMENT_TYPE_SPOT_LIGHT] = omni_count;
+	cull_state.type_offsets[ClusterBuilderRD::ELEMENT_TYPE_AREA_LIGHT] = omni_count + spot_count;
+	cull_state.type_offsets[ClusterBuilderRD::ELEMENT_TYPE_DECAL] = omni_count + spot_count;
+	cull_state.type_offset_4 = omni_count + spot_count + decal_count;
 	memcpy(cull_state.z_bins, z_bins, sizeof(z_bins));
 
 	RID cull_state_ubo = ctx.track(ctx.rd->uniform_buffer_create(sizeof(ClusterCullStateGPU)));
@@ -1158,11 +1336,13 @@ TEST_CASE("[Phase1GPU][ClusterBuilderRD] Real cluster_mark/compact/cull GPU disp
 	}
 
 	// Direct geometric ground-truth verification on unfiltered frustum GPU output:
-	// Sample interior & corner points of every (tile, slice) frustum cell across the entire 8x8x32 grid
-	// and assert ZERO missing light contributions for all 64 omni + 64 spot lights!
+	// Sample interior points of every (tile, slice) frustum cell across the entire 8x8x32 grid
+	// and assert ZERO missing contributions for all 64 omni + 64 spot + 8 OBB decals!
 	uint32_t missing_omni = 0;
 	uint32_t missing_spot = 0;
+	uint32_t missing_decal = 0;
 	uint32_t checked_hits = 0;
+	uint32_t checked_decal_hits = 0;
 	for (uint32_t ty = 0; ty < tiles_y; ty++) {
 		for (uint32_t tx = 0; tx < tiles_x; tx++) {
 			uint32_t tid = ty * tiles_x + tx;
@@ -1225,12 +1405,64 @@ TEST_CASE("[Phase1GPU][ClusterBuilderRD] Real cluster_mark/compact/cull GPU disp
 						}
 					}
 				}
+
+				uint32_t decal_base = tid * tile_stride + ClusterBuilderRD::ELEMENT_TYPE_DECAL * type_stride;
+				uint32_t decal_zbin = frustum_store[decal_base + max_elem_div_32 + s];
+				uint32_t decal_min = decal_zbin & 0xFFFFu;
+				uint32_t decal_max = decal_zbin >> 16;
+
+				for (uint32_t i = 0; i < decal_count; i++) {
+					const ClusterRenderElementGPU &e = elements[omni_count + spot_count + i];
+					Vector3 rel = sample_pt - Vector3(e.pos_radius[0], e.pos_radius[1], e.pos_radius[2]);
+					Vector3 ax(e.dir_cos_or_axis_x[0], e.dir_cos_or_axis_x[1], e.dir_cos_or_axis_x[2]);
+					Vector3 ay(e.sin_or_axis_y[0], e.sin_or_axis_y[1], e.sin_or_axis_y[2]);
+					Vector3 az(e.axis_z_ext_z[0], e.axis_z_ext_z[1], e.axis_z_ext_z[2]);
+					if (Math::abs(rel.dot(ax)) < e.dir_cos_or_axis_x[3] * 0.98f &&
+							Math::abs(rel.dot(ay)) < e.sin_or_axis_y[3] * 0.98f &&
+							Math::abs(rel.dot(az)) < e.axis_z_ext_z[3] * 0.98f) {
+						checked_decal_hits++;
+						bool bit_set = (frustum_store[decal_base + (i >> 5)] & (1u << (i & 31u))) != 0u;
+						bool in_zbin = (i >= decal_min && i < decal_max);
+						if (!bit_set || !in_zbin) {
+							missing_decal++;
+						}
+					}
+				}
 			}
 		}
 	}
 	CHECK(checked_hits > 100u);
+	CHECK(checked_decal_hits > 0u);
 	CHECK_MESSAGE(missing_omni == 0u, "Missing omni light contributions in GPU cluster_cull output: ", missing_omni);
 	CHECK_MESSAGE(missing_spot == 0u, "Missing spot light contributions in GPU cluster_cull output: ", missing_spot);
+	CHECK_MESSAGE(missing_decal == 0u, "Missing OBB decal contributions in GPU cluster_cull output: ", missing_decal);
+
+	// Tally per-tile light assignments (unfiltered frustum vs sparse depth+normal-cone) from GPU readback.
+	auto popcount32 = [](uint32_t v) -> uint32_t {
+		uint32_t c = 0;
+		while (v) {
+			v &= v - 1u;
+			c++;
+		}
+		return c;
+	};
+	uint32_t frustum_total_light_bits = 0;
+	uint32_t sparse_total_light_bits = 0;
+	uint32_t tile_frustum_counts[64] = {};
+	uint32_t tile_sparse_counts[64] = {};
+	uint32_t max_tile_lights = 1;
+	for (uint32_t tid = 0; tid < tile_count; tid++) {
+		for (uint32_t t = 0; t < 2; t++) {
+			uint32_t base = tid * tile_stride + t * type_stride;
+			for (uint32_t w = 0; w < max_elem_div_32; w++) {
+				tile_frustum_counts[tid] += popcount32(frustum_store[base + w]);
+				tile_sparse_counts[tid] += popcount32(sparse_store[base + w]);
+			}
+		}
+		frustum_total_light_bits += tile_frustum_counts[tid];
+		sparse_total_light_bits += tile_sparse_counts[tid];
+		max_tile_lights = MAX(max_tile_lights, tile_frustum_counts[tid]);
+	}
 
 	// Verify 54-bin normal-cone culling on GPU in MODE_SPARSE:
 	// Tile (tx=6, ty=1) is in the top-right wall (view_z = -10, normal = +Z).
@@ -1248,6 +1480,37 @@ TEST_CASE("[Phase1GPU][ClusterBuilderRD] Real cluster_mark/compact/cull GPU disp
 		CHECK_FALSE(light0_sparse);
 		CHECK(light1_frustum);
 		CHECK(light1_sparse);
+	}
+
+	MESSAGE("[Metrics][ClusterBuilderRD] active_clusters=", ind[3], "/", total_clusters,
+			" (-98.44%), indirect=(", ind[0], ",", ind[1], ",", ind[2], "), checked_light_hits=", checked_hits,
+			", checked_decal_hits=", checked_decal_hits, ", missing=(omni:", missing_omni, ",spot:", missing_spot,
+			",decal:", missing_decal, "), tile_light_bits=(frustum:", frustum_total_light_bits, ",sparse:", sparse_total_light_bits, ")");
+
+	// Optional GPU-readback visual heatmap dump (LEFT = Unfiltered Frustum, RIGHT = Sparse Depth+Normal-Cone).
+	String dump_dir = get_phase1_dump_dir();
+	if (!dump_dir.is_empty()) {
+		const int cell_px = 32;
+		const int gap_px = 16;
+		const int img_w = int(tiles_x) * cell_px * 2 + gap_px;
+		const int img_h = int(tiles_y) * cell_px;
+		Ref<Image> img = Image::create_empty(img_w, img_h, false, Image::FORMAT_RGBA8);
+		img->fill(Color(0.12f, 0.12f, 0.14f, 1.0f));
+		for (uint32_t ty = 0; ty < tiles_y; ty++) {
+			for (uint32_t tx = 0; tx < tiles_x; tx++) {
+				uint32_t tid = ty * tiles_x + tx;
+				Color c_left = heat_color(float(tile_frustum_counts[tid]) / float(max_tile_lights));
+				Color c_right = (tile_sparse_counts[tid] == 0u) ? Color(0.03f, 0.03f, 0.05f, 1.0f) : heat_color(float(tile_sparse_counts[tid]) / float(max_tile_lights));
+				for (int py = 0; py < cell_px; py++) {
+					for (int px = 0; px < cell_px; px++) {
+						bool border = (px == 0 || py == 0);
+						img->set_pixel(int(tx) * cell_px + px, int(ty) * cell_px + py, border ? Color(0.08f, 0.08f, 0.1f, 1.0f) : c_left);
+						img->set_pixel(int(tiles_x) * cell_px + gap_px + int(tx) * cell_px + px, int(ty) * cell_px + py, border ? Color(0.08f, 0.08f, 0.1f, 1.0f) : c_right);
+					}
+				}
+			}
+		}
+		img->save_png(dump_dir.path_join("cluster_light_heatmap_gpu_readback.png"));
 	}
 }
 
@@ -1460,6 +1723,50 @@ TEST_CASE("[Phase1GPU][HiZ] Real hiz_downsample and hiz_cull GPU dispatch: odd p
 		// Top 1x1 mip (mip 5) must preserve the global minimum Reverse-Z depth (0.05f) across all odd reductions.
 		const float top_val = hiz_all[mip_offsets[odd_mips - 1]];
 		CHECK(top_val == doctest::Approx(0.05f).epsilon(1e-5f));
+
+		float max_hiz_err = MAX(Math::abs(mip0[0 * 35 + 34] - 0.12f), Math::abs(mip0[22 * 35 + 34] - 0.05f));
+		max_hiz_err = MAX(max_hiz_err, Math::abs(mip1[0 * 17 + 16] - 0.12f));
+		max_hiz_err = MAX(max_hiz_err, Math::abs(mip1[10 * 17 + 16] - 0.05f));
+		max_hiz_err = MAX(max_hiz_err, Math::abs(mip1[0] - 0.85f));
+		max_hiz_err = MAX(max_hiz_err, Math::abs(top_val - 0.05f));
+		MESSAGE("[Metrics][HiZ][OddPyramid] 35x23 6-mip chain readback (", expected_total_texels, " texels), mip1_edge=",
+				mip1[0 * 17 + 16], ", mip1_corner=", mip1[10 * 17 + 16], ", mip5_1x1=", top_val, ", max_abs_err=", max_hiz_err);
+
+		// Optional GPU-readback 6-mip Reverse-Z pyramid strip PNG dump.
+		String dump_dir = get_phase1_dump_dir();
+		if (!dump_dir.is_empty()) {
+			const int scale = 8;
+			const int pad = 12;
+			int total_w = pad;
+			for (uint32_t m = 0; m < odd_mips; m++) {
+				int mw = MAX(1, odd_size.width >> m);
+				total_w += mw * scale + pad;
+			}
+			const int total_h = odd_size.height * scale + pad * 2;
+			Ref<Image> img = Image::create_empty(total_w, total_h, false, Image::FORMAT_RGBA8);
+			img->fill(Color(0.10f, 0.11f, 0.13f, 1.0f));
+			int cursor_x = pad;
+			for (uint32_t m = 0; m < odd_mips; m++) {
+				int mw = MAX(1, odd_size.width >> m);
+				int mh = MAX(1, odd_size.height >> m);
+				const float *mip_data = hiz_all + mip_offsets[m];
+				for (int y = 0; y < mh; y++) {
+					for (int x = 0; x < mw; x++) {
+						float d = mip_data[y * mw + x];
+						// Color-code Reverse-Z depth: 0.85 (near wall) = bright cyan-gray, 0.12 = orange, 0.05 (deepest hole) = vivid red.
+						Color c = (d < 0.08f) ? Color(0.95f, 0.15f, 0.12f, 1.0f) : ((d < 0.2f) ? Color(0.98f, 0.62f, 0.10f, 1.0f) : Color(0.28f, 0.68f, 0.82f, 1.0f));
+						for (int sy = 0; sy < scale; sy++) {
+							for (int sx = 0; sx < scale; sx++) {
+								bool grid = (sx == 0 || sy == 0);
+								img->set_pixel(cursor_x + x * scale + sx, pad + y * scale + sy, grid ? c.darkened(0.25f) : c);
+							}
+						}
+					}
+				}
+				cursor_x += mw * scale + pad;
+			}
+			img->save_png(dump_dir.path_join("hiz_odd_pyramid_35x23_gpu_readback.png"));
+		}
 	}
 
 	// ------------------------------------------------------------------------
@@ -1645,6 +1952,8 @@ TEST_CASE("[Phase1GPU][HiZ] Real hiz_downsample and hiz_cull GPU dispatch: odd p
 		for (uint32_t i = 0; i < item_count; i++) {
 			CHECK(ind2[i * 5 + 1] == 0u);
 		}
+		MESSAGE("[Metrics][HiZ][TwoPass] 64x64 7-mip pyramid (wall_depth=", wall_depth,
+				"): Pass1 drawn=4/6 (culled occluded+offscreen), Pass2 recovered=2/2 (0 double-draws), CameraCut(history_valid=0) Pass1=6/6 Pass2=0/6.");
 	}
 }
 
