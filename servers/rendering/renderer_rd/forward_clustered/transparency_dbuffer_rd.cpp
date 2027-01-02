@@ -167,12 +167,23 @@ bool TransparencyDBufferRD::should_route_to_reduced_res_vfx(ReducedVfxMode p_mod
 	return true;
 }
 
-bool TransparencyDBufferRD::can_activate_dbuffer_decals(bool p_setting_enabled, bool p_depth_prepass, bool p_partial_prepass, bool p_has_decals, bool p_decals_compatible, bool p_is_multiview, bool p_is_reflection_probe, bool p_has_rb_data) {
+bool TransparencyDBufferRD::can_activate_dbuffer_decals(bool p_setting_enabled, bool p_depth_prepass, bool p_partial_prepass, bool p_has_decals, bool p_decals_compatible, bool p_is_multiview, bool p_is_reflection_probe, bool p_has_rb_data, bool p_has_render_region) {
 	// Strict guardrails: D-Buffer decals activate ONLY when a full depth prepass is already enabled
-	// (never with partial or disabled prepass), in mono viewports (multiview falls back to inline
-	// clustered decals), and only when all active decals are D-Buffer compatible (no emissive decals
-	// and no non-default per-layer cull_mask).
-	return p_setting_enabled && p_depth_prepass && !p_partial_prepass && p_has_decals && p_decals_compatible && !p_is_multiview && !p_is_reflection_probe && p_has_rb_data;
+	// (never with partial or disabled prepass), in mono full-viewport renders (multiview and sub-rect
+	// render_region fall back to inline clustered decals), and only when all active decals are D-Buffer
+	// compatible (no emissive decals and no non-default per-layer cull_mask).
+	return p_setting_enabled && p_depth_prepass && !p_partial_prepass && p_has_decals && p_decals_compatible && !p_is_multiview && !p_is_reflection_probe && p_has_rb_data && !p_has_render_region;
+}
+
+bool TransparencyDBufferRD::can_use_normal_cone_culling_with_decals(bool p_has_decals, bool p_using_dbuffer_decals, bool p_has_normal_decals) {
+	// _pre_opaque_render builds 54-bin normal cones from pre-decal depth/normal prepass before
+	// D-Buffer decals are projected and blended. Only allow normal-cone culling with D-Buffer decals
+	// when no visible decal modifies surface normals.
+	return !p_has_decals || (p_using_dbuffer_decals && !p_has_normal_decals);
+}
+
+bool TransparencyDBufferRD::can_dispatch_dbuffer_decals(bool p_using_dbuffer_decals, bool p_has_valid_cluster_buffer) {
+	return p_using_dbuffer_decals && p_has_valid_cluster_buffer;
 }
 
 void TransparencyDBufferRD::init() {

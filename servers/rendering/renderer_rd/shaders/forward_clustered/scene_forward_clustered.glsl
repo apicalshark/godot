@@ -3398,14 +3398,19 @@ void fragment_shader(in SceneData scene_data) {
 	float wboit_weight = wboit_alpha * clamp(10.0 / (1e-5 + wboit_z2 + wboit_z6), 1e-2, 256.0);
 
 #if defined(PREMUL_ALPHA_USED) && !defined(MODE_RENDER_DEPTH)
-	vec3 wboit_premul = wboit_rgb * premul_alpha * wboit_alpha;
+	float wboit_premul_alpha = premul_alpha;
+	if (isnan(wboit_premul_alpha) || isinf(wboit_premul_alpha)) {
+		wboit_premul_alpha = 0.0;
+	}
+	wboit_premul_alpha = max(wboit_premul_alpha, 0.0);
+	vec3 wboit_premul = wboit_rgb * wboit_premul_alpha * wboit_alpha;
 #else
 	vec3 wboit_premul = wboit_rgb * wboit_alpha;
 #endif //PREMUL_ALPHA_USED
 
 	vec4 wboit_raw_accum = vec4(wboit_premul * wboit_weight, wboit_alpha * wboit_weight);
 	float wboit_max_comp = max(max(wboit_raw_accum.r, wboit_raw_accum.g), max(wboit_raw_accum.b, wboit_raw_accum.a));
-	float wboit_scale = (wboit_max_comp > 16384.0) ? (16384.0 / wboit_max_comp) : 1.0;
+	float wboit_scale = (wboit_max_comp > 1024.0) ? (1024.0 / wboit_max_comp) : 1.0;
 	wboit_accum = max(wboit_raw_accum * wboit_scale, vec4(0.0));
 	wboit_revealage = wboit_alpha;
 #else //MODE_WBOIT

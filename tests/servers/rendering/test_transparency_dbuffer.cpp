@@ -114,6 +114,31 @@ TEST_CASE("[TransparencyDBuffer] WBOIT weight clamping and FP16 overflow safety 
 	CHECK(Math::is_equal_approx(hdr_resolved.g / hdr_resolved.b, 4.0f, 1e-3f));
 	// Transparent background (alpha == 0): Porter-Duff Over preserves alpha = 1.0 - revealage = 0.8.
 	CHECK(Math::is_equal_approx(hdr_resolved.a, 0.8f, 1e-4f));
+
+	// Regression test (IMPORTANT #4): 60 stacked extreme-HDR (1000, 200, 50, 0.8) layers must NOT
+	// overflow RGBA16F (65504) and must preserve exact 20:4:1 HDR chromaticity (no black silhouette).
+	CHECK(TransparencyDBufferRD::WBOIT_MAX_ACCUM_PER_FRAG == 1024.0f);
+	Vector4 extreme_total(0.0f, 0.0f, 0.0f, 0.0f);
+	float extreme_rev = 1.0f;
+	for (int i = 0; i < 60; i++) {
+		Vector4 fa;
+		float fr = 0.0f;
+		TransparencyDBufferRD::compute_wboit_fragment(Color(1000.0f, 200.0f, 50.0f, 0.8f), 0.1f, fa, fr);
+		CHECK(fa.x <= TransparencyDBufferRD::WBOIT_MAX_ACCUM_PER_FRAG + 1e-3f);
+		extreme_total += fa;
+		extreme_rev *= (1.0f - fr);
+	}
+	CHECK(extreme_total.x < TransparencyDBufferRD::FP16_MAX_FINITE);
+	CHECK(extreme_total.y < TransparencyDBufferRD::FP16_MAX_FINITE);
+	CHECK(extreme_total.z < TransparencyDBufferRD::FP16_MAX_FINITE);
+	CHECK(extreme_total.w < TransparencyDBufferRD::FP16_MAX_FINITE);
+	Color extreme_resolved = TransparencyDBufferRD::resolve_wboit_pixel(extreme_total, extreme_rev, Color(0.0f, 0.0f, 0.0f, 1.0f));
+	CHECK(Math::is_finite(extreme_resolved.r));
+	CHECK(Math::is_finite(extreme_resolved.g));
+	CHECK(Math::is_finite(extreme_resolved.b));
+	CHECK(extreme_resolved.r > 0.0f);
+	CHECK(Math::is_equal_approx(extreme_resolved.r / extreme_resolved.g, 5.0f, 1e-3f));
+	CHECK(Math::is_equal_approx(extreme_resolved.g / extreme_resolved.b, 4.0f, 1e-3f));
 }
 
 TEST_CASE("[TransparencyDBuffer] WBOIT is order-independent across arbitrary layer permutations") {
@@ -314,6 +339,22 @@ TEST_CASE("[TransparencyDBuffer] Prepass-gated D-Buffer decal activation guardra
 	// Must NOT activate for reflection probes or missing render buffer data.
 	CHECK_FALSE(TransparencyDBufferRD::can_activate_dbuffer_decals(true, true, false, true, true, false, true, true));
 	CHECK_FALSE(TransparencyDBufferRD::can_activate_dbuffer_decals(true, true, false, true, true, false, false, false));
+	// Regression test (IMPORTANT #2): Must NOT activate when a sub-rect render_region is active.
+	CHECK_FALSE(TransparencyDBufferRD::can_activate_dbuffer_decals(true, true, false, true, true, false, false, true, true));
+	CHECK(TransparencyDBufferRD::can_activate_dbuffer_decals(true, true, false, true, true, false, false, true, false));
+
+	// Regression test (IMPORTANT #1): Pre-decal normal-cone light culling must be disabled whenever
+	// any visible D-Buffer decal modifies surface normals (DECAL_TEXTURE_NORMAL).
+	CHECK(TransparencyDBufferRD::can_use_normal_cone_culling_with_decals(false, false, false));
+	CHECK_FALSE(TransparencyDBufferRD::can_use_normal_cone_culling_with_decals(true, false, false));
+	CHECK_FALSE(TransparencyDBufferRD::can_use_normal_cone_culling_with_decals(true, true, true));
+	CHECK(TransparencyDBufferRD::can_use_normal_cone_culling_with_decals(true, true, false));
+
+	// Regression test (IMPORTANT #3): Null decal_cluster_buffer must disable D-Buffer dispatch and
+	// force fallback to inline clustered decals instead of reading uninitialized D-Buffer textures.
+	CHECK(TransparencyDBufferRD::can_dispatch_dbuffer_decals(true, true));
+	CHECK_FALSE(TransparencyDBufferRD::can_dispatch_dbuffer_decals(true, false));
+	CHECK_FALSE(TransparencyDBufferRD::can_dispatch_dbuffer_decals(false, true));
 }
 
 #ifdef MODULE_GLSLANG_ENABLED

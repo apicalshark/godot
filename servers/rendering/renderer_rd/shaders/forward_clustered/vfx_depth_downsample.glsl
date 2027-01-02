@@ -60,15 +60,19 @@ float linearize_reverse_z(float p_depth) {
 
 void main() {
 	ivec2 dst_coord = ivec2(gl_FragCoord.xy);
-	int block_size = 1 << params.scale_shift;
-	ivec2 src_base = dst_coord << params.scale_shift;
+	ivec2 safe_dst_size = max(params.dst_size, ivec2(1));
+	// Proportional source-interval mapping matches both the reduced-res viewport transform
+	// and vfx_bilateral_upsample.glsl on odd viewport dimensions (exact 2x2 / 4x4 on even sizes).
+	ivec2 src_start = (dst_coord * params.src_size) / safe_dst_size;
+	ivec2 src_end = ((dst_coord + ivec2(1)) * params.src_size + safe_dst_size - ivec2(1)) / safe_dst_size;
+	src_end = min(max(src_start + ivec2(1), src_end), params.src_size);
 
 	// Conservative Reverse-Z minimum (farthest depth in the block) prevents premature
 	// clipping of soft particles near foreground silhouettes; bilateral upsample handles edge rejection.
 	float min_depth = 1.0;
-	for (int dy = 0; dy < block_size; dy++) {
-		for (int dx = 0; dx < block_size; dx++) {
-			ivec2 sc = min(src_base + ivec2(dx, dy), params.src_size - ivec2(1));
+	for (int sy = src_start.y; sy < src_end.y; sy++) {
+		for (int sx = src_start.x; sx < src_end.x; sx++) {
+			ivec2 sc = clamp(ivec2(sx, sy), ivec2(0), params.src_size - ivec2(1));
 #ifdef USE_MULTIVIEW
 			float d = texelFetch(source_depth, ivec3(sc, int(uv_interp.z)), 0).r;
 #else

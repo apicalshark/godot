@@ -2446,14 +2446,19 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 	bool use_partial_depth_prepass = depth_pre_pass && allow_partial_depth_prepass;
 	bool has_decals = p_render_data->decals && p_render_data->decals->size() > 0;
 	bool decals_compatible_with_dbuffer = has_decals;
+	bool has_normal_decals = false;
 	if (has_decals && d_buffer_decals_setting) {
 		// Automatically fall back to inline clustered decals if any visible decal uses emission
 		// or a non-default per-layer cull_mask (since D-Buffer targets do not store emission or per-instance layer masks).
+		// Also track whether any visible decal modifies surface normals so pre-decal normal-cone light culling is disabled.
 		RendererRD::TextureStorage *texture_storage = RendererRD::TextureStorage::get_singleton();
 		constexpr uint32_t DEFAULT_DECAL_CULL_MASK = (1u << 20) - 1u;
 		for (uint32_t i = 0; i < p_render_data->decals->size(); i++) {
 			RID decal_base = texture_storage->decal_instance_get_base((*p_render_data->decals)[i]);
 			if (decal_base.is_valid()) {
+				if (texture_storage->decal_get_texture(decal_base, RSE::DECAL_TEXTURE_NORMAL).is_valid()) {
+					has_normal_decals = true;
+				}
 				if (texture_storage->decal_get_texture(decal_base, RSE::DECAL_TEXTURE_EMISSION).is_valid() ||
 						(texture_storage->decal_get_cull_mask(decal_base) & DEFAULT_DECAL_CULL_MASK) != DEFAULT_DECAL_CULL_MASK) {
 					decals_compatible_with_dbuffer = false;
@@ -2462,7 +2467,7 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 			}
 		}
 	}
-	bool using_d_buffer_decals = transparency_dbuffer != nullptr && RendererRD::TransparencyDBufferRD::can_activate_dbuffer_decals(d_buffer_decals_setting, depth_pre_pass, use_partial_depth_prepass, has_decals, decals_compatible_with_dbuffer, is_multiview, is_reflection_probe, rb_data.is_valid());
+	bool using_d_buffer_decals = transparency_dbuffer != nullptr && RendererRD::TransparencyDBufferRD::can_activate_dbuffer_decals(d_buffer_decals_setting, depth_pre_pass, use_partial_depth_prepass, has_decals, decals_compatible_with_dbuffer, is_multiview, is_reflection_probe, rb_data.is_valid(), p_render_data->render_region.has_area());
 
 	SceneShaderForwardClustered::ShaderSpecialization base_specialization = scene_shader.default_specialization;
 	base_specialization.use_depth_fog = p_render_data->environment.is_valid() && environment_get_fog_mode(p_render_data->environment) == RSE::EnvironmentFogMode::ENV_FOG_MODE_DEPTH;
@@ -2723,7 +2728,7 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 	// Depth-filtered cluster compaction requires full opaque depth before the basepass.
 	// When using a partial Tier 0 prepass, keep unfiltered clusters so Tiers 1-3 receive all lights.
 	bool can_use_depth_cluster_filtering = !is_multiview && !is_reflection_probe && depth_pre_pass && !use_partial_depth_prepass && rb_data.is_valid() && !opaque_uses_vertex_lighting;
-	bool can_use_normal_cone_culling = (!has_decals || using_d_buffer_decals) && !scene_state.used_opaque_normal_cone_incompatible;
+	bool can_use_normal_cone_culling = RendererRD::TransparencyDBufferRD::can_use_normal_cone_culling_with_decals(has_decals, using_d_buffer_decals, has_normal_decals) && !scene_state.used_opaque_normal_cone_incompatible;
 	RID cluster_depth_texture;
 	RID cluster_normal_roughness_texture;
 	uint32_t cluster_msaa_samples = 1;
@@ -2740,13 +2745,16 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 	_pre_opaque_render(p_render_data, using_ssao, using_ssil, using_ssr, using_sscs, using_sdfgi || using_voxelgi, normal_roughness_views, voxel_gi_views, cluster_depth_texture, cluster_normal_roughness_texture, cluster_msaa_samples, build_unfiltered_clusters);
 
 	if (using_d_buffer_decals) {
-		RENDER_TIMESTAMP("Render D-Buffer Decals");
-		RD::get_singleton()->draw_command_begin_label("Render D-Buffer Decals");
-
-		rb_data->ensure_dbuffer();
-		RendererRD::TextureStorage *texture_storage = RendererRD::TextureStorage::get_singleton();
 		RID decal_cluster_buffer = p_render_data->opaque_cluster_buffer.is_valid() ? p_render_data->opaque_cluster_buffer : p_render_data->cluster_buffer;
-		if (decal_cluster_buffer.is_valid()) {
+		if (!RendererRD::TransparencyDBufferRD::can_dispatch_dbuffer_decals(using_d_buffer_decals, decal_cluster_buffer.is_valid())) {
+			// Fall back to inline clustered decals instead of sampling uninitialized D-Buffer textures.
+			using_d_buffer_decals = false;
+		} else {
+			RENDER_TIMESTAMP("Render D-Buffer Decals");
+			RD::get_singleton()->draw_command_begin_label("Render D-Buffer Decals");
+
+			rb_data->ensure_dbuffer();
+			RendererRD::TextureStorage *texture_storage = RendererRD::TextureStorage::get_singleton();
 			RID decal_sampler;
 			switch (decals_get_filter()) {
 				case RSE::DECAL_FILTER_NEAREST:
@@ -2797,9 +2805,9 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 						rb_data->get_dbuffer_orm(v),
 						db_params);
 			}
-		}
 
-		RD::get_singleton()->draw_command_end_label();
+			RD::get_singleton()->draw_command_end_label();
+		}
 	}
 
 	if (current_cluster_builder) {

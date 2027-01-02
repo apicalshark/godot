@@ -53,7 +53,7 @@ public:
 
 	static constexpr float WBOIT_MAX_WEIGHT = 256.0f;
 	static constexpr float WBOIT_MIN_WEIGHT = 1e-2f;
-	static constexpr float WBOIT_MAX_ACCUM_PER_FRAG = 16384.0f;
+	static constexpr float WBOIT_MAX_ACCUM_PER_FRAG = 1024.0f;
 	static constexpr float FP16_MAX_FINITE = 65504.0f;
 
 	// Pure deterministic helpers shared with unit tests.
@@ -71,7 +71,9 @@ public:
 
 	static bool should_route_to_wboit(bool p_wboit_enabled, bool p_uses_screen_texture, int p_blend_mode, int p_alpha_antialiasing_mode, bool p_uses_depth_prepass_alpha, bool p_depth_draw_always, bool p_stencil_enabled, bool p_is_overdraw_debug);
 	static bool should_route_to_reduced_res_vfx(ReducedVfxMode p_mode, bool p_is_particles, bool p_uses_screen_texture, int p_blend_mode, int p_alpha_antialiasing_mode, bool p_uses_depth_prepass_alpha, bool p_depth_draw_always, bool p_stencil_enabled, bool p_is_overdraw_debug);
-	static bool can_activate_dbuffer_decals(bool p_setting_enabled, bool p_depth_prepass, bool p_partial_prepass, bool p_has_decals, bool p_decals_compatible, bool p_is_multiview, bool p_is_reflection_probe, bool p_has_rb_data);
+	static bool can_activate_dbuffer_decals(bool p_setting_enabled, bool p_depth_prepass, bool p_partial_prepass, bool p_has_decals, bool p_decals_compatible, bool p_is_multiview, bool p_is_reflection_probe, bool p_has_rb_data, bool p_has_render_region = false);
+	static bool can_use_normal_cone_culling_with_decals(bool p_has_decals, bool p_using_dbuffer_decals, bool p_has_normal_decals);
+	static bool can_dispatch_dbuffer_decals(bool p_using_dbuffer_decals, bool p_has_valid_cluster_buffer);
 
 	void init();
 	void cleanup();
