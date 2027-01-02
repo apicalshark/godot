@@ -84,7 +84,7 @@
 			Half-Life 2 Radiosity Normal Map directional basis using 3 strictly non-negative orthonormal tangent-space RGB slices per atlas layer.
 		</constant>
 		<constant name="DIRECTIONAL_BASIS_AMBIENT_DICE" value="2" enum="DirectionalBasis">
-			Reserved for future Ambient Dice directional basis support.
+			Ambient Dice directional basis using 6 strictly non-negative upper-hemisphere icosahedron RGB slices per atlas layer (1 zenith + 5 upper pentagonal ring lobes), reconstructed via a normalized [code]cos^2/cos^4[/code] radial basis function partition of unity.
 		</constant>
 	</constants>
 </class>

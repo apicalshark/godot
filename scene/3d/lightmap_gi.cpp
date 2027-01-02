@@ -874,7 +874,7 @@ LightmapGI::BakeError LightmapGI::_save_and_reimport_atlas_textures(const Ref<Li
 
 	for (int i = 0; i < texture_count; i++) {
 		const int texture_slice_count = (i == texture_count - 1 && last_count != 0) ? last_count : slices_per_texture;
-		const bool is_bc6h_compressed = !p_is_shadowmask && images[0]->is_compressed();
+		const bool is_bc6h_compressed = !p_is_shadowmask && images[0]->get_format() == Image::FORMAT_BPTC_RGBFU;
 
 		Ref<Image> texture_image;
 		if (is_bc6h_compressed) {
@@ -1578,12 +1578,8 @@ LightmapGI::BakeError LightmapGI::bake(Node *p_from_node, String p_image_data_pa
 	}
 
 	gi_data->set_uses_spherical_harmonics(directional);
-	LightmapGIData::DirectionalBasis effective_basis = directional_basis;
-	if (directional && effective_basis == LightmapGIData::DIRECTIONAL_BASIS_AMBIENT_DICE) {
-		effective_basis = LightmapGIData::DIRECTIONAL_BASIS_HL2_RNM;
-	}
-	gi_data->set_directional_basis(directional ? effective_basis : LightmapGIData::DIRECTIONAL_BASIS_SH_L1);
-	gi_data->_set_uses_packed_directional(directional && effective_basis == LightmapGIData::DIRECTIONAL_BASIS_SH_L1); // New SH lightmaps are packed automatically.
+	gi_data->set_directional_basis(directional ? directional_basis : LightmapGIData::DIRECTIONAL_BASIS_SH_L1);
+	gi_data->_set_uses_packed_directional(directional && directional_basis == LightmapGIData::DIRECTIONAL_BASIS_SH_L1); // New SH lightmaps are packed automatically.
 
 	for (int i = 0; i < lightmapper->get_bake_mesh_count(); i++) {
 		Dictionary d = lightmapper->get_bake_mesh_userdata(i);
