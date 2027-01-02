@@ -1520,8 +1520,15 @@ void main() {
 		vec4 decal_quat = decal_unpack_quat(decal);
 		vec3 decal_pos = decal_get_position(decal);
 		vec3 decal_inv_extents = decal_get_inv_extents(decal);
+		vec3 decal_shear = decal_get_shear(decal);
 
-		vec3 uv_local = decal_quat_inv_rotate(decal_quat, vertex - decal_pos) * decal_inv_extents + vec3(0.5, 0.0, 0.5);
+		vec3 decal_local = decal_quat_inv_rotate(decal_quat, vertex - decal_pos);
+		vec3 uv_local = vec3(
+								decal_local.x + decal_shear.x * decal_local.y + decal_shear.y * decal_local.z,
+								decal_local.y + decal_shear.z * decal_local.z,
+								decal_local.z) *
+						decal_inv_extents +
+				vec3(0.5, 0.0, 0.5);
 		if (any(lessThan(uv_local, vec3(0.0, -1.0, 0.0))) || any(greaterThan(uv_local, vec3(1.0)))) {
 			continue; //out of decal
 		}
@@ -1530,17 +1537,19 @@ void main() {
 		vec2 upper_lower_fade = unpackHalf2x16(decal.upper_lower_fade);
 		float fade = pow(1.0 - (uv_local.y > 0.0 ? uv_local.y : -uv_local.y), uv_local.y > 0.0 ? upper_lower_fade.x : upper_lower_fade.y);
 
-		vec2 normal_fade_albedo_mix = unpackHalf2x16(decal.packed_normal_fade_albedo_mix);
-		float normal_sign = decal_inv_extents.y < 0.0 ? -1.0 : 1.0;
+		vec2 normal_fade_albedo_mix = decal_get_normal_fade_albedo_mix(decal);
+		float normal_sign = decal_get_normal_sign(decal);
 
 		if (normal_fade_albedo_mix.x > 0.0) {
-			vec3 decal_up = decal_rot[1] * normal_sign;
-			fade *= smoothstep(min(normal_fade_albedo_mix.x, 0.9995), 1.0, dot(vec3(geo_normal), decal_up) * 0.5 + 0.5);
+			vec3 decal_up = normalize(decal_rot[1] - decal_shear.x * decal_rot[0]) * normal_sign;
+			fade *= smoothstep(normal_fade_albedo_mix.x, 1.0, dot(vec3(geo_normal), decal_up) * 0.5 + 0.5);
 		}
 
 		//we need ddx/ddy for mipmaps, so simulate them
-		vec2 ddx = vec2(dot(decal_rot[0], vertex_ddx), dot(decal_rot[2], vertex_ddx)) * decal_inv_extents.xz;
-		vec2 ddy = vec2(dot(decal_rot[0], vertex_ddy), dot(decal_rot[2], vertex_ddy)) * decal_inv_extents.xz;
+		vec3 ddx_local = vertex_ddx * decal_rot;
+		vec3 ddy_local = vertex_ddy * decal_rot;
+		vec2 ddx = vec2(ddx_local.x + decal_shear.x * ddx_local.y + decal_shear.y * ddx_local.z, ddx_local.z) * decal_inv_extents.xz;
+		vec2 ddy = vec2(ddy_local.x + decal_shear.x * ddy_local.y + decal_shear.y * ddy_local.z, ddy_local.z) * decal_inv_extents.xz;
 
 		vec4 decal_modulate = decal_get_modulate(decal);
 		uint albedo_rect_idx = decal.atlas_albedo_normal & 0xFFFFu;
@@ -1593,10 +1602,11 @@ void main() {
 		if (emission_rect_idx != 0u) {
 			//emission is additive, so its independent from albedo
 			vec4 emission_rect = decal_atlas_rects.data[emission_rect_idx];
+			float decal_emission_energy = decal_get_emission_energy(decal);
 			if (sc_decal_use_mipmaps()) {
-				emission += hvec3(textureGrad(sampler2D(decal_atlas_srgb, decal_sampler), uv_local.xz * emission_rect.zw + emission_rect.xy, ddx * emission_rect.zw, ddy * emission_rect.zw).xyz * decal_modulate.rgb * decal.emission_energy * fade);
+				emission += hvec3(textureGrad(sampler2D(decal_atlas_srgb, decal_sampler), uv_local.xz * emission_rect.zw + emission_rect.xy, ddx * emission_rect.zw, ddy * emission_rect.zw).xyz * decal_modulate.rgb * decal_emission_energy * fade);
 			} else {
-				emission += hvec3(textureLod(sampler2D(decal_atlas_srgb, decal_sampler), uv_local.xz * emission_rect.zw + emission_rect.xy, 0.0).xyz * decal_modulate.rgb * decal.emission_energy * fade);
+				emission += hvec3(textureLod(sampler2D(decal_atlas_srgb, decal_sampler), uv_local.xz * emission_rect.zw + emission_rect.xy, 0.0).xyz * decal_modulate.rgb * decal_emission_energy * fade);
 			}
 		}
 	}

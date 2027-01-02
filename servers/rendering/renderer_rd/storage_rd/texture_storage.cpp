@@ -4284,30 +4284,141 @@ void TextureStorage::set_max_decals(const uint32_t p_max_decals) {
 	decal_buffer = RD::get_singleton()->storage_buffer_create(decal_buffer_size);
 }
 
+namespace {
+
+constexpr float DECAL_HALF_MAX = 65504.0f;
+constexpr float DECAL_HALF_MIN_NORMAL = 6.103515625e-5f; // 2^-14, avoids FTZ flush to 0 for small positive exponents.
+
+_FORCE_INLINE_ uint16_t pack_decal_half(float p_value) {
+	const float clamped = Math::is_nan(p_value) ? 0.0f : CLAMP(p_value, -DECAL_HALF_MAX, DECAL_HALF_MAX);
+	return Math::make_half_float(clamped);
+}
+
+_FORCE_INLINE_ uint32_t pack_decal_half2x16(float p_x, float p_y) {
+	return uint32_t(pack_decal_half(p_x)) | (uint32_t(pack_decal_half(p_y)) << 16);
+}
+
+_FORCE_INLINE_ uint32_t pack_decal_snorm15(float p_value) {
+	const int32_t v = (int32_t)Math::round(CLAMP(p_value, -1.0f, 1.0f) * 16383.0f);
+	return uint32_t(v) & 0x7FFFu;
+}
+
+_FORCE_INLINE_ float clamp_decal_fade_exp(float p_fade) {
+	if (!(p_fade > 0.0f)) {
+		return 0.0f;
+	}
+	return CLAMP(p_fade, DECAL_HALF_MIN_NORMAL, DECAL_HALF_MAX);
+}
+
+} // namespace
+
+bool TextureStorage::pack_decal_transform(const Transform3D &p_view_xform, const Vector3 &p_decal_extents, DecalData &r_decal_data) {
+	if (!p_view_xform.origin.is_finite() || !p_view_xform.basis.is_finite() || !p_decal_extents.is_finite()) {
+		return false;
+	}
+
+	// Gram-Schmidt QR decomposition of view_xform.basis * diag(decal_extents):
+	// Q0 = orthonormalized(view_xform.basis) preserves the exact normal_xform basis.
+	// If det(Q0) < 0, negate Q0 so Q = sign_det * Q0 is in SO(3) (det = +1) and store
+	// neg_det explicitly in bit 15 of quat_c_shear_yz. Then M = Q * U with U upper-triangular,
+	// so M^-1 = U^-1 * Q^T reconstructs full affine transforms (including mirroring and shear).
+	Basis rot_basis = p_view_xform.basis.orthonormalized();
+	const real_t rot_det = rot_basis.determinant();
+	if (!Math::is_finite(rot_det) || Math::abs(rot_det) < 0.5) {
+		return false;
+	}
+
+	const bool neg_det = rot_det < 0;
+	if (neg_det) {
+		rot_basis.scale(Vector3(-1, -1, -1));
+	}
+
+	const Basis m = p_view_xform.basis * Basis::from_scale(p_decal_extents);
+	const Basis u = rot_basis.transposed() * m;
+	const real_t u00 = u.rows[0][0];
+	const real_t u01 = u.rows[0][1];
+	const real_t u02 = u.rows[0][2];
+	const real_t u11 = u.rows[1][1];
+	const real_t u12 = u.rows[1][2];
+	const real_t u22 = u.rows[2][2];
+
+	if (u00 == 0 || u11 == 0 || u22 == 0) {
+		return false;
+	}
+
+	const float inv_ext_x = float(0.5 / u00);
+	const float inv_ext_y = float(1.0 / u11);
+	const float inv_ext_z = float(0.5 / u22);
+	const float shear_xy = float(-u01 / u11);
+	const float shear_xz = float((u01 * u12 - u02 * u11) / (u11 * u22));
+	const float shear_yz = float(-u12 / u22);
+
+	if (!Math::is_finite(inv_ext_x) || !Math::is_finite(inv_ext_y) || !Math::is_finite(inv_ext_z) ||
+			!Math::is_finite(shear_xy) || !Math::is_finite(shear_xz) || !Math::is_finite(shear_yz)) {
+		return false;
+	}
+
+	Quaternion q = rot_basis.get_quaternion().normalized();
+	if (!q.is_finite()) {
+		return false;
+	}
+
+	// Smallest-three 48-bit quaternion packing: largest component index (2 bits) +
+	// 3 remaining components in [-1/sqrt(2), +1/sqrt(2)] as 15-bit signed ints + neg_det (1 bit).
+	float comps[4] = { float(q.x), float(q.y), float(q.z), float(q.w) };
+	uint32_t max_idx = 0;
+	float max_abs = Math::abs(comps[0]);
+	for (uint32_t k = 1; k < 4; k++) {
+		const float a = Math::abs(comps[k]);
+		if (a > max_abs) {
+			max_abs = a;
+			max_idx = k;
+		}
+	}
+	if (comps[max_idx] < 0.0f) {
+		for (uint32_t k = 0; k < 4; k++) {
+			comps[k] = -comps[k];
+		}
+	}
+	float small[3];
+	uint32_t out_k = 0;
+	for (uint32_t k = 0; k < 4; k++) {
+		if (k != max_idx) {
+			small[out_k++] = comps[k] * float(Math::SQRT2);
+		}
+	}
+
+	const uint32_t a15 = pack_decal_snorm15(small[0]);
+	const uint32_t b15 = pack_decal_snorm15(small[1]);
+	const uint32_t c15 = pack_decal_snorm15(small[2]);
+
+	r_decal_data.pos_x = float(p_view_xform.origin.x);
+	r_decal_data.pos_y = float(p_view_xform.origin.y);
+	r_decal_data.pos_z = float(p_view_xform.origin.z);
+
+	r_decal_data.inv_ext_x = inv_ext_x;
+	r_decal_data.inv_ext_y = inv_ext_y;
+	r_decal_data.inv_ext_z = inv_ext_z;
+	r_decal_data.shear_xy_xz = pack_decal_half2x16(shear_xy, shear_xz);
+
+	r_decal_data.quat_ab = a15 | ((max_idx & 1u) << 15) | (b15 << 16) | (((max_idx >> 1) & 1u) << 31);
+	r_decal_data.quat_c_shear_yz = c15 | (neg_det ? 0x8000u : 0u) | (uint32_t(pack_decal_half(shear_yz)) << 16);
+
+	return true;
+}
+
+uint32_t TextureStorage::pack_decal_fade_mix_energy(float p_normal_fade, float p_albedo_mix, float p_emission_energy) {
+	// Clamp normal_fade to <= 254/255 (< 1.0) so smoothstep(normal_fade, 1.0, x) never has edge0 >= edge1 UB.
+	const float nf = Math::is_nan(p_normal_fade) ? 0.0f : CLAMP(p_normal_fade, 0.0f, 1.0f);
+	const uint32_t nf_u8 = MIN((uint32_t)Math::round(nf * 255.0f), 254u);
+	const float am = Math::is_nan(p_albedo_mix) ? 0.0f : CLAMP(p_albedo_mix, 0.0f, 1.0f);
+	const uint32_t am_u8 = (uint32_t)Math::round(am * 255.0f);
+	const uint32_t ee_f16 = pack_decal_half(p_emission_energy);
+	return nf_u8 | (am_u8 << 8) | (ee_f16 << 16);
+}
+
 void TextureStorage::update_decal_buffer(const PagedArray<RID> &p_decals, const Transform3D &p_camera_xform) {
 	ForwardIDStorage *forward_id_storage = ForwardIDStorage::get_singleton();
-
-	constexpr float HALF_MAX = 65504.0f;
-	constexpr float HALF_MIN_NORMAL = 6.103515625e-5f; // 2^-14, avoids FTZ flush to 0 for small positive exponents.
-
-	auto pack_snorm16 = [](float p_value) -> uint16_t {
-		int32_t v = (int32_t)Math::round(CLAMP(p_value, -1.0f, 1.0f) * 32767.0f);
-		return (uint16_t)(int16_t)v;
-	};
-	auto pack_snorm2x16 = [&](float p_x, float p_y) -> uint32_t {
-		return uint32_t(pack_snorm16(p_x)) | (uint32_t(pack_snorm16(p_y)) << 16);
-	};
-	auto pack_half2x16 = [](float p_x, float p_y) -> uint32_t {
-		const float cx = Math::is_nan(p_x) ? 0.0f : CLAMP(p_x, -HALF_MAX, HALF_MAX);
-		const float cy = Math::is_nan(p_y) ? 0.0f : CLAMP(p_y, -HALF_MAX, HALF_MAX);
-		return uint32_t(Math::make_half_float(cx)) | (uint32_t(Math::make_half_float(cy)) << 16);
-	};
-	auto clamp_fade_exp = [](float p_fade) -> float {
-		if (!(p_fade > 0.0f)) {
-			return 0.0f;
-		}
-		return CLAMP(p_fade, HALF_MIN_NORMAL, HALF_MAX);
-	};
 
 	uint32_t decals_size = p_decals.size();
 
@@ -4388,39 +4499,11 @@ void TextureStorage::update_decal_buffer(const PagedArray<RID> &p_decals, const 
 		Transform3D camera_inverse_xform = p_camera_xform.affine_inverse();
 		Transform3D view_xform = camera_inverse_xform * xform;
 
-		// Note: Compacting the transform to quaternion + extents discards non-orthogonal shear.
-		const real_t det = view_xform.basis.determinant();
-		Vector3 ext = view_xform.basis.get_scale() * decal_extents;
-		if (!view_xform.origin.is_finite() || !Math::is_finite(det) || det == 0 ||
-				!ext.is_finite() || Math::is_zero_approx(ext.x) || Math::is_zero_approx(ext.y) || Math::is_zero_approx(ext.z)) {
+		if (!pack_decal_transform(view_xform, decal_extents, dd)) {
 			memset(&dd, 0, sizeof(DecalData));
 			continue;
 		}
-
-		Basis rot_basis = view_xform.basis.orthonormalized();
-		const real_t rot_det = rot_basis.determinant();
-		if (!Math::is_finite(rot_det) || Math::is_zero_approx(rot_det)) {
-			memset(&dd, 0, sizeof(DecalData));
-			continue;
-		}
-		if (rot_det < 0) {
-			rot_basis.scale(Vector3(-1, -1, -1));
-		}
-		Quaternion q = rot_basis.get_quaternion().normalized();
-
-		dd.pos_x = view_xform.origin.x;
-		dd.pos_y = view_xform.origin.y;
-		dd.pos_z = view_xform.origin.z;
 		dd.mask = decal->cull_mask;
-
-		dd.inv_ext_x = 0.5f / ext.x;
-		dd.inv_ext_y = 1.0f / ext.y;
-		dd.inv_ext_z = 0.5f / ext.z;
-		// Clamp normal_fade below 0.99975586 so fp16 does not round up to 1.0 (smoothstep(1.0, 1.0, x) UB).
-		dd.packed_normal_fade_albedo_mix = pack_half2x16(CLAMP(decal->normal_fade, 0.0f, 0.9995f), decal->albedo_mix);
-
-		dd.quat_xy = pack_snorm2x16(q.x, q.y);
-		dd.quat_zw = pack_snorm2x16(q.z, q.w);
 
 		uint16_t albedo_idx = albedo_tex.is_valid() ? decal_atlas_get_texture_rect_index(albedo_tex) : 0;
 		RID normal_tex = decal->textures[RSE::DECAL_TEXTURE_NORMAL];
@@ -4433,10 +4516,10 @@ void TextureStorage::update_decal_buffer(const PagedArray<RID> &p_decals, const 
 		dd.atlas_orm_emission = uint32_t(orm_idx) | (uint32_t(emission_idx) << 16);
 
 		Color modulate = decal->modulate.srgb_to_linear();
-		dd.modulate_rg = pack_half2x16(modulate.r, modulate.g);
-		dd.modulate_ba = pack_half2x16(modulate.b, modulate.a * fade);
-		dd.upper_lower_fade = pack_half2x16(clamp_fade_exp(decal->upper_fade), clamp_fade_exp(decal->lower_fade));
-		dd.emission_energy = decal->emission_energy * fade;
+		dd.modulate_rg = pack_decal_half2x16(modulate.r, modulate.g);
+		dd.modulate_ba = pack_decal_half2x16(modulate.b, modulate.a * fade);
+		dd.upper_lower_fade = pack_decal_half2x16(clamp_decal_fade_exp(decal->upper_fade), clamp_decal_fade_exp(decal->lower_fade));
+		dd.packed_fade_mix_energy = pack_decal_fade_mix_energy(decal->normal_fade, decal->albedo_mix, decal->emission_energy * fade);
 
 		// hook for subclass to do further processing.
 		RendererSceneRenderRD::get_singleton()->setup_added_decal(xform, decal_extents);

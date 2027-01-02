@@ -7,22 +7,53 @@ struct DecalData {
 	float inv_ext_x;
 	float inv_ext_y;
 	float inv_ext_z;
-	uint packed_normal_fade_albedo_mix;
+	uint shear_xy_xz;
 
-	uint quat_xy;
-	uint quat_zw;
+	uint quat_ab;
+	uint quat_c_shear_yz;
 	uint atlas_albedo_normal;
 	uint atlas_orm_emission;
 
 	uint modulate_rg;
 	uint modulate_ba;
 	uint upper_lower_fade;
-	float emission_energy;
+	uint packed_fade_mix_energy;
 };
 
 vec4 decal_unpack_quat(DecalData d) {
-	vec4 q = vec4(unpackSnorm2x16(d.quat_xy), unpackSnorm2x16(d.quat_zw));
+	const float DECAL_QUAT_SCALE = 0.7071067811865475 / 16383.0;
+	float a = float(bitfieldExtract(int(d.quat_ab), 0, 15)) * DECAL_QUAT_SCALE;
+	float b = float(bitfieldExtract(int(d.quat_ab), 16, 15)) * DECAL_QUAT_SCALE;
+	float c = float(bitfieldExtract(int(d.quat_c_shear_yz), 0, 15)) * DECAL_QUAT_SCALE;
+	float w = sqrt(max(0.0, 1.0 - (a * a + b * b + c * c)));
+	uint idx = ((d.quat_ab >> 15u) & 1u) | (((d.quat_ab >> 31u) & 1u) << 1u);
+	vec4 q;
+	if (idx == 0u) {
+		q = vec4(w, a, b, c);
+	} else if (idx == 1u) {
+		q = vec4(a, w, b, c);
+	} else if (idx == 2u) {
+		q = vec4(a, b, w, c);
+	} else {
+		q = vec4(a, b, c, w);
+	}
 	return normalize(q);
+}
+
+float decal_get_normal_sign(DecalData d) {
+	return ((d.quat_c_shear_yz & 0x8000u) != 0u) ? -1.0 : 1.0;
+}
+
+vec3 decal_get_shear(DecalData d) {
+	return vec3(unpackHalf2x16(d.shear_xy_xz), unpackHalf2x16(d.quat_c_shear_yz).y);
+}
+
+vec2 decal_get_normal_fade_albedo_mix(DecalData d) {
+	return unpackUnorm4x8(d.packed_fade_mix_energy).xy;
+}
+
+float decal_get_emission_energy(DecalData d) {
+	return unpackHalf2x16(d.packed_fade_mix_energy).y;
 }
 
 vec3 decal_quat_inv_rotate(vec4 q, vec3 v) {

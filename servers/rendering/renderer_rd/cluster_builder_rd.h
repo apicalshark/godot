@@ -412,17 +412,30 @@ public:
 		RenderElementData &e = render_elements[uint32_t(elem_type) * max_elements_by_type + orig_index];
 		Transform3D xform = view_xform * p_transform;
 
-		// Extract scale from basis columns to form an orthonormal OBB.
-		Vector3 ax = xform.basis.get_column(Vector3::AXIS_X);
-		Vector3 ay = xform.basis.get_column(Vector3::AXIS_Y);
-		Vector3 az = xform.basis.get_column(Vector3::AXIS_Z);
-		float sx = ax.length();
-		float sy = ay.length();
-		float sz = az.length();
-		Vector3 extents(p_half_size.x * sx, p_half_size.y * sy, p_half_size.z * sz);
-		ax = (sx > 1e-6f) ? (ax / sx) : Vector3(1, 0, 0);
-		ay = (sy > 1e-6f) ? (ay / sy) : Vector3(0, 1, 0);
-		az = (sz > 1e-6f) ? (az / sz) : Vector3(0, 0, 1);
+		// Build a true orthonormal OBB enclosing all 8 corners of the (possibly sheared) box.
+		const Vector3 hx = xform.basis.get_column(Vector3::AXIS_X) * p_half_size.x;
+		const Vector3 hy = xform.basis.get_column(Vector3::AXIS_Y) * p_half_size.y;
+		const Vector3 hz = xform.basis.get_column(Vector3::AXIS_Z) * p_half_size.z;
+
+		Basis ortho = xform.basis.orthonormalized();
+		Vector3 ax = ortho.get_column(Vector3::AXIS_X);
+		Vector3 ay = ortho.get_column(Vector3::AXIS_Y);
+		Vector3 az = ortho.get_column(Vector3::AXIS_Z);
+		if (!ax.is_finite() || ax.length_squared() < 0.5f) {
+			ax = Vector3(1, 0, 0);
+		}
+		if (!ay.is_finite() || ay.length_squared() < 0.5f) {
+			ay = Vector3(0, 1, 0);
+		}
+		if (!az.is_finite() || az.length_squared() < 0.5f) {
+			az = Vector3(0, 0, 1);
+		}
+
+		// For orthogonal transforms this equals |hx|, |hy|, |hz|; for sheared transforms it tightly encloses all corners.
+		Vector3 extents(
+				Math::abs(ax.dot(hx)) + Math::abs(ax.dot(hy)) + Math::abs(ax.dot(hz)),
+				Math::abs(ay.dot(hx)) + Math::abs(ay.dot(hy)) + Math::abs(ay.dot(hz)),
+				Math::abs(az.dot(hx)) + Math::abs(az.dot(hy)) + Math::abs(az.dot(hz)));
 
 		float bound_radius = extents.length();
 		e.pos_radius[0] = xform.origin.x;
@@ -446,7 +459,7 @@ public:
 		e.axis_z_ext_z[3] = extents.z;
 
 		float depth = -xform.origin.z;
-		float box_depth = Math::abs(ax.z) * extents.x + Math::abs(ay.z) * extents.y + Math::abs(az.z) * extents.z;
+		float box_depth = Math::abs(hx.z) + Math::abs(hy.z) + Math::abs(hz.z);
 		_update_z_bins(elem_type, orig_index, depth - box_depth, depth + box_depth);
 
 		cluster_count_by_type[elem_type]++;

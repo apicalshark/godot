@@ -369,6 +369,7 @@ private:
 
 	/* DECAL DATA (SSBO) */
 
+public:
 	struct DecalData {
 		float pos_x;
 		float pos_y;
@@ -378,20 +379,21 @@ private:
 		float inv_ext_x;
 		float inv_ext_y;
 		float inv_ext_z;
-		uint32_t packed_normal_fade_albedo_mix;
+		uint32_t shear_xy_xz;
 
-		uint32_t quat_xy;
-		uint32_t quat_zw;
+		uint32_t quat_ab;
+		uint32_t quat_c_shear_yz;
 		uint32_t atlas_albedo_normal;
 		uint32_t atlas_orm_emission;
 
 		uint32_t modulate_rg;
 		uint32_t modulate_ba;
 		uint32_t upper_lower_fade;
-		float emission_energy;
+		uint32_t packed_fade_mix_energy;
 	};
 	static_assert(sizeof(DecalData) == 64);
 
+private:
 	struct DecalInstanceSort {
 		float depth;
 		DecalInstance *decal_instance;
@@ -715,6 +717,9 @@ public:
 	virtual void texture_remove_from_area_light_atlas(RID p_texture) override;
 
 	/* DECAL API */
+
+	static bool pack_decal_transform(const Transform3D &p_view_xform, const Vector3 &p_decal_extents, DecalData &r_decal_data);
+	static uint32_t pack_decal_fade_mix_energy(float p_normal_fade, float p_albedo_mix, float p_emission_energy);
 
 	void update_decal_atlas();
 
