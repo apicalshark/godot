@@ -30,6 +30,7 @@ void main() {
 #VERSION_DEFINES
 
 #include "../oct_inc.glsl"
+#include "../working_color_space_inc.glsl"
 
 #ifdef USE_MULTIVIEW
 #extension GL_EXT_multiview : enable
