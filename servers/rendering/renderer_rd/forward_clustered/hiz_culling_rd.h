@@ -47,6 +47,7 @@ public:
 	static constexpr uint32_t INDIRECT_COMMAND_WORDS = 5;
 	static constexpr uint32_t INDIRECT_COMMAND_STRIDE_BYTES = INDIRECT_COMMAND_WORDS * sizeof(uint32_t);
 	static constexpr uint32_t CULL_FLAG_ALWAYS_VISIBLE = 1u << 0;
+	static constexpr uint32_t CULL_FLAG_SEED_OCCLUDER = 1u << 1;
 
 	// 4-tier basepass ordering for RENDER_LIST_OPAQUE.
 	// Tier 0 (partial depth prepass) renders the exact elements assigned to BASEPASS_TIER_PREPASSED_OPAQUE.
@@ -56,6 +57,37 @@ public:
 		BASEPASS_TIER_FAR_ALPHA_TEST = 2, // Tier 3: distant alpha-tested (GREATER_EQUAL, depth write ON)
 		BASEPASS_TIER_PREPASSED_OPAQUE = 3, // Tier 4: prepassed large near occluders (EQUAL, depth write OFF)
 		BASEPASS_TIER_MAX = 4
+	};
+
+	struct TierPrepassPolicy {
+		bool requires_full_depth_prepass = false;
+		bool use_partial_depth_prepass = false;
+		bool use_basepass_tiers = false;
+	};
+
+	struct HiZFramePlan {
+		bool use_occluder_seeding = false;
+		bool run_pass2 = false;
+		bool run_pass2_depth_prepass = false;
+		bool build_hiz_after_prepass_pass1 = false;
+		bool build_hiz_after_basepass_pass1 = false;
+		bool build_hiz_at_finalize = false;
+
+		uint32_t total_hiz_builds() const {
+			return uint32_t(build_hiz_after_prepass_pass1) + uint32_t(build_hiz_after_basepass_pass1) + uint32_t(build_hiz_at_finalize);
+		}
+	};
+
+	struct BasepassMotionPolicy {
+		bool keep_velocity_in_basepass = false;
+		bool use_separate_motion_pass = false;
+		bool clear_velocity_to_invalid_sentinel = false;
+		bool fill_background_motion_vectors = false;
+	};
+
+	struct TwoPassCullResult {
+		bool pass1_visible = false;
+		bool pass2_visible = false;
 	};
 
 	struct CullItem {
@@ -109,7 +141,7 @@ private:
 		uint32_t item_count;
 		uint32_t pass_index;
 		uint32_t history_valid;
-		uint32_t pad;
+		uint32_t use_occluder_seeding;
 		int32_t render_region_min[2];
 		int32_t render_region_size[2];
 	};
@@ -153,12 +185,25 @@ public:
 			const Transform3D &p_prev_cam_transform,
 			const Vector2 &p_taa_jitter = Vector2(),
 			const Vector2 &p_prev_taa_jitter = Vector2(),
-			const Rect2 &p_render_region = Rect2());
+			const Rect2 &p_render_region = Rect2(),
+			bool p_use_occluder_seeding = false);
 
 	// Pure CPU-testable helpers mirroring the GPU shaders and temporal/tier policies.
 	static uint32_t compute_hiz_mipmap_count(const Size2i &p_size);
 	static float downsample_hiz_2x2_reverse_z(const float *p_src, int p_src_w, int p_src_h, int p_dst_x, int p_dst_y);
 	static bool test_aabb_visible_reverse_z(const AABB &p_aabb, const Projection &p_view_proj, const Vector<Vector<float>> &p_hiz_mips, const Size2i &p_hiz_size, bool p_treat_offscreen_as_culled, const Rect2 &p_render_region = Rect2());
+	static TwoPassCullResult simulate_two_pass_cull_item(
+			const AABB &p_prev_aabb,
+			const AABB &p_cur_aabb,
+			const Projection &p_prev_view_proj,
+			const Projection &p_cur_view_proj,
+			const Vector<Vector<float>> &p_prev_hiz_mips,
+			const Vector<Vector<float>> &p_cur_hiz_mips,
+			const Size2i &p_hiz_size,
+			bool p_history_valid,
+			bool p_use_occluder_seeding,
+			uint32_t p_cull_flags,
+			const Rect2 &p_render_region = Rect2());
 	static bool detect_camera_cut(
 			bool p_history_valid,
 			uint64_t p_frame,
@@ -179,6 +224,34 @@ public:
 			float p_prepass_min_coverage,
 			float p_near_alpha_min_coverage,
 			bool p_use_partial_prepass);
+	static TierPrepassPolicy evaluate_tier_and_prepass_policy(
+			bool p_partial_prepass_setting,
+			bool p_gpu_hiz_setting,
+			bool p_depth_prepass_enabled,
+			bool p_is_reflection_probe,
+			bool p_using_ssao,
+			bool p_using_ssr,
+			bool p_using_sscs,
+			bool p_using_ssil,
+			bool p_using_voxelgi,
+			bool p_using_sdfgi,
+			bool p_ce_pre_opaque_depth,
+			bool p_ce_needs_normal_roughness,
+			bool p_debug_normal_buffer,
+			bool p_used_normal_texture,
+			bool p_used_opaque_stencil);
+	static HiZFramePlan plan_hiz_frame_passes(
+			bool p_use_gpu_hiz_culling,
+			bool p_hiz_history_valid,
+			bool p_depth_pre_pass,
+			bool p_use_partial_depth_prepass,
+			bool p_use_basepass_tiers,
+			uint32_t p_tier4_count,
+			uint32_t p_opaque_element_count);
+	static BasepassMotionPolicy evaluate_basepass_motion_policy(
+			bool p_motion_vectors_required,
+			bool p_is_fsr2,
+			bool p_is_mfx);
 };
 
 } // namespace RendererRD

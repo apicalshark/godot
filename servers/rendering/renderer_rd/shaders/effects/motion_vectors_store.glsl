@@ -26,6 +26,11 @@ void main() {
 	ivec2 pos = ivec2(gl_GlobalInvocationID.xy);
 
 	float depth = texelFetch(depth_buffer, pos, 0).x;
+	// Opaque geometry writes exact per-object motion vectors directly in the basepass.
+	// Only derive camera-reprojection motion vectors for uncovered background/sky pixels.
+	if (depth > 0.0f) {
+		return;
+	}
 	vec2 uv = (vec2(pos) + 0.5f) / params.resolution;
 	vec2 velocity = derive_motion_vector(uv, depth, params.reprojection_matrix);
 	imageStore(velocity_buffer, pos, vec4(velocity, 0.0f, 0.0f));

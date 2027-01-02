@@ -298,7 +298,8 @@ void HiZCullingRD::dispatch_cull_pass(
 		const Transform3D &p_prev_cam_transform,
 		const Vector2 &p_taa_jitter,
 		const Vector2 &p_prev_taa_jitter,
-		const Rect2 &p_render_region) {
+		const Rect2 &p_render_region,
+		bool p_use_occluder_seeding) {
 	if (p_item_count == 0) {
 		return;
 	}
@@ -351,7 +352,7 @@ void HiZCullingRD::dispatch_cull_pass(
 	ubo.item_count = p_item_count;
 	ubo.pass_index = p_pass_index;
 	ubo.history_valid = p_history_valid ? 1u : 0u;
-	ubo.pad = 0u;
+	ubo.use_occluder_seeding = p_use_occluder_seeding ? 1u : 0u;
 
 	if (p_render_region == Rect2() || p_render_region.size.x <= 0.0f || p_render_region.size.y <= 0.0f) {
 		ubo.render_region_min[0] = 0;
@@ -604,4 +605,129 @@ HiZCullingRD::BasepassTier HiZCullingRD::classify_basepass_tier(
 		return BASEPASS_TIER_PREPASSED_OPAQUE;
 	}
 	return BASEPASS_TIER_SMALL_OPAQUE;
+}
+
+HiZCullingRD::TwoPassCullResult HiZCullingRD::simulate_two_pass_cull_item(
+		const AABB &p_prev_aabb,
+		const AABB &p_cur_aabb,
+		const Projection &p_prev_view_proj,
+		const Projection &p_cur_view_proj,
+		const Vector<Vector<float>> &p_prev_hiz_mips,
+		const Vector<Vector<float>> &p_cur_hiz_mips,
+		const Size2i &p_hiz_size,
+		bool p_history_valid,
+		bool p_use_occluder_seeding,
+		uint32_t p_cull_flags,
+		const Rect2 &p_render_region) {
+	TwoPassCullResult result;
+	const bool always_visible = (p_cull_flags & CULL_FLAG_ALWAYS_VISIBLE) != 0u;
+	const bool is_seed_occluder = (p_cull_flags & CULL_FLAG_SEED_OCCLUDER) != 0u;
+
+	// Pass 1 (mirrors hiz_cull.glsl pass_index == 0u).
+	if (always_visible) {
+		result.pass1_visible = true;
+	} else if (!p_history_valid) {
+		result.pass1_visible = p_use_occluder_seeding ? is_seed_occluder : true;
+	} else {
+		result.pass1_visible = test_aabb_visible_reverse_z(p_prev_aabb, p_prev_view_proj, p_prev_hiz_mips, p_hiz_size, true, p_render_region);
+	}
+
+	// Pass 2 (mirrors hiz_cull.glsl pass_index == 1u).
+	if ((!p_history_valid && !p_use_occluder_seeding) || result.pass1_visible) {
+		result.pass2_visible = false;
+	} else {
+		result.pass2_visible = always_visible || test_aabb_visible_reverse_z(p_cur_aabb, p_cur_view_proj, p_cur_hiz_mips, p_hiz_size, false, p_render_region);
+	}
+
+	return result;
+}
+
+HiZCullingRD::TierPrepassPolicy HiZCullingRD::evaluate_tier_and_prepass_policy(
+		bool p_partial_prepass_setting,
+		bool p_gpu_hiz_setting,
+		bool p_depth_prepass_enabled,
+		bool p_is_reflection_probe,
+		bool p_using_ssao,
+		bool p_using_ssr,
+		bool p_using_sscs,
+		bool p_using_ssil,
+		bool p_using_voxelgi,
+		bool p_using_sdfgi,
+		bool p_ce_pre_opaque_depth,
+		bool p_ce_needs_normal_roughness,
+		bool p_debug_normal_buffer,
+		bool p_used_normal_texture,
+		bool p_used_opaque_stencil) {
+	TierPrepassPolicy policy;
+	// Only effects that genuinely consume full pre-opaque depth, normal/roughness, voxelgi, or
+	// opaque stencil buffers before the basepass require a full depth prepass.
+	policy.requires_full_depth_prepass = p_is_reflection_probe ||
+			p_using_ssao ||
+			p_using_ssr ||
+			p_using_sscs ||
+			p_using_ssil ||
+			p_using_voxelgi ||
+			p_using_sdfgi ||
+			p_ce_pre_opaque_depth ||
+			p_ce_needs_normal_roughness ||
+			p_debug_normal_buffer ||
+			p_used_normal_texture ||
+			p_used_opaque_stencil;
+	policy.use_partial_depth_prepass = p_partial_prepass_setting && p_depth_prepass_enabled && !policy.requires_full_depth_prepass;
+	// Decouple 4-tier basepass classification/ordering from partial Tier 0 prepass so 4-tier
+	// sorting remains active under SSAO/SSR/SSIL/SSCS/GI/stencil/normal-texture and no-prepass.
+	policy.use_basepass_tiers = (p_partial_prepass_setting || p_gpu_hiz_setting) && !p_is_reflection_probe;
+	return policy;
+}
+
+HiZCullingRD::HiZFramePlan HiZCullingRD::plan_hiz_frame_passes(
+		bool p_use_gpu_hiz_culling,
+		bool p_hiz_history_valid,
+		bool p_depth_pre_pass,
+		bool p_use_partial_depth_prepass,
+		bool p_use_basepass_tiers,
+		uint32_t p_tier4_count,
+		uint32_t p_opaque_element_count) {
+	HiZFramePlan plan;
+	if (!p_use_gpu_hiz_culling || p_opaque_element_count == 0u) {
+		return plan;
+	}
+
+	// On first frame or camera cut, use Tier 4 large occluders to seed the Hi-Z pyramid in Pass 1
+	// and run Pass 2 against the fresh current-frame Hi-Z pyramid so occluded Tiers 1-3 are still culled.
+	plan.use_occluder_seeding = !p_hiz_history_valid && p_use_basepass_tiers && p_tier4_count > 0u && p_tier4_count < p_opaque_element_count;
+	plan.run_pass2 = p_hiz_history_valid || plan.use_occluder_seeding;
+
+	if (p_depth_pre_pass) {
+		plan.build_hiz_after_prepass_pass1 = plan.run_pass2;
+		// When partial prepass runs with occluder seeding (no prior history), all Tier 4 occluders
+		// already executed in Pass 1 prepass, so Pass 2 prepass has no remaining Tier 4 work.
+		plan.run_pass2_depth_prepass = plan.run_pass2 && !(p_use_partial_depth_prepass && !p_hiz_history_valid);
+		plan.build_hiz_after_basepass_pass1 = false;
+		plan.build_hiz_at_finalize = true;
+	} else {
+		// No-prepass path: build the Hi-Z pyramid exactly once per frame.
+		// When Pass 2 runs, the pyramid built after Pass 1 is conservatively <= final Reverse-Z depth
+		// and directly seeds next frame's Pass 1 without a redundant finalize rebuild.
+		plan.build_hiz_after_prepass_pass1 = false;
+		plan.run_pass2_depth_prepass = false;
+		plan.build_hiz_after_basepass_pass1 = plan.run_pass2;
+		plan.build_hiz_at_finalize = !plan.run_pass2;
+	}
+
+	return plan;
+}
+
+HiZCullingRD::BasepassMotionPolicy HiZCullingRD::evaluate_basepass_motion_policy(
+		bool p_motion_vectors_required,
+		bool p_is_fsr2,
+		bool p_is_mfx) {
+	BasepassMotionPolicy policy;
+	// §1.3 invariant: always keep velocity output in the opaque basepass (never in depth prepass,
+	// and never stripped into a separate direct-draw RENDER_LIST_MOTION pass that bypasses Hi-Z).
+	policy.keep_velocity_in_basepass = p_motion_vectors_required;
+	policy.use_separate_motion_pass = false;
+	policy.clear_velocity_to_invalid_sentinel = p_motion_vectors_required && p_is_fsr2;
+	policy.fill_background_motion_vectors = p_motion_vectors_required && p_is_mfx;
+	return policy;
 }

@@ -2176,7 +2176,12 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 	bool using_voxelgi = false;
 	bool reverse_cull = p_render_data->scene_data->cam_transform.basis.determinant() < 0;
 	bool using_ssil = !is_reflection_probe && p_render_data->environment.is_valid() && environment_get_ssil_enabled(p_render_data->environment);
-	bool using_motion_pass = rb_data.is_valid() && (scale_type == SCALE_FSR2 || scale_type == SCALE_MFX);
+	const bool apply_opaque_alpha_multiplier = rb_data.is_valid() && (scale_type == SCALE_FSR2 || scale_type == SCALE_MFX);
+	const RendererRD::HiZCullingRD::BasepassMotionPolicy motion_policy = RendererRD::HiZCullingRD::evaluate_basepass_motion_policy(
+			p_render_data->scene_data->calculate_motion_vectors,
+			scale_type == SCALE_FSR2,
+			scale_type == SCALE_MFX);
+	const bool using_motion_pass = motion_policy.use_separate_motion_pass;
 
 	if (is_reflection_probe) {
 		uint32_t resolution = light_storage->reflection_probe_instance_get_resolution(p_render_data->reflection_probe);
@@ -2275,30 +2280,38 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 	const RendererRD::TransparencyDBufferRD::ReducedVfxMode reduced_vfx_mode = (transparency_dbuffer != nullptr && !is_reflection_probe && rb_data.is_valid() && !p_render_data->render_region.has_area() && reduced_vfx_setting >= 1 && reduced_vfx_setting <= 2) ? RendererRD::TransparencyDBufferRD::ReducedVfxMode(reduced_vfx_setting) : RendererRD::TransparencyDBufferRD::REDUCED_VFX_DISABLED;
 
 	const bool ce_pre_opaque_depth = _compositor_effects_has_flag(p_render_data, RSE::COMPOSITOR_EFFECT_FLAG_ACCESS_RESOLVED_DEPTH, RSE::COMPOSITOR_EFFECT_CALLBACK_TYPE_PRE_OPAQUE);
-	const bool may_use_partial_depth_prepass = partial_prepass_setting && scene_shader.depth_prepass_enabled && !using_ssao && !using_ssr && !using_sscs && !using_ssil && !ce_pre_opaque_depth && !using_voxelgi && !using_sdfgi && !ce_needs_normal_roughness && get_debug_draw_mode() != RSE::VIEWPORT_DEBUG_DRAW_NORMAL_BUFFER && !is_reflection_probe;
+	const bool use_basepass_tiers = (partial_prepass_setting || gpu_hiz_setting) && !is_reflection_probe;
 
-	_fill_render_list(RENDER_LIST_OPAQUE, p_render_data, PASS_MODE_COLOR, using_sdfgi, using_sdfgi || using_voxelgi, using_motion_pass, false, may_use_partial_depth_prepass, prepass_min_coverage, near_alpha_min_coverage, use_wboit, reduced_vfx_mode);
+	_fill_render_list(RENDER_LIST_OPAQUE, p_render_data, PASS_MODE_COLOR, using_sdfgi, using_sdfgi || using_voxelgi, using_motion_pass, false, use_basepass_tiers, prepass_min_coverage, near_alpha_min_coverage, use_wboit, reduced_vfx_mode);
 
-	// Separate whether a depth prepass is required (force_depth_pre_pass) from whether an active
-	// prepass may be partial (allow_partial_depth_prepass). Any pre-opaque depth/normal consumer
-	// (SSAO, SSIL, SSR, SSCS, VoxelGI, SDFGI, pre-opaque depth/normal compositor effects, normal
-	// buffer debug/shader reads, opaque stencil, or reflection probes) requires a full prepass.
+	// Separate whether a full depth prepass is required (force_depth_pre_pass / requires_full_depth_prepass)
+	// from 4-tier basepass ordering (use_basepass_tiers). Pre-opaque depth/normal/stencil consumers
+	// require a full prepass, while 4-tier basepass classification and sorting stay active across
+	// partial-prepass, full-prepass, and no-prepass paths.
 	const bool force_depth_pre_pass = scene_state.used_opaque_stencil || using_ssao || using_ssr || using_sscs || using_ssil;
-	const bool allow_partial_depth_prepass = may_use_partial_depth_prepass && !scene_state.used_opaque_stencil && !scene_state.used_normal_texture;
+	const RendererRD::HiZCullingRD::TierPrepassPolicy tier_policy = RendererRD::HiZCullingRD::evaluate_tier_and_prepass_policy(
+			partial_prepass_setting,
+			gpu_hiz_setting,
+			scene_shader.depth_prepass_enabled,
+			is_reflection_probe,
+			using_ssao,
+			using_ssr,
+			using_sscs,
+			using_ssil,
+			using_voxelgi,
+			using_sdfgi,
+			ce_pre_opaque_depth,
+			ce_needs_normal_roughness,
+			get_debug_draw_mode() == RSE::VIEWPORT_DEBUG_DRAW_NORMAL_BUFFER,
+			scene_state.used_normal_texture,
+			scene_state.used_opaque_stencil);
+	const bool allow_partial_depth_prepass = tier_policy.use_partial_depth_prepass;
 
-	if (allow_partial_depth_prepass) {
+	if (tier_policy.use_basepass_tiers) {
 		render_list[RENDER_LIST_OPAQUE].sort_by_basepass_tier_and_key();
 	} else {
-		if (may_use_partial_depth_prepass) {
-			// Dynamic fallback (opaque stencil or normal_roughness shader read discovered during _fill_render_list):
-			// reset basepass_tier uniformly so _fill_instance_data() does not split repeat batches across tiers.
-			for (uint32_t i = 0; i < render_list[RENDER_LIST_OPAQUE].elements.size(); i++) {
-				render_list[RENDER_LIST_OPAQUE].elements[i]->basepass_tier = RendererRD::HiZCullingRD::BASEPASS_TIER_PREPASSED_OPAQUE;
-			}
-		}
 		render_list[RENDER_LIST_OPAQUE].sort_by_key();
 	}
-	render_list[RENDER_LIST_MOTION].sort_by_key();
 	render_list[RENDER_LIST_ALPHA].sort_by_reverse_depth_and_priority();
 	render_list[RENDER_LIST_WBOIT].sort_by_key();
 	render_list[RENDER_LIST_VFX].sort_by_reverse_depth_and_priority();
@@ -2307,7 +2320,6 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 
 	int *render_info = p_render_data->render_info ? p_render_data->render_info->info[RSE::VIEWPORT_RENDER_INFO_TYPE_VISIBLE] : (int *)nullptr;
 	_fill_instance_data(RENDER_LIST_OPAQUE, render_info);
-	_fill_instance_data(RENDER_LIST_MOTION, render_info);
 	_fill_instance_data(RENDER_LIST_ALPHA, render_info);
 	_fill_instance_data(RENDER_LIST_WBOIT, render_info);
 	_fill_instance_data(RENDER_LIST_VFX, render_info);
@@ -2538,6 +2550,7 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 	const uint64_t current_frame = RSG::rasterizer->get_frame_number();
 	bool hiz_history_valid = false;
 	const uint32_t opaque_element_count = render_list[RENDER_LIST_OPAQUE].elements.size();
+	RendererRD::HiZCullingRD::HiZFramePlan hiz_frame_plan;
 
 	if (use_gpu_hiz_culling) {
 		rb->ensure_hiz();
@@ -2558,6 +2571,14 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 			rb->invalidate_hiz_history();
 		}
 		hiz_history_valid = !camera_cut;
+		hiz_frame_plan = RendererRD::HiZCullingRD::plan_hiz_frame_passes(
+				use_gpu_hiz_culling,
+				hiz_history_valid,
+				depth_pre_pass,
+				use_partial_depth_prepass,
+				tier_policy.use_basepass_tiers,
+				tier4_count,
+				opaque_element_count);
 
 		RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
 		hiz_cull_items_scratch.resize(opaque_element_count);
@@ -2575,13 +2596,17 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 			};
 
 			auto get_cull_flags = [](const GeometryInstanceForwardClustered *p_inst, const GeometryInstanceSurfaceDataCache *p_surf) -> uint32_t {
+				uint32_t flags = 0u;
 				if (p_inst->ignore_occlusion_culling ||
 						p_inst->transform_status == GeometryInstanceForwardClustered::TransformStatus::TELEPORTED ||
 						(p_surf->flags & (GeometryInstanceSurfaceDataCache::FLAG_USES_STENCIL | GeometryInstanceSurfaceDataCache::FLAG_EXCLUDES_PARTIAL_PREPASS)) ||
 						p_inst->mesh_instance.is_valid()) {
-					return RendererRD::HiZCullingRD::CULL_FLAG_ALWAYS_VISIBLE;
+					flags |= RendererRD::HiZCullingRD::CULL_FLAG_ALWAYS_VISIBLE;
 				}
-				return 0u;
+				if (p_surf->basepass_tier == RendererRD::HiZCullingRD::BASEPASS_TIER_PREPASSED_OPAQUE) {
+					flags |= RendererRD::HiZCullingRD::CULL_FLAG_SEED_OCCLUDER;
+				}
+				return flags;
 			};
 
 			AABB cur_aabb = inst->transformed_aabb;
@@ -2648,11 +2673,12 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 				p_render_data->scene_data->prev_cam_transform,
 				p_render_data->scene_data->taa_jitter,
 				p_render_data->scene_data->prev_taa_jitter,
-				p_render_data->render_region);
+				p_render_data->render_region,
+				hiz_frame_plan.use_occluder_seeding);
 	}
 
 	const RID hiz_pass1_indirect = use_gpu_hiz_culling ? rb_data->hiz_cull_buffers.indirect_pass1_buffer : RID();
-	const RID hiz_pass2_indirect = (use_gpu_hiz_culling && hiz_history_valid) ? rb_data->hiz_cull_buffers.indirect_pass2_buffer : RID();
+	const RID hiz_pass2_indirect = hiz_frame_plan.run_pass2 ? rb_data->hiz_cull_buffers.indirect_pass2_buffer : RID();
 
 	if (depth_pre_pass) { //depth pre pass
 		bool needs_pre_resolve = _needs_post_prepass_render(p_render_data, using_sdfgi || using_voxelgi);
@@ -2726,9 +2752,9 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 		resolve_depth_prepass_msaa();
 
 		// Two-Pass Hi-Z: rebuild current Hi-Z from Pass 1 depth (directly min-reduced over depth_msaa
-		// when MSAA is active), retest Pass-1-culled instances, and draw newly disoccluded Tier 0
-		// (or full) prepass instances via draw_list_draw_indirect.
-		if (use_gpu_hiz_culling && hiz_history_valid) {
+		// when MSAA is active), retest Pass-1-culled/deferred instances, and draw newly visible
+		// prepass instances via draw_list_draw_indirect.
+		if (hiz_frame_plan.build_hiz_after_prepass_pass1) {
 			RENDER_TIMESTAMP("Rebuild Hi-Z & GPU Cull Pass 2");
 			hiz_culling->build_hiz_pyramid(rb, current_frame);
 			hiz_culling->dispatch_cull_pass(
@@ -2736,16 +2762,17 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 					rb_data->hiz_cull_buffers,
 					opaque_element_count,
 					1u,
-					true,
+					hiz_history_valid,
 					p_render_data->scene_data->view_projection,
 					p_render_data->scene_data->cam_transform,
 					p_render_data->scene_data->prev_view_projection,
 					p_render_data->scene_data->prev_cam_transform,
 					p_render_data->scene_data->taa_jitter,
 					p_render_data->scene_data->prev_taa_jitter,
-					p_render_data->render_region);
+					p_render_data->render_region,
+					hiz_frame_plan.use_occluder_seeding);
 
-			if (prepass_count > 0) {
+			if (hiz_frame_plan.run_pass2_depth_prepass && prepass_count > 0) {
 				RD::get_singleton()->draw_command_begin_label("Render Depth Pre-Pass (Hi-Z Pass 2)");
 				RenderListParameters pass2_prepass_params = render_list_params;
 				pass2_prepass_params.indirect_command_buffer = hiz_pass2_indirect;
@@ -2914,7 +2941,7 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 	// Shadow pass can change the base uniform set samplers.
 	_update_render_base_uniform_set();
 
-	uint32_t opaque_pass_uniform_buffer_index = _setup_environment(p_render_data, is_reflection_probe, screen_size, screen_size, p_default_bg_color, true, using_motion_pass, false, using_d_buffer_decals);
+	uint32_t opaque_pass_uniform_buffer_index = _setup_environment(p_render_data, is_reflection_probe, screen_size, screen_size, p_default_bg_color, true, apply_opaque_alpha_multiplier, false, using_d_buffer_decals);
 
 	RID rp_uniform_set = _setup_render_pass_uniform_set(RENDER_LIST_OPAQUE, p_render_data, is_multiview, radiance_texture, samplers, opaque_pass_uniform_buffer_index, true);
 	RID rp_unfiltered_uniform_set;
@@ -2933,12 +2960,12 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 	const bool use_tier4_depth_equal = use_partial_depth_prepass;
 
 	{
-		bool render_motion_pass = !render_list[RENDER_LIST_MOTION].elements.is_empty();
-
 		{
-			// Keep COLOR_PASS_FLAG_MOTION_VECTORS strictly in the basepass (never in depth prepass).
-			uint32_t opaque_color_pass_flags = using_motion_pass ? (color_pass_flags & ~uint32_t(COLOR_PASS_FLAG_MOTION_VECTORS)) : color_pass_flags;
-			RID opaque_framebuffer = using_motion_pass ? rb_data->get_color_pass_fb(opaque_color_pass_flags, using_sss_diffuse_only) : color_framebuffer;
+			// Keep COLOR_PASS_FLAG_MOTION_VECTORS strictly in the opaque basepass (never in depth prepass
+			// and never stripped into a separate direct-draw RENDER_LIST_MOTION pass that bypasses Hi-Z).
+			const uint32_t opaque_color_pass_flags = color_pass_flags;
+			const RID opaque_framebuffer = color_framebuffer;
+			const Color velocity_clear_color = motion_policy.clear_velocity_to_invalid_sentinel ? Color(-1, -1, 0, 0) : Color(0, 0, 0, 0);
 
 			Vector<Color> c;
 			if (!load_color) {
@@ -2953,12 +2980,20 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 						c.push_back(Color(0, 0, 0, 0)); // Separate specular.
 					}
 					if (opaque_color_pass_flags & COLOR_PASS_FLAG_MOTION_VECTORS) {
-						c.push_back(Color(0, 0, 0, 0)); // Motion vector.
+						c.push_back(velocity_clear_color); // Motion vector.
 					}
 					if (using_sss_diffuse_only && (opaque_color_pass_flags & COLOR_PASS_FLAG_SEPARATE_SPECULAR)) {
 						c.push_back(Color(0, 0, 0, 0)); // Auxiliary diffuse-only SSSS target.
 					}
 				}
+			} else if (rb_data.is_valid() && (opaque_color_pass_flags & COLOR_PASS_FLAG_MOTION_VECTORS)) {
+				// When load_color is true (e.g. ENV_BG_CANVAS / ENV_BG_KEEP), the opaque basepass uses
+				// RD::DRAW_DEFAULT_ALL rather than RD::DRAW_CLEAR_COLOR_ALL, so explicitly clear the
+				// velocity buffer before the opaque basepass to avoid stale previous-frame velocity.
+				Vector<Color> motion_vector_clear_colors;
+				motion_vector_clear_colors.push_back(velocity_clear_color);
+				RD::get_singleton()->draw_list_begin(rb_data->get_velocity_only_fb(), RD::DRAW_CLEAR_ALL, motion_vector_clear_colors);
+				RD::get_singleton()->draw_list_end();
 			}
 			RenderListParameters render_list_params(
 					render_list[RENDER_LIST_OPAQUE].elements.ptr(),
@@ -2988,7 +3023,7 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 
 			RD::DrawFlags opaque_draw_flags = RD::DrawFlags((load_color ? RD::DRAW_DEFAULT_ALL : RD::DRAW_CLEAR_COLOR_ALL) | (depth_pre_pass ? RD::DRAW_DEFAULT_ALL : RD::DRAW_CLEAR_DEPTH));
 
-			if (use_gpu_hiz_culling && hiz_history_valid && depth_pre_pass) {
+			if (hiz_frame_plan.run_pass2 && depth_pre_pass) {
 				// Pass 2 indirect commands are already computed; issue Pass 1 and Pass 2 in the same draw list.
 				RD::FramebufferFormatID fb_format = RD::get_singleton()->framebuffer_get_format(opaque_framebuffer);
 				render_list_params.framebuffer_format = fb_format;
@@ -3002,9 +3037,9 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 			} else {
 				_render_list_with_draw_list(&render_list_params, opaque_framebuffer, opaque_draw_flags, c, 0.0f, 0u, p_render_data->render_region);
 
-				// When no depth prepass ran, rebuild current Hi-Z after Pass 1 basepass, run Pass 2 GPU cull,
-				// and draw newly disoccluded opaque instances in Pass 2 via draw_list_draw_indirect.
-				if (use_gpu_hiz_culling && hiz_history_valid && !depth_pre_pass) {
+				// When no depth prepass ran, build the current Hi-Z pyramid once after Pass 1 basepass,
+				// run Pass 2 GPU cull, and draw newly visible opaque instances via draw_list_draw_indirect.
+				if (hiz_frame_plan.build_hiz_after_basepass_pass1) {
 					RENDER_TIMESTAMP("Rebuild Hi-Z & GPU Cull Pass 2");
 					hiz_culling->build_hiz_pyramid(rb, current_frame);
 					hiz_culling->dispatch_cull_pass(
@@ -3012,14 +3047,15 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 							rb_data->hiz_cull_buffers,
 							opaque_element_count,
 							1u,
-							true,
+							hiz_history_valid,
 							p_render_data->scene_data->view_projection,
 							p_render_data->scene_data->cam_transform,
 							p_render_data->scene_data->prev_view_projection,
 							p_render_data->scene_data->prev_cam_transform,
 							p_render_data->scene_data->taa_jitter,
 							p_render_data->scene_data->prev_taa_jitter,
-							p_render_data->render_region);
+							p_render_data->render_region,
+							hiz_frame_plan.use_occluder_seeding);
 
 					RenderListParameters pass2_params = render_list_params;
 					pass2_params.indirect_command_buffer = hiz_pass2_indirect;
@@ -3031,65 +3067,14 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 
 		RD::get_singleton()->draw_command_end_label();
 
-		if (using_motion_pass) {
-			if (scale_type == SCALE_MFX) {
-				motion_vectors_store->process(rb,
-						p_render_data->scene_data->cam_projection, p_render_data->scene_data->cam_transform,
-						p_render_data->scene_data->prev_cam_projection, p_render_data->scene_data->prev_cam_transform);
-			} else {
-				Vector<Color> motion_vector_clear_colors;
-				motion_vector_clear_colors.push_back(Color(-1, -1, 0, 0));
-				RD::get_singleton()->draw_list_begin(rb_data->get_velocity_only_fb(), RD::DRAW_CLEAR_ALL, motion_vector_clear_colors);
-				RD::get_singleton()->draw_list_end();
-			}
-		}
-
-		if (render_motion_pass) {
-			RD::get_singleton()->draw_command_begin_label("Render Motion Pass");
-
-			RENDER_TIMESTAMP("Render Motion Pass");
-
-			rp_uniform_set = _setup_render_pass_uniform_set(RENDER_LIST_MOTION, p_render_data, is_multiview, radiance_texture, samplers, opaque_pass_uniform_buffer_index, true);
-			RID rp_motion_unfiltered_uniform_set;
-			if (filter_decision.opaque_needs_unfiltered_fallback) {
-				rp_motion_unfiltered_uniform_set = _setup_render_pass_uniform_set(RENDER_LIST_MOTION, p_render_data, is_multiview, radiance_texture, samplers, opaque_pass_uniform_buffer_index, true, true);
-			}
-
-			RenderListParameters render_list_params(
-					render_list[RENDER_LIST_MOTION].elements.ptr(),
-					render_list[RENDER_LIST_MOTION].element_info.ptr(),
-					render_list[RENDER_LIST_MOTION].elements.size(),
-					reverse_cull,
-					PASS_MODE_COLOR,
-					color_pass_flags,
-					rb_data.is_null(),
-					p_render_data->directional_light_soft_shadows,
-					rp_uniform_set,
-					get_debug_draw_mode() == RSE::VIEWPORT_DEBUG_DRAW_WIREFRAME,
-					Vector2(),
-					p_render_data->scene_data->lod_distance_multiplier,
-					p_render_data->scene_data->screen_mesh_lod_threshold,
-					p_render_data->scene_data->view_count,
-					0,
-					base_specialization,
-					!is_reflection_probe,
-					RID(),
-					0,
-					force_depth_equal,
-					use_tier4_depth_equal);
-			render_list_params.unfiltered_render_pass_uniform_set = rp_motion_unfiltered_uniform_set;
-			render_list_params.unfiltered_cluster_flags_mask = opaque_unfiltered_flags_mask;
-			render_list_params.unfiltered_non_tier4_clusters = filter_decision.fallback_for_non_tier0;
-			_render_list_with_draw_list(&render_list_params, color_framebuffer);
-
-			RD::get_singleton()->draw_command_end_label();
-		}
-
-		// Finalize the Reverse-Z Hi-Z pyramid from the complete opaque depth buffer
-		// so next frame's Pass 1 has full opaque occlusion coverage.
+		// Finalize the Reverse-Z Hi-Z pyramid for next frame's Pass 1.
+		// In the no-prepass path when Pass 2 already built Hi-Z from Pass 1 depth, reuse that
+		// conservatively valid pyramid instead of performing a redundant second build.
 		if (use_gpu_hiz_culling) {
-			RENDER_TIMESTAMP("Finalize Hi-Z");
-			hiz_culling->build_hiz_pyramid(rb, current_frame);
+			if (hiz_frame_plan.build_hiz_at_finalize) {
+				RENDER_TIMESTAMP("Finalize Hi-Z");
+				hiz_culling->build_hiz_pyramid(rb, current_frame);
+			}
 			rb->set_hiz_history_valid(true);
 			rb->set_hiz_last_frame(current_frame);
 			rb->set_hiz_prev_camera_state(p_render_data->scene_data->cam_transform, p_render_data->scene_data->cam_projection, p_render_data->scene_data->cam_orthogonal, p_render_data->scene_data->view_count);
@@ -3408,6 +3393,15 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 
 		RENDER_TIMESTAMP("< Resolve MSAA (Post-Transparent)");
 		RD::get_singleton()->draw_command_end_label();
+	}
+
+	// Fill uncovered sky/background motion vectors for MetalFX Temporal after Post-Transparent MSAA
+	// resolve so both resolved depth (rb->get_depth_texture) and resolved velocity (rb->get_velocity_buffer(false))
+	// are up to date and cannot be overwritten by the MSAA resolve pass.
+	if (rb_data.is_valid() && motion_policy.fill_background_motion_vectors) {
+		motion_vectors_store->process(rb,
+				p_render_data->scene_data->cam_projection, p_render_data->scene_data->cam_transform,
+				p_render_data->scene_data->prev_cam_projection, p_render_data->scene_data->prev_cam_transform);
 	}
 
 	RD::get_singleton()->draw_command_begin_label("Copy Framebuffer for SSIL/SSR");
