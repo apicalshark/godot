@@ -1107,13 +1107,10 @@ LightmapperRD::BakeError LightmapperRD::_denoise(RenderingDevice *p_rd, Ref<RDSh
 }
 
 LightmapperRD::BakeError LightmapperRD::bake(BakeQuality p_quality, bool p_use_denoiser, float p_denoiser_strength, int p_denoiser_range, int p_bounces, float p_bounce_indirect_energy, float p_bias, int p_max_texture_size, bool p_bake_sh, bool p_bake_shadowmask, bool p_texture_for_bounces, GenerateProbes p_generate_probes, const Ref<Image> &p_environment_panorama, const Basis &p_environment_transform, BakeStepFunc p_step_function, void *p_bake_userdata, float p_exposure_normalization, float p_supersampling_factor, RSE::LightmapDirectionalBasis p_directional_basis, bool p_export_bc6h) {
-	const bool bake_hl2_rnm = p_bake_sh && p_directional_basis == RSE::LIGHTMAP_DIRECTIONAL_BASIS_HL2_RNM;
-	if (p_bake_sh && p_directional_basis == RSE::LIGHTMAP_DIRECTIONAL_BASIS_AMBIENT_DICE) {
-		WARN_PRINT("Ambient Dice baking is not yet implemented; falling back to HL2 RNM directional lightmap baking.");
-	}
-	const bool use_hl2_rnm = bake_hl2_rnm || (p_bake_sh && p_directional_basis == RSE::LIGHTMAP_DIRECTIONAL_BASIS_AMBIENT_DICE);
-	const bool use_sh_l1 = p_bake_sh && !use_hl2_rnm;
-	const int directional_slice_count = use_sh_l1 ? 4 : (use_hl2_rnm ? 3 : 1);
+	const bool use_hl2_rnm = p_bake_sh && p_directional_basis == RSE::LIGHTMAP_DIRECTIONAL_BASIS_HL2_RNM;
+	const bool use_ambient_dice = p_bake_sh && p_directional_basis == RSE::LIGHTMAP_DIRECTIONAL_BASIS_AMBIENT_DICE;
+	const bool use_sh_l1 = p_bake_sh && !use_hl2_rnm && !use_ambient_dice;
+	const int directional_slice_count = use_sh_l1 ? 4 : (use_ambient_dice ? 6 : (use_hl2_rnm ? 3 : 1));
 	int denoiser = GLOBAL_GET("rendering/lightmapping/denoising/denoiser");
 	String oidn_path = EDITOR_GET("filesystem/tools/oidn/oidn_denoise_path");
 
@@ -1650,6 +1647,8 @@ LightmapperRD::BakeError LightmapperRD::bake(BakeQuality p_quality, bool p_use_d
 		defines += "\n#define USE_SH_LIGHTMAPS\n";
 	} else if (use_hl2_rnm) {
 		defines += "\n#define USE_HL2_RNM_LIGHTMAPS\n";
+	} else if (use_ambient_dice) {
+		defines += "\n#define USE_AMBIENT_DICE_LIGHTMAPS\n";
 	}
 
 	if (p_texture_for_bounces) {
@@ -2462,7 +2461,7 @@ LightmapperRD::BakeError LightmapperRD::bake(BakeQuality p_quality, bool p_use_d
 			// Compress uniformly to linear HDR 8 bpp unsigned BC6H (FORMAT_BPTC_RGBFU) across all slices.
 			Error compress_err = bc6h_img->_compress_from_channels(Image::COMPRESS_BPTC, Image::USED_CHANNELS_RGB, Image::COMPRESS_PROFILE_AUTOMATIC, Image::BPTC_FORCE_UNSIGNED);
 			if (compress_err != OK || bc6h_img->get_format() != Image::FORMAT_BPTC_RGBFU) {
-				WARN_PRINT("Direct BC6H lightmap compression failed or is unavailable; falling back to uncompressed HDR EXR.");
+				WARN_PRINT(vformat("Direct BC6H lightmap compression failed or is unavailable (error %d, format %s); falling back to uncompressed HDR EXR.", compress_err, Image::get_format_name(bc6h_img->get_format())));
 				all_compressed = false;
 				break;
 			}

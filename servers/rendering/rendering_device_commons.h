@@ -319,7 +319,16 @@ public:
 	enum ColorSpace {
 		COLOR_SPACE_REC709_LINEAR,
 		COLOR_SPACE_REC709_NONLINEAR_SRGB,
+		COLOR_SPACE_REC2020_LINEAR,
+		COLOR_SPACE_ACESCG_LINEAR,
 		COLOR_SPACE_MAX,
+	};
+
+	enum WorkingColorSpace {
+		WORKING_COLOR_SPACE_REC709 = 0,
+		WORKING_COLOR_SPACE_REC2020 = 1,
+		WORKING_COLOR_SPACE_ACESCG = 2,
+		WORKING_COLOR_SPACE_MAX,
 	};
 
 	// Breadcrumb markers are useful for debugging GPU crashes (i.e. DEVICE_LOST). Internally

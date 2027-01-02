@@ -36,6 +36,7 @@ void main() {
 
 #VERSION_DEFINES
 
+#include "../working_color_space_inc.glsl"
 #include "blur_raster_inc.glsl"
 
 layout(location = 0) in vec2 uv_interp;
@@ -288,11 +289,12 @@ void main() {
 	group3 = karis_cap_hue_preserving(group3 * scale, blur.glow_luminance_cap);
 	group4 = karis_cap_hue_preserving(group4 * scale, blur.glow_luminance_cap);
 
-	float w0 = 0.5 / (1.0 + max(dot(group0, vec3(0.2126, 0.7152, 0.0722)), 0.0));
-	float w1 = 0.125 / (1.0 + max(dot(group1, vec3(0.2126, 0.7152, 0.0722)), 0.0));
-	float w2 = 0.125 / (1.0 + max(dot(group2, vec3(0.2126, 0.7152, 0.0722)), 0.0));
-	float w3 = 0.125 / (1.0 + max(dot(group3, vec3(0.2126, 0.7152, 0.0722)), 0.0));
-	float w4 = 0.125 / (1.0 + max(dot(group4, vec3(0.2126, 0.7152, 0.0722)), 0.0));
+	vec3 luma_weights = working_color_space_luminance_weights((blur.flags >> FLAG_WORKING_COLOR_SPACE_SHIFT) & FLAG_WORKING_COLOR_SPACE_MASK);
+	float w0 = 0.5 / (1.0 + max(dot(group0, luma_weights), 0.0));
+	float w1 = 0.125 / (1.0 + max(dot(group1, luma_weights), 0.0));
+	float w2 = 0.125 / (1.0 + max(dot(group2, luma_weights), 0.0));
+	float w3 = 0.125 / (1.0 + max(dot(group3, luma_weights), 0.0));
+	float w4 = 0.125 / (1.0 + max(dot(group4, luma_weights), 0.0));
 	float w_sum = max(w0 + w1 + w2 + w3 + w4, 1e-5);
 	vec3 result = (group0 * w0 + group1 * w1 + group2 * w2 + group3 * w3 + group4 * w4) / w_sum;
 	result /= max(blur.luminance_multiplier, 1e-5);

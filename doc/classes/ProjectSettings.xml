@@ -2957,6 +2957,16 @@
 		<member name="rendering/camera/depth_of_field/depth_of_field_use_jitter" type="bool" setter="" getter="" default="false">
 			If [code]true[/code], jitters DOF samples to make effect slightly blurrier and hide lines created from low sample rates. This can result in a slightly grainy appearance when used with a low number of samples.
 		</member>
+		<member name="rendering/color_space/working_primaries" type="int" setter="" getter="" default="0">
+			Selects the linear RGB working color space primaries used by Forward+ and Mobile RenderingDevice shading, bloom, and tone mapping: [code]0[/code] for Rec.709 / sRGB (default, zero conversion overhead), [code]1[/code] for Rec.2020 (BT.2020), or [code]2[/code] for ACEScg (AP1).
+			When set to Rec.2020 or ACEScg, CPU-uploaded sRGB colors (lights, sky, fog, environment, and [code]source_color[/code] uniforms) and [code]source_color[/code] texture samples in spatial and sky shaders are automatically converted into the selected working primaries.
+			[b]Note:[/b] Custom user spatial or sky shaders that sample color textures without the [code]source_color[/code] hint or hardcode Rec.709 luminance weights are not automatically rewritten. The GLES3 Compatibility backend remains in Rec.709.
+		</member>
+		<member name="rendering/decals/d_buffer/enable" type="bool" setter="" getter="" default="false">
+			If [code]true[/code], projects compatible [Decal]s into intermediate D-Buffer render targets (premultiplied HDR albedo, view-space normal, and ORM) before opaque shading instead of evaluating decals inline during the opaque pass.
+			This optimization only activates when a full depth prepass is active ([member rendering/driver/depth_prepass/enable] is [code]true[/code] and partial depth prepass is disabled), mono full-viewport rendering is used, and all visible decals are D-Buffer compatible (no emission texture and default cull mask). Otherwise, the renderer automatically falls back to inline clustered decals.
+			[b]Note:[/b] Only supported when using the Forward+ rendering method.
+		</member>
 		<member name="rendering/driver/depth_prepass/disable_for_vendors" type="String" setter="" getter="" default="&quot;PowerVR,Mali,Adreno,Apple&quot;">
 			Disables [member rendering/driver/depth_prepass/enable] conditionally for certain vendors. By default, disables the depth prepass for mobile devices as mobile devices do not benefit from the depth prepass due to their unique architecture.
 		</member>
@@ -3022,9 +3032,15 @@
 		<member name="rendering/environment/ssil/quality" type="int" setter="" getter="" default="2">
 			Sets the quality of the screen-space indirect lighting effect. Higher values take more samples and so will result in better quality, at the cost of performance. Setting to [code]Ultra[/code] will use the [member rendering/environment/ssil/adaptive_target] setting.
 		</member>
+		<member name="rendering/environment/subsurface_scattering/subsurface_scattering_depth_rejection" type="float" setter="" getter="" default="1.0">
+			Controls the bilateral depth discontinuity falloff in screen-space subsurface scattering. Higher values attenuate neighbor samples more aggressively across foreground-to-background depth edges to prevent bleeding.
+		</member>
 		<member name="rendering/environment/subsurface_scattering/subsurface_scattering_depth_scale" type="float" setter="" getter="" default="0.01">
 			Scales the depth over which the subsurface scattering effect is applied. A high value may allow light to scatter into a part of the mesh or another mesh that is close in screen space but far in depth. See also [member rendering/environment/subsurface_scattering/subsurface_scattering_scale].
 			[b]Note:[/b] This property is only read when the project starts. To set the subsurface scattering depth scale at runtime, call [method RenderingServer.sub_surface_scattering_set_scale] instead.
+		</member>
+		<member name="rendering/environment/subsurface_scattering/subsurface_scattering_diffuse_only_rt" type="bool" setter="" getter="" default="false">
+			If [code]true[/code], Forward+ isolates diffuse-only irradiance into an auxiliary subsurface scattering render target so emission, ambient lighting, fog, and specular highlights are never blurred, and viewport alpha is preserved for transparent backgrounds.
 		</member>
 		<member name="rendering/environment/subsurface_scattering/subsurface_scattering_quality" type="int" setter="" getter="" default="1">
 			Sets the quality of the subsurface scattering effect. Higher values are slower but look nicer. This affects the rendering of materials that have [member BaseMaterial3D.subsurf_scatter_enabled] set to [code]true[/code], along with [ShaderMaterial]s that set [code]SSS_STRENGTH[/code].
@@ -3219,6 +3235,9 @@
 		</member>
 		<member name="rendering/lights_and_shadows/directional_shadow/soft_shadow_filter_quality.mobile" type="int" setter="" getter="" default="0">
 			Lower-end override for [member rendering/lights_and_shadows/directional_shadow/soft_shadow_filter_quality] on mobile devices, due to performance concerns or driver support.
+		</member>
+		<member name="rendering/lights_and_shadows/kulla_conty_energy_compensation/enable" type="bool" setter="" getter="" default="false">
+			If [code]true[/code], Forward+ evaluates the reciprocal Kulla-Conty multiple-scattering [code]f_ms[/code] lobe using precomputed 32x32 [code]R_sF1[/code] and 32-texel [code]R_sF1_avg[/code] LUTs instead of view-only Turquin split-sum scaling.
 		</member>
 		<member name="rendering/lights_and_shadows/multi_bounce_occlusion/enabled" type="bool" setter="" getter="" default="false">
 			If [code]true[/code], approximates local multi-bounce global illumination in ambient occlusion by integrating albedo information.
@@ -3605,6 +3624,27 @@
 		</member>
 		<member name="rendering/textures/webp_compression/lossless_compression_factor" type="float" setter="" getter="" default="25">
 			The default compression factor for lossless WebP. Decompression speed is mostly unaffected by the compression factor. Supported values are 0 to 100.
+		</member>
+		<member name="rendering/transparency/reduced_res_vfx/bilateral_depth_sigma" type="float" setter="" getter="" default="0.5">
+			Depth sensitivity (standard deviation in view-space depth units) for the joint bilateral filter used to upsample reduced-resolution transparent VFX when [member rendering/transparency/reduced_res_vfx/mode] is enabled. Smaller values preserve sharper foreground depth edges and reduce silhouette bleeding; larger values produce smoother upsampling across depth discontinuities.
+			[b]Note:[/b] Only supported when using the Forward+ rendering method.
+		</member>
+		<member name="rendering/transparency/reduced_res_vfx/bilateral_spatial_sigma" type="float" setter="" getter="" default="1.0">
+			Spatial Gaussian standard deviation (in reduced-resolution texels) for the 3×3 joint bilateral filter used to upsample reduced-resolution transparent VFX when [member rendering/transparency/reduced_res_vfx/mode] is enabled.
+			[b]Note:[/b] Only supported when using the Forward+ rendering method.
+		</member>
+		<member name="rendering/transparency/reduced_res_vfx/mode" type="int" setter="" getter="" default="0">
+			Controls reduced-resolution rendering and joint bilateral depth-aware upsampling for eligible alpha-blended ([constant BaseMaterial3D.BLEND_MODE_MIX]) particle effects:
+			- [code]0[/code] ([b]Disabled[/b]): Render all transparent particles at full resolution.
+			- [code]1[/code] ([b]Half Resolution[/b]): Render eligible particles at half width and height (4× fewer pixels) and composite with a 3×3 joint bilateral upsample.
+			- [code]2[/code] ([b]Quarter Resolution[/b]): Render eligible particles at quarter width and height (16× fewer pixels) and composite with a 3×3 joint bilateral upsample.
+			Automatically falls back to full resolution when a sub-rectangle render region is active.
+			[b]Note:[/b] Only supported when using the Forward+ rendering method.
+		</member>
+		<member name="rendering/transparency/wboit/enable" type="bool" setter="" getter="" default="false">
+			If [code]true[/code], enables single-pass Weighted Blended Order-Independent Transparency (WBOIT) for standard alpha-blended ([constant BaseMaterial3D.BLEND_MODE_MIX]) transparent surfaces, eliminating depth-sorting popping artifacts on overlapping transparent geometry.
+			Materials that read the screen texture, use non-mix blend modes, use alpha-to-coverage, write depth explicitly, or use stencil/overdraw debug modes continue to use the legacy depth-sorted transparent pass.
+			[b]Note:[/b] Only supported when using the Forward+ rendering method.
 		</member>
 		<member name="rendering/viewport/hdr_2d" type="bool" setter="" getter="" default="false">
 			If [code]true[/code], enables [member Viewport.use_hdr_2d] on the root Viewport. 2D rendering will use a high dynamic range (HDR) [code]RGBA16[/code] format framebuffer. Additionally, 2D rendering will be performed on linear values and will be converted using the appropriate transfer function immediately before blitting to the screen.

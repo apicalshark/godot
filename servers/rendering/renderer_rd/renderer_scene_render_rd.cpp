@@ -43,6 +43,7 @@
 #include "servers/rendering/rendering_server_enums.h"
 #include "servers/rendering/shader_include_db.h"
 #include "servers/rendering/storage/camera_attributes_storage.h"
+#include "servers/rendering/working_color_space.h"
 
 void get_vogel_disk(float *r_kernel, int p_sample_count) {
 	const float golden_angle = 2.4;
@@ -124,13 +125,14 @@ Ref<Image> RendererSceneRenderRD::environment_bake_panorama(RID p_env, bool p_ba
 	}
 	use_octmap = use_octmap || (environment_background == RSE::ENV_BG_SKY && environment_get_sky(p_env).is_valid());
 
+	const RD::WorkingColorSpace working_color_space = WorkingColorSpaceUtil::get_working_color_space();
 	Color ambient_color;
 	float ambient_color_sky_mix = 0.0;
 	if (use_ambient_light) {
 		ambient_color_sky_mix = environment_get_ambient_sky_contribution(p_env);
 		const float ambient_energy = environment_get_ambient_light_energy(p_env);
 		ambient_color = environment_get_ambient_light(p_env);
-		ambient_color = ambient_color.srgb_to_linear();
+		ambient_color = WorkingColorSpaceUtil::srgb_to_working_linear(ambient_color, working_color_space);
 		ambient_color.r *= ambient_energy;
 		ambient_color.g *= ambient_energy;
 		ambient_color.b *= ambient_energy;
@@ -149,7 +151,7 @@ Ref<Image> RendererSceneRenderRD::environment_bake_panorama(RID p_env, bool p_ba
 	} else {
 		const float bg_energy_multiplier = environment_get_bg_energy_multiplier(p_env);
 		Color panorama_color = ((environment_background == RSE::ENV_BG_CLEAR_COLOR) ? RSG::texture_storage->get_default_clear_color() : environment_get_bg_color(p_env));
-		panorama_color = panorama_color.srgb_to_linear();
+		panorama_color = WorkingColorSpaceUtil::srgb_to_working_linear(panorama_color, working_color_space);
 		panorama_color.r *= bg_energy_multiplier;
 		panorama_color.g *= bg_energy_multiplier;
 		panorama_color.b *= bg_energy_multiplier;
@@ -470,10 +472,13 @@ void RendererSceneRenderRD::_render_buffers_post_process_and_tonemap(const Rende
 	bool can_use_storage = _render_buffers_can_be_storage();
 
 	RSE::ViewportScaling3DMode scale_mode = rb->get_scaling_3d_mode();
-	bool use_upscaled_texture = rb->has_upscaled_texture() && (scale_mode == RSE::VIEWPORT_SCALING_3D_MODE_FSR2 || scale_mode == RSE::VIEWPORT_SCALING_3D_MODE_METALFX_TEMPORAL);
+	SpatialUpscaler *plugin_upscaler = SpatialUpscaler::get_plugin(scale_mode);
+	bool use_upscaled_texture = rb->has_upscaled_texture() && (scale_mode == RSE::VIEWPORT_SCALING_3D_MODE_FSR2 || scale_mode == RSE::VIEWPORT_SCALING_3D_MODE_METALFX_TEMPORAL || scale_mode == RSE::VIEWPORT_SCALING_3D_MODE_CHECKERBOARD || (plugin_upscaler != nullptr && plugin_upscaler->is_temporal()));
 	SpatialUpscaler *spatial_upscaler = nullptr;
 	if (can_use_effects) {
-		if (scale_mode == RSE::VIEWPORT_SCALING_3D_MODE_FSR) {
+		if (plugin_upscaler != nullptr && !plugin_upscaler->is_temporal()) {
+			spatial_upscaler = plugin_upscaler;
+		} else if (scale_mode == RSE::VIEWPORT_SCALING_3D_MODE_FSR) {
 			spatial_upscaler = fsr;
 		} else if (scale_mode == RSE::VIEWPORT_SCALING_3D_MODE_METALFX_SPATIAL) {
 #if METAL_ENABLED
@@ -864,6 +869,7 @@ void RendererSceneRenderRD::_render_buffers_post_process_and_tonemap(const Rende
 		tonemap.use_1d_color_correction = false;
 		tonemap.color_correction_texture = texture_storage->texture_rd_get_default(RendererRD::TextureStorage::DEFAULT_RD_TEXTURE_3D_WHITE);
 		tonemap.convert_to_srgb = !using_hdr;
+		tonemap.working_color_space = WorkingColorSpaceUtil::get_working_color_space();
 
 		if (can_use_effects && p_render_data->environment.is_valid()) {
 			tonemap.use_bcs = environment_get_adjustments_enabled(p_render_data->environment);
@@ -1072,7 +1078,18 @@ void RendererSceneRenderRD::_render_buffers_post_process_and_tonemap(const Rende
 				RID source_texture = rb->get_texture_slice(source_context, SNAME("destination"), v, 0);
 				RID dest_texture = texture_storage->render_target_get_rd_texture_slice(render_target, v);
 
-				spatial_upscaler->process(rb, source_texture, dest_texture);
+				SpatialUpscaler::Context ctx;
+				ctx.render_buffers = rb;
+				ctx.source_texture = source_texture;
+				ctx.destination_texture = dest_texture;
+				ctx.depth_texture = rb->has_depth_texture() ? rb->get_depth_texture(v) : RID();
+				ctx.velocity_texture = rb->has_velocity_buffer(false) ? rb->get_velocity_buffer(false, v) : RID();
+				ctx.view_index = v;
+				ctx.frame_index = frame_index;
+				ctx.jitter = p_render_data->scene_data ? (p_render_data->scene_data->taa_jitter * Vector2(rb->get_internal_size()) * 0.5f) : Vector2();
+				ctx.is_temporal = spatial_upscaler->is_temporal();
+
+				spatial_upscaler->process_with_context(ctx);
 			}
 		} else {
 			// If no spatial upscaler is set, we are using bilinear or nearest filtering for scaling.
@@ -1170,6 +1187,7 @@ void RendererSceneRenderRD::_post_process_subpass(RID p_source_texture, RID p_fr
 	tonemap.use_1d_color_correction = false;
 	tonemap.color_correction_texture = texture_storage->texture_rd_get_default(RendererRD::TextureStorage::DEFAULT_RD_TEXTURE_3D_WHITE);
 	tonemap.convert_to_srgb = !using_hdr;
+	tonemap.working_color_space = WorkingColorSpaceUtil::get_working_color_space();
 
 	if (can_use_effects && p_render_data->environment.is_valid()) {
 		tonemap.use_bcs = environment_get_adjustments_enabled(p_render_data->environment);

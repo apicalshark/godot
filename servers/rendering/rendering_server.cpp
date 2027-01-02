@@ -2939,6 +2939,8 @@ void RenderingServer::_bind_methods() {
 	BIND_ENUM_CONSTANT(RSE::VIEWPORT_SCALING_3D_MODE_METALFX_SPATIAL);
 	BIND_ENUM_CONSTANT(RSE::VIEWPORT_SCALING_3D_MODE_METALFX_TEMPORAL);
 	BIND_ENUM_CONSTANT(RSE::VIEWPORT_SCALING_3D_MODE_NEAREST);
+	BIND_ENUM_CONSTANT(RSE::VIEWPORT_SCALING_3D_MODE_CHECKERBOARD);
+	BIND_ENUM_CONSTANT(RSE::VIEWPORT_SCALING_3D_MODE_CUSTOM);
 	BIND_ENUM_CONSTANT(RSE::VIEWPORT_SCALING_3D_MODE_MAX);
 
 	BIND_ENUM_CONSTANT(RSE::VIEWPORT_UPDATE_DISABLED);
@@ -3754,6 +3756,11 @@ void RenderingServer::init() {
 	GLOBAL_DEF("rendering/driver/depth_prepass/partial_prepass", true);
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/driver/depth_prepass/prepass_min_screen_coverage", PROPERTY_HINT_RANGE, "0.0,1.0,0.01"), 0.10f);
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/driver/depth_prepass/near_alpha_test_screen_coverage", PROPERTY_HINT_RANGE, "0.0,1.0,0.01"), 0.08f);
+	GLOBAL_DEF("rendering/transparency/wboit/enable", false);
+	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/transparency/reduced_res_vfx/mode", PROPERTY_HINT_ENUM, "Disabled,Half Resolution,Quarter Resolution"), 0);
+	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/transparency/reduced_res_vfx/bilateral_depth_sigma", PROPERTY_HINT_RANGE, "0.01,10.0,0.01,or_greater"), 0.5f);
+	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/transparency/reduced_res_vfx/bilateral_spatial_sigma", PROPERTY_HINT_RANGE, "0.1,4.0,0.05"), 1.0f);
+	GLOBAL_DEF("rendering/decals/d_buffer/enable", false);
 	GLOBAL_DEF("rendering/renderer/mobile/warn_on_subpass_break", false);
 
 	GLOBAL_DEF_RST("rendering/textures/default_filters/use_nearest_mipmap_filter", false);
@@ -3797,7 +3804,7 @@ void RenderingServer::init() {
 		String mode_hints;
 		String mode_hints_metal;
 		{
-			Vector<String> mode_hints_arr = { "Nearest (Fastest):5", "Bilinear (Fastest):0", "FSR 1.0 (Fast):1", "FSR 2.2 (Slow):2" };
+			Vector<String> mode_hints_arr = { "Nearest (Fastest):5", "Bilinear (Fastest):0", "FSR 1.0 (Fast):1", "FSR 2.2 (Slow):2", "Checkerboard (2x2 Q-Buffer):6", "Custom Plugin:7" };
 			mode_hints = String(",").join(mode_hints_arr);
 
 			mode_hints_arr.push_back("MetalFX (Spatial - Fast):3");
@@ -3826,6 +3833,9 @@ void RenderingServer::init() {
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/environment/subsurface_scattering/subsurface_scattering_quality", PROPERTY_HINT_ENUM, "Disabled (Fastest),Low (Fast),Medium (Average),High (Slow)"), 1);
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/environment/subsurface_scattering/subsurface_scattering_scale", PROPERTY_HINT_RANGE, "0.001,1,0.001"), 0.05);
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/environment/subsurface_scattering/subsurface_scattering_depth_scale", PROPERTY_HINT_RANGE, "0.001,1,0.001"), 0.01);
+	GLOBAL_DEF("rendering/environment/subsurface_scattering/subsurface_scattering_diffuse_only_rt", false);
+	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/environment/subsurface_scattering/subsurface_scattering_depth_rejection", PROPERTY_HINT_RANGE, "0.0,20.0,0.01"), 1.0);
+	GLOBAL_DEF("rendering/lights_and_shadows/kulla_conty_energy_compensation/enable", false);
 
 	GLOBAL_DEF_RST(PropertyInfo(Variant::INT, "rendering/limits/global_shader_variables/buffer_size", PROPERTY_HINT_RANGE, "1024,1048576,1"), 65536);
 

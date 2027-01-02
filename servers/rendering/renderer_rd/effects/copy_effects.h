@@ -82,6 +82,7 @@ private:
 
 	enum {
 		BLUR_FLAG_USE_ORTHOGONAL_PROJECTION = (1 << 1),
+		BLUR_FLAG_WORKING_COLOR_SPACE_SHIFT = 3,
 	};
 
 	struct BlurRasterPushConstant {
@@ -359,6 +360,7 @@ private:
 		SpecularMergeShaderRD shader;
 		RID shader_version;
 		PipelineCacheRD pipelines[SPECULAR_MERGE_MAX];
+		PipelineCacheRD pipelines_preserve_alpha[SPECULAR_MERGE_MAX];
 
 	} specular_merge;
 
@@ -383,6 +385,9 @@ private:
 		float luminance_multiplier;
 		float auto_exposure_scale;
 		float upsample_weight;
+
+		uint32_t working_color_space;
+		uint32_t pad[3];
 	};
 
 	struct KarisBloom {
@@ -437,7 +442,7 @@ public:
 	void octmap_roughness(RID p_source_rd_texture, RID p_dest_texture, uint32_t p_sample_count, float p_roughness, uint32_t p_source_size, uint32_t p_dest_size, float p_border_size);
 	void octmap_roughness_raster(RID p_source_rd_texture, RID p_dest_framebuffer, uint32_t p_sample_count, float p_roughness, uint32_t p_source_size, uint32_t p_dest_size, float p_border_size);
 
-	void merge_specular(RID p_dest_framebuffer, RID p_specular, RID p_base, RID p_reflection, uint32_t p_view_count);
+	void merge_specular(RID p_dest_framebuffer, RID p_specular, RID p_base, RID p_reflection, uint32_t p_view_count, bool p_preserve_dst_alpha = false);
 };
 
 } // namespace RendererRD

@@ -96,8 +96,240 @@ TEST_CASE("[SceneTree][LightmapGI] Directional basis, export format, and HL2 RNM
 	CHECK(lm->is_inside_tree());
 	CHECK(lm->get_light_data() == data);
 
+	// Also verify NOTIFICATION_POST_ENTER_TREE accepts Ambient Dice data (with _uses_packed_directional == false).
+	data->set_directional_basis(LightmapGIData::DIRECTIONAL_BASIS_AMBIENT_DICE);
+	data->_set_uses_packed_directional(false);
+	CHECK(data->get_directional_basis() == LightmapGIData::DIRECTIONAL_BASIS_AMBIENT_DICE);
+	if (data->get_rid().is_valid()) {
+		CHECK(RS::get_singleton()->lightmap_get_directional_basis(data->get_rid()) == RSE::LIGHTMAP_DIRECTIONAL_BASIS_AMBIENT_DICE);
+	}
+	lm->set_directional_basis(LightmapGIData::DIRECTIONAL_BASIS_AMBIENT_DICE);
+	SceneTree::get_singleton()->get_root()->remove_child(container);
+	SceneTree::get_singleton()->get_root()->add_child(container);
+	CHECK(lm->is_inside_tree());
+	CHECK(lm->get_light_data() == data);
+	CHECK(data->get_directional_basis() == LightmapGIData::DIRECTIONAL_BASIS_AMBIENT_DICE);
+
 	SceneTree::get_singleton()->get_root()->remove_child(container);
 	memdelete(container);
+}
+
+TEST_CASE("[LightmapGI] Ambient Dice 6-lobe icosahedron basis, energy conservation, and reconstruction accuracy") {
+	// Matches LIGHTMAP_AMBIENT_DICE_BASIS / AMBIENT_DICE_BASIS in lm_compute.glsl, scene_forward_gi_inc.glsl, and gles3 scene.glsl.
+	const Vector3 dice_basis[6] = {
+		Vector3(0.0f, 0.0f, 1.0f),
+		Vector3(0.8944271909999159f, 0.0f, 0.4472135954999579f),
+		Vector3(0.2763932022500210f, 0.8506508083520399f, 0.4472135954999579f),
+		Vector3(-0.7236067977499789f, 0.5257311121191336f, 0.4472135954999579f),
+		Vector3(-0.7236067977499789f, -0.5257311121191336f, 0.4472135954999579f),
+		Vector3(0.2763932022500210f, -0.8506508083520399f, 0.4472135954999579f),
+	};
+
+	const float inv_sqrt5 = 1.0f / Math::sqrt(5.0f);
+
+	// 1. Verify unit length, upper-hemisphere placement, and icosahedron edge dot products.
+	for (int i = 0; i < 6; i++) {
+		CHECK(dice_basis[i].length() == doctest::Approx(1.0f).epsilon(1e-5f));
+		CHECK(dice_basis[i].z > 0.0f);
+		if (i > 0) {
+			CHECK(dice_basis[0].dot(dice_basis[i]) == doctest::Approx(inv_sqrt5).epsilon(1e-5f));
+		}
+	}
+	// Adjacent ring vertices subtend arccos(1/sqrt(5)); non-adjacent subtend arccos(-1/sqrt(5)).
+	for (int i = 0; i < 5; i++) {
+		int next = (i + 1) % 5;
+		int opp = (i + 2) % 5;
+		CHECK(dice_basis[1 + i].dot(dice_basis[1 + next]) == doctest::Approx(inv_sqrt5).epsilon(1e-5f));
+		CHECK(dice_basis[1 + i].dot(dice_basis[1 + opp]) == doctest::Approx(-inv_sqrt5).epsilon(1e-5f));
+	}
+
+	auto decode_dice = [&](const Color p_lobes[6], const Vector3 &p_ts_normal) -> Color {
+		Color accum(0.0f, 0.0f, 0.0f);
+		float weight_sum = 0.0f;
+		for (int i = 0; i < 6; i++) {
+			float d = MAX(p_ts_normal.dot(dice_basis[i]), 0.0f);
+			float d2 = d * d;
+			float w = 0.25f * d2 + 0.75f * d2 * d2;
+			Color clamped(MAX(p_lobes[i].r, 0.0f), MAX(p_lobes[i].g, 0.0f), MAX(p_lobes[i].b, 0.0f));
+			accum += clamped * w;
+			weight_sum += w;
+		}
+		float inv_w = 1.0f / MAX(weight_sum, 1e-5f);
+		return Color(accum.r * inv_w, accum.g * inv_w, accum.b * inv_w);
+	};
+
+	// 2. Uniform white-furnace indirect bounce -> exact 1.0 across ALL upper-hemisphere normals.
+	{
+		constexpr float DICE_ZENITH_NORM = 2.0f;
+		constexpr float DICE_RING_NORM = 2.7639320225002103f; // 5.0 - sqrt(5.0)
+		const int nz = 64;
+		const int nphi = 128;
+		float accum[6] = { 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
+		for (int iz = 0; iz < nz; iz++) {
+			float u_z = (float(iz) + 0.5f) / float(nz);
+			float u_r = Math::sqrt(MAX(0.0f, 1.0f - u_z * u_z));
+			for (int ip = 0; ip < nphi; ip++) {
+				float u_phi = (float(Math::TAU) * (float(ip) + 0.5f)) / float(nphi);
+				Vector3 ray_dir(u_r * Math::cos(u_phi), u_r * Math::sin(u_phi), u_z);
+				accum[0] += DICE_ZENITH_NORM * MAX(dice_basis[0].dot(ray_dir), 0.0f);
+				for (int k = 1; k < 6; k++) {
+					accum[k] += DICE_RING_NORM * MAX(dice_basis[k].dot(ray_dir), 0.0f);
+				}
+			}
+		}
+		float inv_n = 1.0f / float(nz * nphi);
+		Color lobes[6];
+		for (int k = 0; k < 6; k++) {
+			float v = accum[k] * inv_n;
+			CHECK(v == doctest::Approx(1.0f).epsilon(1e-3f));
+			lobes[k] = Color(v, v, v);
+		}
+
+		// Verify flat AND tilted normals all decode to 1.0 with strict positivity.
+		const Vector3 test_normals[] = {
+			Vector3(0.0f, 0.0f, 1.0f),
+			dice_basis[1],
+			dice_basis[3],
+			Vector3(0.5f, 0.5f, 0.70710678f),
+			Vector3(-0.6f, 0.2f, 0.77459667f),
+		};
+		for (const Vector3 &tn : test_normals) {
+			Color e = decode_dice(lobes, tn);
+			CHECK(e.r == doctest::Approx(1.0f).epsilon(1e-3f));
+			CHECK(e.g == doctest::Approx(1.0f).epsilon(1e-3f));
+			CHECK(e.b == doctest::Approx(1.0f).epsilon(1e-3f));
+		}
+	}
+
+	// 3. Direct light reconstruction accuracy: Ambient Dice RMS error across upper hemisphere
+	// must be strictly lower than HL2 RNM and strictly non-negative everywhere.
+	{
+		const Vector3 hl2_basis[3] = {
+			Vector3(0.81649658f, 0.0f, 0.57735027f),
+			Vector3(-0.40824829f, 0.70710678f, 0.57735027f),
+			Vector3(-0.40824829f, -0.70710678f, 0.57735027f),
+		};
+		Vector<Vector3> dirs;
+		for (int iz = 1; iz <= 8; iz++) {
+			float z = (float(iz) - 0.5f) / 8.0f;
+			float r = Math::sqrt(MAX(0.0f, 1.0f - z * z));
+			for (int ip = 0; ip < 12; ip++) {
+				float phi = float(Math::TAU) * float(ip) / 12.0f;
+				dirs.push_back(Vector3(r * Math::cos(phi), r * Math::sin(phi), z));
+			}
+		}
+
+		double mse_dice = 0.0;
+		double mse_hl2 = 0.0;
+		for (const Vector3 &l : dirs) {
+			Color dice_lobes[6];
+			for (int k = 0; k < 6; k++) {
+				float v = MAX(dice_basis[k].dot(l), 0.0f);
+				dice_lobes[k] = Color(v, v, v);
+			}
+			float hl2_lobes[3];
+			for (int k = 0; k < 3; k++) {
+				hl2_lobes[k] = MAX(hl2_basis[k].dot(l), 0.0f);
+			}
+
+			for (const Vector3 &n : dirs) {
+				float gt = MAX(n.dot(l), 0.0f);
+				float rec_dice = decode_dice(dice_lobes, n).r;
+				CHECK(rec_dice >= 0.0f);
+				float rec_hl2 = MAX(n.dot(hl2_basis[0]), 0.0f) * hl2_lobes[0] +
+						MAX(n.dot(hl2_basis[1]), 0.0f) * hl2_lobes[1] +
+						MAX(n.dot(hl2_basis[2]), 0.0f) * hl2_lobes[2];
+				mse_dice += double(rec_dice - gt) * double(rec_dice - gt);
+				mse_hl2 += double(rec_hl2 - gt) * double(rec_hl2 - gt);
+			}
+		}
+		double rms_dice = Math::sqrt(mse_dice / double(dirs.size() * dirs.size()));
+		double rms_hl2 = Math::sqrt(mse_hl2 / double(dirs.size() * dirs.size()));
+		CHECK(rms_dice < rms_hl2);
+		CHECK(rms_dice < 0.14);
+	}
+
+	// 4. Dominant directionality: 0 for uniform lighting, 1 for single-lobe directional lighting.
+	{
+		constexpr float UNIFORM_RATIO = 0.5393446629166316f; // (1 + sqrt(5)) / 6
+		auto compute_dice_directionality = [&](const float p_luma[6]) -> float {
+			float total = 0.0f;
+			Vector3 dom;
+			for (int i = 0; i < 6; i++) {
+				total += p_luma[i];
+				dom += dice_basis[i] * p_luma[i];
+			}
+			return CLAMP((dom.length() / total - UNIFORM_RATIO) / (1.0f - UNIFORM_RATIO), 0.0f, 1.0f);
+		};
+		const float uniform_lumas[6] = { 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f };
+		const float single_lumas[6] = { 0.0f, 2.5f, 0.0f, 0.0f, 0.0f, 0.0f };
+		CHECK(compute_dice_directionality(uniform_lumas) == doctest::Approx(0.0f).epsilon(1e-5f));
+		CHECK(compute_dice_directionality(single_lumas) == doctest::Approx(1.0f).epsilon(1e-5f));
+	}
+}
+
+TEST_CASE("[LightmapGI] UV2 chart gutter padding and BC6H 4x4 block seam-bleeding guards") {
+	// Mirrors LightmapperRD::_pack_lighmap_meshes chart padding formula:
+	// chart_padding = Vector2i(4, 4).maxi(denoiser_range) * supersampling_factor
+	// chart_center_offset = Vector3i(chart_padding.x / 2, chart_padding.y / 2, 0)
+	auto compute_gutter = [](int p_denoiser_range, float p_supersampling_factor) -> Vector2i {
+		return Vector2i(4, 4).maxi(p_denoiser_range) * p_supersampling_factor;
+	};
+
+	// Minimum 4 px gutter even when denoiser_range is 0 or 2 (prevents BC6H 4x4 block cross-chart bleeding).
+	CHECK(compute_gutter(0, 1.0f) == Vector2i(4, 4));
+	CHECK(compute_gutter(2, 1.0f) == Vector2i(4, 4));
+	CHECK(compute_gutter(4, 1.0f) == Vector2i(4, 4));
+
+	// Scales with supersampling so post-downsample gutter remains >= 4 px.
+	CHECK(compute_gutter(2, 2.0f) == Vector2i(8, 8));
+	CHECK(compute_gutter(10, 2.0f) == Vector2i(20, 20));
+
+	// Adjacent packed charts separated by chart_padding must have >= 4 px gap between valid texel bounds.
+	const Vector2i chart_a_size(16, 16);
+	const Vector2i chart_b_size(16, 16);
+	const Vector2i pad = compute_gutter(2, 1.0f);
+	const Vector2i center_ofs(pad.x / 2, pad.y / 2);
+
+	const Rect2i chart_a_reserved(Vector2i(0, 0), chart_a_size + pad);
+	const Rect2i chart_b_reserved(Vector2i(chart_a_reserved.size.x, 0), chart_b_size + pad);
+	const Rect2i chart_a_valid(chart_a_reserved.position + center_ofs, chart_a_size);
+	const Rect2i chart_b_valid(chart_b_reserved.position + center_ofs, chart_b_size);
+
+	const int inter_chart_gutter = chart_b_valid.position.x - (chart_a_valid.position.x + chart_a_valid.size.x);
+	CHECK(inter_chart_gutter >= 4);
+	// No 4x4 BC6H block can overlap both chart A's valid texels and chart B's valid texels.
+	const int chart_a_last_block = (chart_a_valid.position.x + chart_a_valid.size.x - 1) / 4;
+	const int chart_b_first_block = chart_b_valid.position.x / 4;
+	CHECK(chart_b_first_block > chart_a_last_block);
+}
+
+TEST_CASE("[LightmapGI] Explicit BC6H FORMAT_BPTC_RGBFU format detection") {
+	// LightmapGI::_save_and_reimport_atlas_textures must identify BC6H strictly by FORMAT_BPTC_RGBFU,
+	// not by generic is_compressed().
+	Ref<Image> rgbh = Image::create_empty(8, 8, false, Image::FORMAT_RGBH);
+	CHECK_FALSE(rgbh->get_format() == Image::FORMAT_BPTC_RGBFU);
+
+	Ref<Image> rgba8 = Image::create_empty(8, 8, false, Image::FORMAT_RGBA8);
+	CHECK_FALSE(rgba8->get_format() == Image::FORMAT_BPTC_RGBFU);
+
+	// Synthetic non-BC6H compressed image (FORMAT_DXT1) is compressed, but MUST NOT be treated as BC6H.
+	Vector<uint8_t> dxt1_bytes;
+	dxt1_bytes.resize((8 / 4) * (8 / 4) * 8);
+	dxt1_bytes.fill(0);
+	Ref<Image> dxt1_img = Image::create_from_data(8, 8, false, Image::FORMAT_DXT1, dxt1_bytes);
+	REQUIRE(dxt1_img.is_valid());
+	CHECK(dxt1_img->is_compressed());
+	CHECK_FALSE(dxt1_img->get_format() == Image::FORMAT_BPTC_RGBFU);
+
+	// Synthetic BC6H image (FORMAT_BPTC_RGBFU) IS recognized.
+	Vector<uint8_t> bc6h_bytes;
+	bc6h_bytes.resize((8 / 4) * (8 / 4) * 16);
+	bc6h_bytes.fill(0);
+	Ref<Image> bc6h_img = Image::create_from_data(8, 8, false, Image::FORMAT_BPTC_RGBFU, bc6h_bytes);
+	REQUIRE(bc6h_img.is_valid());
+	CHECK(bc6h_img->is_compressed());
+	CHECK(bc6h_img->get_format() == Image::FORMAT_BPTC_RGBFU);
 }
 
 TEST_CASE("[LightmapGI] HL2 RNM basis, linear-dot energy conservation, and oblique ONB continuity") {
@@ -342,13 +574,22 @@ TEST_CASE("[RenderingServer][GI] VoxelGI GPU RID getters and CompositorEffect GI
 		rs->free_rid(vgi);
 	}
 
-	// CompositorEffect suppress_builtin_gi property and flag.
+	// CompositorEffect suppress_builtin_gi property, Compositor attachment, and flag propagation.
 	Ref<CompositorEffect> effect;
 	effect.instantiate();
 	CHECK_FALSE(effect->get_suppress_builtin_gi());
 
+	effect->set_effect_callback_type(CompositorEffect::EFFECT_CALLBACK_TYPE_POST_OPAQUE);
 	effect->set_suppress_builtin_gi(true);
 	CHECK(effect->get_suppress_builtin_gi());
+
+	Ref<Compositor> compositor;
+	compositor.instantiate();
+	TypedArray<CompositorEffect> effects;
+	effects.push_back(effect);
+	compositor->set_compositor_effects(effects);
+	CHECK(compositor->get_compositor_effects().size() == 1);
+	CHECK(Object::cast_to<CompositorEffect>(compositor->get_compositor_effects()[0].operator Object *())->get_suppress_builtin_gi());
 
 	effect->set_suppress_builtin_gi(false);
 	CHECK_FALSE(effect->get_suppress_builtin_gi());

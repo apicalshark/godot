@@ -33,12 +33,14 @@
 #include "core/templates/paged_allocator.h"
 #include "servers/rendering/multi_uma_buffer.h"
 #include "servers/rendering/renderer_rd/cluster_builder_rd.h"
+#include "servers/rendering/renderer_rd/effects/checkerboard.h"
 #include "servers/rendering/renderer_rd/effects/fsr2.h"
 #include "servers/rendering/renderer_rd/effects/motion_vectors_store.h"
 #include "servers/rendering/renderer_rd/effects/ss_effects.h"
 #include "servers/rendering/renderer_rd/effects/taa.h"
 #include "servers/rendering/renderer_rd/forward_clustered/hiz_culling_rd.h"
 #include "servers/rendering/renderer_rd/forward_clustered/scene_shader_forward_clustered.h"
+#include "servers/rendering/renderer_rd/forward_clustered/transparency_dbuffer_rd.h"
 #include "servers/rendering/renderer_rd/renderer_scene_render_rd.h"
 #include "servers/rendering/renderer_rd/shaders/forward_clustered/best_fit_normal.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/forward_clustered/integrate_dfg.glsl.gen.h"
@@ -48,13 +50,26 @@
 #endif
 
 #define RB_SCOPE_FORWARD_CLUSTERED SNAME("forward_clustered")
+#define RB_SCOPE_VFX SNAME("forward_clustered_vfx")
 
 #define RB_TEX_SPECULAR SNAME("specular")
 #define RB_TEX_SPECULAR_MSAA SNAME("specular_msaa")
+#define RB_TEX_SSS_DIFFUSE SNAME("sss_diffuse")
+#define RB_TEX_SSS_DIFFUSE_MSAA SNAME("sss_diffuse_msaa")
 #define RB_TEX_NORMAL_ROUGHNESS SNAME("normal_roughness")
 #define RB_TEX_NORMAL_ROUGHNESS_MSAA SNAME("normal_roughness_msaa")
 #define RB_TEX_VOXEL_GI SNAME("voxel_gi")
 #define RB_TEX_VOXEL_GI_MSAA SNAME("voxel_gi_msaa")
+#define RB_TEX_WBOIT_ACCUM SNAME("wboit_accum")
+#define RB_TEX_WBOIT_ACCUM_MSAA SNAME("wboit_accum_msaa")
+#define RB_TEX_WBOIT_REVEALAGE SNAME("wboit_revealage")
+#define RB_TEX_WBOIT_REVEALAGE_MSAA SNAME("wboit_revealage_msaa")
+#define RB_TEX_VFX_COLOR SNAME("vfx_color")
+#define RB_TEX_VFX_DEPTH SNAME("vfx_depth")
+#define RB_TEX_VFX_LINEAR_DEPTH SNAME("vfx_linear_depth")
+#define RB_TEX_DBUFFER_ALBEDO SNAME("dbuffer_albedo")
+#define RB_TEX_DBUFFER_NORMAL SNAME("dbuffer_normal")
+#define RB_TEX_DBUFFER_ORM SNAME("dbuffer_orm")
 
 namespace RendererSceneRenderImplementation {
 
@@ -80,6 +95,8 @@ class RenderForwardClustered : public RendererSceneRenderRD {
 		RENDER_LIST_OPAQUE, //used for opaque objects
 		RENDER_LIST_MOTION, //used for opaque objects with motion
 		RENDER_LIST_ALPHA, //used for transparent objects
+		RENDER_LIST_WBOIT, //used for WBOIT transparent objects
+		RENDER_LIST_VFX, //used for reduced-resolution transparent VFX particles
 		RENDER_LIST_SECONDARY, //used for shadows and other objects
 		RENDER_LIST_MAX
 	};
@@ -132,6 +149,12 @@ public:
 		RID get_specular(uint32_t p_layer) { return render_buffers->get_texture_slice(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_SPECULAR, p_layer, 0); }
 		RID get_specular_msaa(uint32_t p_layer) { return render_buffers->get_texture_slice(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_SPECULAR_MSAA, p_layer, 0); }
 
+		void ensure_sss_diffuse();
+		bool has_sss_diffuse() const { return render_buffers->has_texture(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_SSS_DIFFUSE); }
+		RID get_sss_diffuse() const { return render_buffers->get_texture(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_SSS_DIFFUSE); }
+		RID get_sss_diffuse(uint32_t p_layer) { return render_buffers->get_texture_slice(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_SSS_DIFFUSE, p_layer, 0); }
+		RID get_sss_diffuse_msaa(uint32_t p_layer) { return render_buffers->get_texture_slice(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_SSS_DIFFUSE_MSAA, p_layer, 0); }
+
 		void ensure_normal_roughness_texture();
 		bool has_normal_roughness() const { return render_buffers->has_texture(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_NORMAL_ROUGHNESS); }
 		RID get_normal_roughness() const { return render_buffers->get_texture(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_NORMAL_ROUGHNESS); }
@@ -145,6 +168,31 @@ public:
 		RID get_voxelgi(uint32_t p_layer) { return render_buffers->get_texture_slice(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_VOXEL_GI, p_layer, 0); }
 		RID get_voxelgi_msaa(uint32_t p_layer) { return render_buffers->get_texture_slice(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_VOXEL_GI_MSAA, p_layer, 0); }
 
+		void ensure_wboit();
+		bool has_wboit() const { return render_buffers->has_texture(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_WBOIT_ACCUM); }
+		RID get_wboit_accum() const { return render_buffers->get_texture(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_WBOIT_ACCUM); }
+		RID get_wboit_accum(uint32_t p_layer) { return render_buffers->get_texture_slice(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_WBOIT_ACCUM, p_layer, 0); }
+		RID get_wboit_accum_msaa(uint32_t p_layer) { return render_buffers->get_texture_slice(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_WBOIT_ACCUM_MSAA, p_layer, 0); }
+		RID get_wboit_revealage() const { return render_buffers->get_texture(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_WBOIT_REVEALAGE); }
+		RID get_wboit_revealage(uint32_t p_layer) { return render_buffers->get_texture_slice(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_WBOIT_REVEALAGE, p_layer, 0); }
+		RID get_wboit_revealage_msaa(uint32_t p_layer) { return render_buffers->get_texture_slice(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_WBOIT_REVEALAGE_MSAA, p_layer, 0); }
+
+		Size2i vfx_size = Size2i(0, 0);
+		void ensure_vfx(const Size2i &p_vfx_size);
+		bool has_vfx() const { return render_buffers->has_texture(RB_SCOPE_VFX, RB_TEX_VFX_COLOR); }
+		RID get_vfx_color() const { return render_buffers->get_texture(RB_SCOPE_VFX, RB_TEX_VFX_COLOR); }
+		RID get_vfx_depth() const { return render_buffers->get_texture(RB_SCOPE_VFX, RB_TEX_VFX_DEPTH); }
+		RID get_vfx_linear_depth() const { return render_buffers->get_texture(RB_SCOPE_VFX, RB_TEX_VFX_LINEAR_DEPTH); }
+
+		void ensure_dbuffer();
+		bool has_dbuffer() const { return render_buffers->has_texture(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_DBUFFER_ALBEDO); }
+		RID get_dbuffer_albedo() const { return render_buffers->get_texture(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_DBUFFER_ALBEDO); }
+		RID get_dbuffer_albedo(uint32_t p_layer) { return render_buffers->get_texture_slice(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_DBUFFER_ALBEDO, p_layer, 0); }
+		RID get_dbuffer_normal() const { return render_buffers->get_texture(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_DBUFFER_NORMAL); }
+		RID get_dbuffer_normal(uint32_t p_layer) { return render_buffers->get_texture_slice(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_DBUFFER_NORMAL, p_layer, 0); }
+		RID get_dbuffer_orm() const { return render_buffers->get_texture(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_DBUFFER_ORM); }
+		RID get_dbuffer_orm(uint32_t p_layer) { return render_buffers->get_texture_slice(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_DBUFFER_ORM, p_layer, 0); }
+
 		void ensure_fsr2(RendererRD::FSR2Effect *p_effect);
 		RendererRD::FSR2Context *get_fsr2_context() const { return fsr2_context; }
 
@@ -154,9 +202,13 @@ public:
 #endif
 
 		RID get_color_only_fb();
-		RID get_color_pass_fb(uint32_t p_color_pass_flags);
+		RID get_color_pass_fb(uint32_t p_color_pass_flags, bool p_use_sss_diffuse = false);
+		RID get_wboit_fb(bool p_multiview);
+		RID get_vfx_fb(bool p_multiview);
+		RID get_vfx_depth_downsample_fb(bool p_multiview);
 		RID get_depth_fb(DepthFrameBufferType p_type = DEPTH_FB);
 		RID get_specular_only_fb();
+		RID get_sss_diffuse_only_fb();
 		RID get_velocity_only_fb();
 
 		virtual void configure(RenderSceneBuffersRD *p_render_buffers) override;
@@ -179,7 +231,7 @@ private:
 
 	void _update_render_base_uniform_set();
 	RID _setup_sdfgi_render_pass_uniform_set(RID p_albedo_texture, RID p_emission_texture, RID p_emission_aniso_texture, RID p_geom_facing_texture, const RendererRD::MaterialStorage::Samplers &p_samplers, uint32_t p_uniform_buffer_index);
-	RID _setup_render_pass_uniform_set(RenderListType p_render_list, const RenderDataRD *p_render_data, bool p_is_multiview, RID p_radiance_texture, const RendererRD::MaterialStorage::Samplers &p_samplers, uint32_t p_uniform_buffer_index, bool p_use_directional_shadow_atlas = false);
+	RID _setup_render_pass_uniform_set(RenderListType p_render_list, const RenderDataRD *p_render_data, bool p_is_multiview, RID p_radiance_texture, const RendererRD::MaterialStorage::Samplers &p_samplers, uint32_t p_uniform_buffer_index, bool p_use_directional_shadow_atlas = false, bool p_use_unfiltered_cluster_buffer = false);
 
 	struct BestFitNormal {
 		BestFitNormalShaderRD shader;
@@ -193,7 +245,13 @@ private:
 		RID shader_version;
 		RID pipeline;
 		RID texture;
+		RID kulla_conty_pipeline;
+		RID kulla_conty_texture;
+		RID kulla_conty_avg_pipeline;
+		RID kulla_conty_avg_texture;
 	} dfg_lut;
+
+	bool use_kulla_conty_ms = false;
 
 	struct LTC {
 		RID lut1_texture;
@@ -217,6 +275,7 @@ private:
 		COLOR_PASS_FLAG_SEPARATE_SPECULAR = 1 << 1,
 		COLOR_PASS_FLAG_MULTIVIEW = 1 << 2,
 		COLOR_PASS_FLAG_MOTION_VECTORS = 1 << 3,
+		COLOR_PASS_FLAG_WBOIT = 1 << 4,
 	};
 
 	struct GeometryInstanceSurfaceDataCache;
@@ -246,6 +305,9 @@ private:
 		bool force_depth_equal = false;
 		bool use_tier4_depth_equal = false;
 		bool skip_non_indirect_draws = false;
+		RID unfiltered_render_pass_uniform_set;
+		uint32_t unfiltered_cluster_flags_mask = 0;
+		bool unfiltered_non_tier4_clusters = false;
 
 		RenderListParameters(GeometryInstanceSurfaceDataCache **p_elements, RenderElementInfo *p_element_info, int p_element_count, bool p_reverse_cull, PassMode p_pass_mode, uint32_t p_color_pass_flags, bool p_no_gi, bool p_use_directional_soft_shadows, RID p_render_pass_uniform_set, bool p_force_wireframe = false, const Vector2 &p_uv_offset = Vector2(), float p_lod_distance_multiplier = 0.0, float p_screen_mesh_lod_threshold = 0.0, uint32_t p_view_count = 1, uint32_t p_element_offset = 0, SceneShaderForwardClustered::ShaderSpecialization p_base_specialization = {}, bool p_use_material_feedback = false, RID p_indirect_command_buffer = RID(), uint32_t p_indirect_command_offset = 0, bool p_force_depth_equal = false, bool p_use_tier4_depth_equal = false) {
 			elements = p_elements;
@@ -313,6 +375,7 @@ private:
 		SCREEN_SPACE_EFFECTS_FLAGS_RESOLVE_SSR = (1 << 3),
 		SCREEN_SPACE_EFFECTS_FLAGS_USE_SSCS = (1 << 4),
 		SCREEN_SPACE_EFFECTS_FLAGS_SUPPRESS_BUILTIN_GI = (1 << 5),
+		SCREEN_SPACE_EFFECTS_FLAGS_USE_DBUFFER_DECALS = (1 << 6),
 	};
 
 	struct SceneState {
@@ -437,7 +500,14 @@ private:
 		uint32_t max_lightmaps;
 		RID lightmap_buffer;
 
-		MultiUmaBuffer<1u> instance_buffer[RENDER_LIST_MAX] = { MultiUmaBuffer<1u>("RENDER_LIST_OPAQUE"), MultiUmaBuffer<1u>("RENDER_LIST_MOTION"), MultiUmaBuffer<1u>("RENDER_LIST_ALPHA"), MultiUmaBuffer<1u>("RENDER_LIST_SECONDARY") };
+		MultiUmaBuffer<1u> instance_buffer[RENDER_LIST_MAX] = {
+			MultiUmaBuffer<1u>("RENDER_LIST_OPAQUE"),
+			MultiUmaBuffer<1u>("RENDER_LIST_MOTION"),
+			MultiUmaBuffer<1u>("RENDER_LIST_ALPHA"),
+			MultiUmaBuffer<1u>("RENDER_LIST_WBOIT"),
+			MultiUmaBuffer<1u>("RENDER_LIST_VFX"),
+			MultiUmaBuffer<1u>("RENDER_LIST_SECONDARY")
+		};
 		InstanceData *curr_gpu_ptr[RENDER_LIST_MAX] = {};
 
 		LightmapCaptureData *lightmap_captures = nullptr;
@@ -453,8 +523,10 @@ private:
 		bool used_sss = false;
 		bool used_lightmap = false;
 		bool used_opaque_stencil = false;
+		bool used_opaque_normal_cone_compatible = false;
 		bool used_opaque_normal_cone_incompatible = false;
 		bool used_opaque_vertex_lighting = false;
+		bool used_opaque_non_vertex_lighting = false;
 
 		struct ShadowPass {
 			uint32_t element_from;
@@ -480,7 +552,7 @@ private:
 
 	static RenderForwardClustered *singleton;
 
-	uint32_t _setup_environment(const RenderDataRD *p_render_data, bool p_no_fog, const Size2i &p_screen_size, const Size2 &p_viewport_size, const Color &p_default_bg_color, bool p_opaque_render_buffers = false, bool p_apply_alpha_multiplier = false, bool p_pancake_shadows = false);
+	uint32_t _setup_environment(const RenderDataRD *p_render_data, bool p_no_fog, const Size2i &p_screen_size, const Size2 &p_viewport_size, const Color &p_default_bg_color, bool p_opaque_render_buffers = false, bool p_apply_alpha_multiplier = false, bool p_pancake_shadows = false, bool p_use_dbuffer_decals = false, uint32_t p_cluster_shift_reduce = 0, const Size2i &p_cluster_screen_size = Size2i());
 	void _setup_voxelgis(const PagedArray<RID> &p_voxelgis);
 	void _setup_lightmaps(const RenderDataRD *p_render_data, const PagedArray<RID> &p_lightmaps, const Transform3D &p_cam_transform);
 
@@ -512,7 +584,7 @@ private:
 	void _render_list_with_draw_list(RenderListParameters *p_params, RID p_framebuffer, BitField<RD::DrawFlags> p_draw_flags = RD::DRAW_DEFAULT_ALL, const Vector<Color> &p_clear_color_values = Vector<Color>(), float p_clear_depth_value = 0.0, uint32_t p_clear_stencil_value = 0, const Rect2 &p_region = Rect2());
 
 	void _fill_instance_data(RenderListType p_render_list, int *p_render_info = nullptr, uint32_t p_offset = 0, int32_t p_max_elements = -1, bool p_update_buffer = true);
-	void _fill_render_list(RenderListType p_render_list, const RenderDataRD *p_render_data, PassMode p_pass_mode, bool p_using_sdfgi = false, bool p_using_opaque_gi = false, bool p_using_motion_pass = false, bool p_append = false, bool p_use_partial_prepass = false, float p_prepass_min_coverage = 0.10f, float p_near_alpha_min_coverage = 0.08f);
+	void _fill_render_list(RenderListType p_render_list, const RenderDataRD *p_render_data, PassMode p_pass_mode, bool p_using_sdfgi = false, bool p_using_opaque_gi = false, bool p_using_motion_pass = false, bool p_append = false, bool p_use_partial_prepass = false, float p_prepass_min_coverage = 0.10f, float p_near_alpha_min_coverage = 0.08f, bool p_use_wboit = false, RendererRD::TransparencyDBufferRD::ReducedVfxMode p_reduced_vfx_mode = RendererRD::TransparencyDBufferRD::REDUCED_VFX_DISABLED);
 
 	HashMap<Size2i, RID> sdfgi_framebuffer_size_cache;
 
@@ -803,8 +875,10 @@ private:
 
 	RendererRD::TAA *taa = nullptr;
 	RendererRD::FSR2Effect *fsr2_effect = nullptr;
+	RendererRD::CheckerboardEffect *checkerboard_effect = nullptr;
 	RendererRD::SSEffects *ss_effects = nullptr;
 	RendererRD::HiZCullingRD *hiz_culling = nullptr;
+	RendererRD::TransparencyDBufferRD *transparency_dbuffer = nullptr;
 	LocalVector<RendererRD::HiZCullingRD::CullItem> hiz_cull_items_scratch;
 
 #ifdef METAL_MFXTEMPORAL_ENABLED
@@ -841,7 +915,7 @@ private:
 	void _process_sscs(Ref<RenderSceneBuffersRD> p_render_buffers, const Projection *p_projections, const Transform3D &p_transform, const LocalVector<int> &p_contact_shadows, const RenderShadowData *p_render_shadows, float p_taa_frame_count);
 	void _copy_framebuffer_to_ss_effects(Ref<RenderSceneBuffersRD> p_render_buffers, bool p_use_ssil, bool p_use_ssr);
 	void _pre_opaque_render(RenderDataRD *p_render_data, bool p_use_ssao, bool p_use_ssil, bool p_use_ssr, bool p_use_sscs, bool p_use_gi, const RID *p_normal_roughness_slices, const RID *p_voxel_gi_buffer_slices, RID p_cluster_depth_texture = RID(), RID p_cluster_normal_roughness_texture = RID(), uint32_t p_cluster_msaa_samples = 1, bool p_build_unfiltered_clusters = true);
-	void _process_sss(Ref<RenderSceneBuffersRD> p_render_buffers, const Projection &p_camera);
+	void _process_sss(Ref<RenderSceneBuffersRD> p_render_buffers, const Projection &p_camera, bool p_diffuse_only = false);
 
 	/* Debug */
 	void _debug_draw_cluster(Ref<RenderSceneBuffersRD> p_render_buffers);
@@ -879,7 +953,7 @@ public:
 	/* callback from updating our lighting UBOs, used to populate cluster builder */
 	virtual void setup_added_reflection_probe(const Transform3D &p_transform, const Vector3 &p_half_size) override;
 	virtual void setup_added_light(const RSE::LightType p_type, const Transform3D &p_transform, float p_radius, float p_spot_aperture, const Vector2 &p_area_size, float p_light_size = 0.0f) override;
-	virtual void setup_added_decal(const Transform3D &p_transform, const Vector3 &p_half_size) override;
+	virtual void setup_added_decal(const Transform3D &p_transform, const Vector3 &p_half_size, bool p_modifies_normal = false) override;
 
 	virtual void base_uniforms_changed() override;
 

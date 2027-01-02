@@ -12,6 +12,7 @@
 #include "../decal_data_inc.glsl"
 #include "../oct_inc.glsl"
 #include "../scene_data_inc.glsl"
+#include "../working_color_space_inc.glsl"
 
 #if !defined(MODE_RENDER_DEPTH) || defined(MODE_RENDER_MATERIAL) || defined(MODE_RENDER_SDF) || defined(MODE_RENDER_NORMAL_ROUGHNESS) || defined(MODE_RENDER_VOXEL_GI) || defined(TANGENT_USED) || defined(NORMAL_MAP_USED) || defined(BENT_NORMAL_MAP_USED) || defined(LIGHT_ANISOTROPY_USED)
 #ifndef NORMAL_USED
@@ -154,6 +155,14 @@ bool sc_material_feedback() {
 	return ((sc_packed_1() >> 7) & 1U) != 0;
 }
 
+bool sc_use_sss_diffuse_only() {
+	return ((sc_packed_1() >> 8) & 1U) != 0;
+}
+
+bool sc_use_kulla_conty_ms() {
+	return ((sc_packed_1() >> 9) & 1U) != 0;
+}
+
 float sc_luminance_multiplier() {
 	// Not used in clustered renderer but we share some code with the mobile renderer that requires this.
 	return 1.0;
@@ -203,6 +212,7 @@ layout(set = 0, binding = 2) uniform sampler shadow_sampler;
 #define SCREEN_SPACE_EFFECTS_FLAGS_RESOLVE_SSR (1 << 3)
 #define SCREEN_SPACE_EFFECTS_FLAGS_USE_SSCS (1 << 4)
 #define SCREEN_SPACE_EFFECTS_FLAGS_SUPPRESS_BUILTIN_GI (1 << 5)
+#define SCREEN_SPACE_EFFECTS_FLAGS_USE_DBUFFER_DECALS (1 << 6)
 
 layout(set = 0, binding = 3, std430) restrict readonly buffer OmniLights {
 	LightData data[];
@@ -330,6 +340,10 @@ layout(set = 0, binding = 21, std430) restrict readonly buffer DecalAtlasRects {
 	vec4 data[];
 }
 decal_atlas_rects;
+
+layout(set = 0, binding = 22) uniform texture2D kulla_conty_lut;
+
+layout(set = 0, binding = 23) uniform texture2D kulla_conty_avg_lut;
 /* Set 1: Render Pass (changes per render pass) */
 
 layout(set = 1, binding = 0, std140) uniform SceneDataBlock {
@@ -502,11 +516,17 @@ layout(set = 1, binding = 34) uniform texture2DArray ssil_buffer;
 layout(set = 1, binding = 35) uniform texture2DArray ssr_buffer;
 layout(set = 1, binding = 36) uniform texture2DArray ssr_mip_level_buffer;
 layout(set = 1, binding = 37) uniform texture2DArray sscs_buffer;
+layout(set = 1, binding = 39) uniform texture2DArray dbuffer_albedo;
+layout(set = 1, binding = 40) uniform texture2DArray dbuffer_normal;
+layout(set = 1, binding = 41) uniform texture2DArray dbuffer_orm;
 #else
 layout(set = 1, binding = 34) uniform texture2D ssil_buffer;
 layout(set = 1, binding = 35) uniform texture2D ssr_buffer;
 layout(set = 1, binding = 36) uniform texture2D ssr_mip_level_buffer;
 layout(set = 1, binding = 37) uniform texture2DArray sscs_buffer;
+layout(set = 1, binding = 39) uniform texture2D dbuffer_albedo;
+layout(set = 1, binding = 40) uniform texture2D dbuffer_normal;
+layout(set = 1, binding = 41) uniform texture2D dbuffer_orm;
 #endif // USE_MULTIVIEW
 
 #endif
@@ -530,6 +550,52 @@ vec2 prefiltered_dfg(float lod, float NoV) {
 // https://google.github.io/filament/Filament.html#listing_energycompensationimpl
 vec3 get_energy_compensation(vec3 f0, float env) {
 	return 1.0 + f0 * (1.0 / env - 1.0);
+}
+
+#define USE_KULLA_CONTY_MS_HELPER
+
+float sample_kulla_conty_rsf1(float mu, float alpha) {
+	const float KC_SIZE = 32.0;
+	float u_norm = clamp(mu, 1e-4, 1.0);
+	float v_norm = clamp((alpha - 0.045) / (1.0 - 0.045), 0.0, 1.0);
+	float u = (u_norm * (KC_SIZE - 1.0) + 0.5) / KC_SIZE;
+	float v = (v_norm * (KC_SIZE - 1.0) + 0.5) / KC_SIZE;
+	return textureLod(sampler2D(kulla_conty_lut, SAMPLER_LINEAR_CLAMP), vec2(u, v), 0.0).r;
+}
+
+float sample_kulla_conty_rsf1_avg(float alpha) {
+	const float KC_SIZE = 32.0;
+	float v_norm = clamp((alpha - 0.045) / (1.0 - 0.045), 0.0, 1.0);
+	float u = (v_norm * (KC_SIZE - 1.0) + 0.5) / KC_SIZE;
+	return textureLod(sampler2D(kulla_conty_avg_lut, SAMPLER_LINEAR_CLAMP), vec2(u, 0.5), 0.0).r;
+}
+
+// Closed-form cosine-weighted average Fresnel for standard Schlick (F90 = 1, p = 5).
+vec3 kulla_conty_f_avg(vec3 f0) {
+	return (20.0 / 21.0) * f0 + vec3(1.0 / 21.0);
+}
+
+// Kulla-Conty reciprocal additive multiple-scattering BRDF term f_ms(l, v).
+// Multiple scattering begins at bounce k = 2, so F_ms carries F_avg^2 in the numerator.
+vec3 eval_kulla_conty_f_ms(vec3 f0, float NdotL, float NdotV, float alpha) {
+	float E_l = sample_kulla_conty_rsf1(NdotL, alpha);
+	float E_v = sample_kulla_conty_rsf1(NdotV, alpha);
+	float E_avg = clamp(sample_kulla_conty_rsf1_avg(alpha), 0.0, 0.9999);
+	vec3 F_avg = kulla_conty_f_avg(f0);
+	float one_minus_E_avg = max(1.0 - E_avg, 1e-4);
+	vec3 num = F_avg * F_avg * E_avg;
+	vec3 denom = M_PI * one_minus_E_avg * max(vec3(1.0) - F_avg * one_minus_E_avg, vec3(1e-4));
+	return (num / denom) * max(1.0 - E_l, 0.0) * max(1.0 - E_v, 0.0);
+}
+
+// Hemisphere-integrated multiple-scattering reflectance for indirect specular IBL.
+// Uses directional albedo E_v matching f_ss_ibl (envBRDF.y) so f_ss_ibl + f_ms_ibl conserves energy at F0 = 1.0.
+vec3 eval_kulla_conty_ibl_ms(vec3 f0, float E_v, float alpha) {
+	float E_avg = clamp(sample_kulla_conty_rsf1_avg(alpha), 0.0, 0.9999);
+	vec3 F_avg = kulla_conty_f_avg(f0);
+	float one_minus_E_avg = max(1.0 - E_avg, 1e-4);
+	vec3 F_ms = (F_avg * F_avg * E_avg) / max(vec3(1.0) - F_avg * one_minus_E_avg, vec3(1e-4));
+	return F_ms * max(1.0 - E_v, 0.0);
 }
 
 #ifdef TEXTURE_STREAMING

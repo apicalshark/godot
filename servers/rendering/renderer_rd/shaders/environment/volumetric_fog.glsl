@@ -18,6 +18,7 @@ layout(local_size_x = 4, local_size_y = 4, local_size_z = 4) in;
 #define M_PI 3.14159265359
 
 #include "../samplers_inc.glsl"
+#include "../working_color_space_inc.glsl"
 
 layout(set = 0, binding = 2, std430) restrict readonly buffer GlobalShaderUniformData {
 	vec4 data[];
