@@ -113,16 +113,27 @@ const vec3 HL2_RNM_BASIS[3] = vec3[](
 		vec3(-0.408248290463863, -0.7071067811865475, 0.5773502691896257) // (-1/sqrt(6), -1/sqrt(2), 1/sqrt(3))
 );
 
-// Duff et al. 2017, "Building an Orthonormal Basis, Revisited" (JCGT).
-// Matches scene_forward_gi_inc.glsl and avoids polar discontinuities on ±Z walls.
+// Fixed oblique rotation R in SO(3) whose z-equator (rn.z == 0) avoids all
+// 6 cardinal axes (±X, ±Y, ±Z), 45-deg diagonals, and cube diagonals.
+// Matches scene_forward_gi_inc.glsl and drivers/gles3/shaders/scene.glsl.
+const mat3 HL2_RNM_OBLIQUE_ROT = mat3(
+		vec3(0.9191450300180578, -0.2161929009092708, 0.32929277996907086),
+		vec3(0.0, 0.8359458835158471, 0.5488212999484515),
+		vec3(-0.39391929857916763, -0.5044501021216319, 0.7683498199278321));
+
+// Duff et al. 2017, "Building an Orthonormal Basis, Revisited" (JCGT), evaluated
+// in the obliquely rotated frame so no axis-aligned wall, floor, or ceiling lands
+// on the sign-flip discontinuity at z == 0.
 mat3 rnm_build_tangent_frame(vec3 p_normal) {
 	vec3 n = normalize(p_normal);
-	float s = n.z >= 0.0 ? 1.0 : -1.0;
-	float a = -1.0 / (s + n.z);
-	float b = n.x * n.y * a;
-	vec3 t = vec3(1.0 + s * n.x * n.x * a, s * b, -s * n.x);
-	vec3 bitan = vec3(b, s + n.y * n.y * a, -n.y);
-	return mat3(t, bitan, n);
+	vec3 rn = HL2_RNM_OBLIQUE_ROT * n;
+	float s = rn.z >= 0.0 ? 1.0 : -1.0;
+	float a = -1.0 / (s + rn.z);
+	float b = rn.x * rn.y * a;
+	vec3 rt = vec3(1.0 + s * rn.x * rn.x * a, s * b, -s * rn.x);
+	vec3 rb = vec3(b, s + rn.y * rn.y * a, -rn.y);
+	mat3 inv_rot = transpose(HL2_RNM_OBLIQUE_ROT);
+	return mat3(inv_rot * rt, inv_rot * rb, n);
 }
 #endif
 
@@ -1052,9 +1063,11 @@ void main() {
 	uint noise = random_seed(ivec3(params.ray_from, atlas_pos));
 	for (uint i = params.ray_from; i < params.ray_to; i++) {
 #ifdef USE_HL2_RNM_LIGHTMAPS
-		// Uniform hemisphere sampling (PDF = 1 / (2 * PI)) for unbiased, firefly-free
-		// integration of each HL2 RNM cosine lobe: (1/PI) * int L_i * max(0, dot(B_k, w)) dw
-		// = E[ 2.0 * L_i * max(0, dot(B_k, w)) ].
+		// Uniform hemisphere sampling (PDF = 1 / (2 * PI)) over H(normal).
+		// Integrating max(0, dot(B_k, w)) over H(normal) yields (pi/2) * (1 + 1/sqrt(3)),
+		// so E[max(0, dot(B_k, w))] = (1 + 1/sqrt(3)) / 4. Scaling by 2 * (sqrt(3) - 1)
+		// normalizes a uniform white furnace to L_k = 1 / sqrt(3), which linear-dot
+		// reconstruction decodes to exact 1.0 on flat normals.
 		float u_z = randomize(noise);
 		float u_r = sqrt(max(0.0, 1.0 - u_z * u_z));
 		float u_phi = 2.0 * PI * randomize(noise);
@@ -1081,7 +1094,8 @@ void main() {
 			sh_accum[j].rgb += light * c[j];
 		}
 #elif defined(USE_HL2_RNM_LIGHTMAPS)
-		vec3 positive_light = max(light, vec3(0.0)) * 2.0;
+		const float HL2_RNM_BOUNCE_NORM = 1.4641016151377544; // 2.0 * (sqrt(3.0) - 1.0)
+		vec3 positive_light = max(light, vec3(0.0)) * HL2_RNM_BOUNCE_NORM;
 		rnm_accum[0].rgb += positive_light * max(0.0, dot(rnm_tbn * HL2_RNM_BASIS[0], ray_dir));
 		rnm_accum[1].rgb += positive_light * max(0.0, dot(rnm_tbn * HL2_RNM_BASIS[1], ray_dir));
 		rnm_accum[2].rgb += positive_light * max(0.0, dot(rnm_tbn * HL2_RNM_BASIS[2], ray_dir));

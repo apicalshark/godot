@@ -1911,8 +1911,8 @@ void fragment_shader(in SceneData scene_data) {
 			uint directional_basis = (lightmaps.data[ofs].flags >> LIGHTMAP_FLAG_DIRECTIONAL_BASIS_SHIFT) & LIGHTMAP_FLAG_DIRECTIONAL_BASIS_MASK;
 			mat3 normal_xform = mat3(lightmaps.data[ofs].normal_xform_and_specular_intensity);
 
-			if (directional_basis == LIGHTMAP_DIRECTIONAL_BASIS_HL2_RNM) {
-				uvw.z *= 3.0; // HL2 RNM uses 3 orthonormal RGB slices.
+			if (directional_basis != LIGHTMAP_DIRECTIONAL_BASIS_SH_L1) {
+				uvw.z *= 3.0; // HL2 RNM (and AMBIENT_DICE fallback) uses 3 orthonormal RGB slices.
 				vec3 lm_rnm_0;
 				vec3 lm_rnm_1;
 				vec3 lm_rnm_2;
