@@ -139,6 +139,8 @@ void RenderSceneBuffersRD::cleanup() {
 	}
 	named_textures.clear();
 	invalidate_smaa_temporal_history();
+	invalidate_hiz_history();
+	hiz_mipmap_count = 0;
 
 	// Clear weight_buffer / blur textures.
 	for (WeightBuffers &weight_buffer : weight_buffers) {
@@ -800,6 +802,63 @@ RID RenderSceneBuffersRD::get_velocity_depth_buffer() {
 	RendererRD::TextureStorage *texture_storage = RendererRD::TextureStorage::get_singleton();
 	RID velocity_depth = texture_storage->render_target_get_override_velocity_depth(render_target);
 	return velocity_depth;
+}
+
+// Shared Reverse-Z Hi-Z pyramid.
+
+uint32_t RenderSceneBuffersRD::compute_hiz_mipmap_count(const Size2i &p_size) {
+	if (p_size.width <= 0 || p_size.height <= 0) {
+		return 0;
+	}
+	uint32_t w = uint32_t(p_size.width);
+	uint32_t h = uint32_t(p_size.height);
+	uint32_t mips = 1;
+	while (w > 1 || h > 1) {
+		if (w > 1) {
+			w >>= 1;
+		}
+		if (h > 1) {
+			h >>= 1;
+		}
+		++mips;
+	}
+	return mips;
+}
+
+void RenderSceneBuffersRD::ensure_hiz() {
+	if (internal_size.width <= 0 || internal_size.height <= 0) {
+		return;
+	}
+	if (!has_texture(RB_SCOPE_BUFFERS, RB_TEX_HIZ)) {
+		hiz_mipmap_count = compute_hiz_mipmap_count(internal_size);
+		create_texture(RB_SCOPE_BUFFERS, RB_TEX_HIZ, RD::DATA_FORMAT_R32_SFLOAT, RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_STORAGE_BIT, RD::TEXTURE_SAMPLES_1, internal_size, view_count, hiz_mipmap_count);
+		invalidate_hiz_history();
+	}
+}
+
+bool RenderSceneBuffersRD::has_hiz() const {
+	return has_texture(RB_SCOPE_BUFFERS, RB_TEX_HIZ);
+}
+
+RID RenderSceneBuffersRD::get_hiz_texture() const {
+	if (!has_texture(RB_SCOPE_BUFFERS, RB_TEX_HIZ)) {
+		return RID();
+	}
+	return get_texture(RB_SCOPE_BUFFERS, RB_TEX_HIZ);
+}
+
+RID RenderSceneBuffersRD::get_hiz_texture(uint32_t p_layer) {
+	if (!has_texture(RB_SCOPE_BUFFERS, RB_TEX_HIZ) || hiz_mipmap_count == 0) {
+		return RID();
+	}
+	return get_texture_slice(RB_SCOPE_BUFFERS, RB_TEX_HIZ, p_layer, 0, 1, hiz_mipmap_count);
+}
+
+RID RenderSceneBuffersRD::get_hiz_slice(uint32_t p_layer, uint32_t p_mipmap, uint32_t p_mipmaps) {
+	if (!has_texture(RB_SCOPE_BUFFERS, RB_TEX_HIZ)) {
+		return RID();
+	}
+	return get_texture_slice(RB_SCOPE_BUFFERS, RB_TEX_HIZ, p_layer, p_mipmap, 1, p_mipmaps);
 }
 
 uint32_t RenderSceneBuffersRD::get_color_usage_bits(bool p_resolve, bool p_msaa, bool p_storage) {

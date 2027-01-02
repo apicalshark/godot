@@ -56,6 +56,7 @@
 #define RB_TEX_DEPTH_MSAA_SUBSAMPLED SNAME("depth_msaa_subsampled")
 #define RB_TEX_VELOCITY SNAME("velocity")
 #define RB_TEX_VELOCITY_MSAA SNAME("velocity_msaa")
+#define RB_TEX_HIZ SNAME("hiz")
 
 #define RB_TEX_BLUR_0 SNAME("blur_0")
 #define RB_TEX_BLUR_1 SNAME("blur_1")
@@ -101,6 +102,16 @@ private:
 	// SMAA 4x temporal history tracking (invalidated on configure/resize/cleanup or mode exit).
 	uint64_t smaa_last_temporal_frame = UINT64_MAX;
 	bool smaa_temporal_history_valid = false;
+
+	// Shared Reverse-Z Hi-Z pyramid state (invalidated on configure/resize/cleanup or camera cut).
+	uint32_t hiz_mipmap_count = 0;
+	uint64_t hiz_last_frame = UINT64_MAX;
+	uint64_t hiz_built_frame = UINT64_MAX;
+	bool hiz_history_valid = false;
+	Transform3D hiz_prev_cam_transform;
+	Projection hiz_prev_cam_projection;
+	bool hiz_prev_cam_orthogonal = false;
+	uint32_t hiz_prev_view_count = 0;
 
 	// Named Textures
 
@@ -331,6 +342,38 @@ public:
 	RID get_velocity_buffer(bool p_get_msaa, uint32_t p_layer);
 
 	RID get_velocity_depth_buffer();
+
+	// Shared Reverse-Z Hi-Z mip pyramid (per-view R32_SFLOAT).
+	static uint32_t compute_hiz_mipmap_count(const Size2i &p_size);
+	void ensure_hiz();
+	bool has_hiz() const;
+	RID get_hiz_texture() const;
+	RID get_hiz_texture(uint32_t p_layer);
+	RID get_hiz_slice(uint32_t p_layer, uint32_t p_mipmap, uint32_t p_mipmaps = 1);
+	_FORCE_INLINE_ uint32_t get_hiz_mipmap_count() const { return hiz_mipmap_count; }
+
+	_FORCE_INLINE_ bool is_hiz_history_valid() const { return hiz_history_valid; }
+	_FORCE_INLINE_ void set_hiz_history_valid(bool p_valid) { hiz_history_valid = p_valid; }
+	_FORCE_INLINE_ uint64_t get_hiz_last_frame() const { return hiz_last_frame; }
+	_FORCE_INLINE_ void set_hiz_last_frame(uint64_t p_frame) { hiz_last_frame = p_frame; }
+	_FORCE_INLINE_ uint64_t get_hiz_built_frame() const { return hiz_built_frame; }
+	_FORCE_INLINE_ void set_hiz_built_frame(uint64_t p_frame) { hiz_built_frame = p_frame; }
+	_FORCE_INLINE_ const Transform3D &get_hiz_prev_cam_transform() const { return hiz_prev_cam_transform; }
+	_FORCE_INLINE_ const Projection &get_hiz_prev_cam_projection() const { return hiz_prev_cam_projection; }
+	_FORCE_INLINE_ bool get_hiz_prev_cam_orthogonal() const { return hiz_prev_cam_orthogonal; }
+	_FORCE_INLINE_ uint32_t get_hiz_prev_view_count() const { return hiz_prev_view_count; }
+	_FORCE_INLINE_ void set_hiz_prev_camera_state(const Transform3D &p_transform, const Projection &p_projection, bool p_orthogonal, uint32_t p_view_count) {
+		hiz_prev_cam_transform = p_transform;
+		hiz_prev_cam_projection = p_projection;
+		hiz_prev_cam_orthogonal = p_orthogonal;
+		hiz_prev_view_count = p_view_count;
+	}
+	_FORCE_INLINE_ void invalidate_hiz_history() {
+		hiz_history_valid = false;
+		hiz_last_frame = UINT64_MAX;
+		hiz_built_frame = UINT64_MAX;
+		hiz_prev_view_count = 0;
+	}
 
 	// Samplers adjusted with the mipmap bias that is best fit for the configuration of these render buffers.
 
