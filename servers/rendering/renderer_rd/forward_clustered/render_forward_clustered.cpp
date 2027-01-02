@@ -2115,14 +2115,12 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 	} else {
 		render_list[RENDER_LIST_OPAQUE].sort_by_key();
 	}
-	render_list[RENDER_LIST_MOTION].sort_by_key();
 	render_list[RENDER_LIST_ALPHA].sort_by_reverse_depth_and_priority();
 
 	const bool use_gpu_hiz_culling = gpu_hiz_setting && hiz_culling != nullptr && !is_reflection_probe && rb_data.is_valid() && !render_list[RENDER_LIST_OPAQUE].elements.is_empty() && rb->get_internal_size().width > 0 && rb->get_internal_size().height > 0;
 
 	int *render_info = p_render_data->render_info ? p_render_data->render_info->info[RSE::VIEWPORT_RENDER_INFO_TYPE_VISIBLE] : (int *)nullptr;
 	_fill_instance_data(RENDER_LIST_OPAQUE, render_info);
-	_fill_instance_data(RENDER_LIST_MOTION, render_info);
 	_fill_instance_data(RENDER_LIST_ALPHA, render_info);
 
 	// Locate the contiguous Tier 4 (prepass-eligible Tier 0) range at the end of RENDER_LIST_OPAQUE.
@@ -2642,6 +2640,7 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 
 	{
 		{
+			const Color velocity_clear_color = motion_policy.clear_velocity_to_invalid_sentinel ? Color(-1, -1, 0, 0) : Color(0, 0, 0, 0);
 			Vector<Color> c;
 			if (!load_color) {
 				if (using_separate_specular || rb_data.is_valid()) {
@@ -2655,12 +2654,15 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 						c.push_back(Color(0, 0, 0, 0)); // Separate specular.
 					}
 					if (color_pass_flags & COLOR_PASS_FLAG_MOTION_VECTORS) {
-						c.push_back(motion_policy.clear_velocity_to_invalid_sentinel ? Color(-1, -1, 0, 0) : Color(0, 0, 0, 0)); // Motion vector.
+						c.push_back(velocity_clear_color); // Motion vector.
 					}
 				}
-			} else if (rb_data.is_valid() && motion_policy.clear_velocity_to_invalid_sentinel) {
+			} else if (rb_data.is_valid() && (color_pass_flags & COLOR_PASS_FLAG_MOTION_VECTORS)) {
+				// When load_color is true (e.g. ENV_BG_CANVAS / ENV_BG_KEEP), the opaque basepass uses
+				// RD::DRAW_DEFAULT_ALL rather than RD::DRAW_CLEAR_COLOR_ALL, so explicitly clear the
+				// velocity buffer before the opaque basepass to avoid stale previous-frame velocity.
 				Vector<Color> motion_vector_clear_colors;
-				motion_vector_clear_colors.push_back(Color(-1, -1, 0, 0));
+				motion_vector_clear_colors.push_back(velocity_clear_color);
 				RD::get_singleton()->draw_list_begin(rb_data->get_velocity_only_fb(), RD::DRAW_CLEAR_ALL, motion_vector_clear_colors);
 				RD::get_singleton()->draw_list_end();
 			}
@@ -2737,12 +2739,6 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 		}
 
 		RD::get_singleton()->draw_command_end_label();
-
-		if (rb_data.is_valid() && motion_policy.fill_background_motion_vectors) {
-			motion_vectors_store->process(rb,
-					p_render_data->scene_data->cam_projection, p_render_data->scene_data->cam_transform,
-					p_render_data->scene_data->prev_cam_projection, p_render_data->scene_data->prev_cam_transform);
-		}
 
 		// Finalize the Reverse-Z Hi-Z pyramid for next frame's Pass 1.
 		// In the no-prepass path when Pass 2 already built Hi-Z from Pass 1 depth, reuse that
@@ -2961,6 +2957,15 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 
 		RENDER_TIMESTAMP("< Resolve MSAA (Post-Transparent)");
 		RD::get_singleton()->draw_command_end_label();
+	}
+
+	// Fill uncovered sky/background motion vectors for MetalFX Temporal after Post-Transparent MSAA
+	// resolve so both resolved depth (rb->get_depth_texture) and resolved velocity (rb->get_velocity_buffer(false))
+	// are up to date and cannot be overwritten by the MSAA resolve pass.
+	if (rb_data.is_valid() && motion_policy.fill_background_motion_vectors) {
+		motion_vectors_store->process(rb,
+				p_render_data->scene_data->cam_projection, p_render_data->scene_data->cam_transform,
+				p_render_data->scene_data->prev_cam_projection, p_render_data->scene_data->prev_cam_transform);
 	}
 
 	RD::get_singleton()->draw_command_begin_label("Copy Framebuffer for SSIL/SSR");
