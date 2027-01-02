@@ -176,6 +176,22 @@ TEST_CASE("[HiZCulling] Reverse-Z AABB visibility and two-pass disocclusion") {
 	CHECK_FALSE(pass1_visible);
 	bool pass2_visible = !pass1_visible && HiZCullingRD::test_aabb_visible_reverse_z(behind_wall, view_proj, cur_hiz, hiz_size, false);
 	CHECK(pass2_visible);
+
+	// Sub-rect render_region test: place an occluder wall only in the right half [8..15, 0..15]
+	// and background (0.0) in the left half [0..7, 0..15].
+	Vector<float> split_mip0;
+	split_mip0.resize(hiz_size.x * hiz_size.y);
+	for (int y = 0; y < hiz_size.y; y++) {
+		for (int x = 0; x < hiz_size.x; x++) {
+			split_mip0.write[y * hiz_size.x + x] = (x >= 8) ? wall_depth : 0.0f;
+		}
+	}
+	Vector<Vector<float>> split_hiz = build_cpu_hiz_pyramid(split_mip0, hiz_size);
+
+	// Centered AABB behind wall is visible when rendered into the left-half region (depth 0.0),
+	// and occluded when rendered into the right-half region (depth wall_depth).
+	CHECK(HiZCullingRD::test_aabb_visible_reverse_z(behind_wall, view_proj, split_hiz, hiz_size, true, Rect2(0, 0, 8, 16)));
+	CHECK_FALSE(HiZCullingRD::test_aabb_visible_reverse_z(behind_wall, view_proj, split_hiz, hiz_size, true, Rect2(8, 0, 8, 16)));
 }
 
 TEST_CASE("[HiZCulling] Camera cut and temporal history invalidation") {
@@ -319,6 +335,7 @@ TEST_CASE("[HiZCulling] SPIR-V compilation of Hi-Z downsample and two-pass cull 
 		dir = String(__FILE__).get_base_dir().path_join("../../../servers/rendering/renderer_rd/shaders").simplify_path();
 	}
 	check_compute_shader_compiles(dir.path_join("hiz_downsample.glsl"), "#define MODE_COPY_DEPTH");
+	check_compute_shader_compiles(dir.path_join("hiz_downsample.glsl"), "#define MODE_COPY_DEPTH_MSAA");
 	check_compute_shader_compiles(dir.path_join("hiz_downsample.glsl"), "#define MODE_DEFAULT");
 	check_compute_shader_compiles(dir.path_join("hiz_downsample.glsl"), "#define MODE_ODD_WIDTH");
 	check_compute_shader_compiles(dir.path_join("hiz_downsample.glsl"), "#define MODE_ODD_HEIGHT");

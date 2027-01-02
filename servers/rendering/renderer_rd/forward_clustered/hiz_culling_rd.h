@@ -85,6 +85,7 @@ public:
 private:
 	enum DownsampleMode {
 		DOWNSAMPLE_COPY_DEPTH,
+		DOWNSAMPLE_COPY_DEPTH_MSAA,
 		DOWNSAMPLE_DEFAULT,
 		DOWNSAMPLE_ODD_WIDTH,
 		DOWNSAMPLE_ODD_HEIGHT,
@@ -95,6 +96,8 @@ private:
 	struct DownsamplePushConstant {
 		int32_t dest_size[2];
 		int32_t src_size[2];
+		int32_t msaa_samples;
+		int32_t pad;
 	};
 
 	struct CullUBO {
@@ -107,8 +110,10 @@ private:
 		uint32_t pass_index;
 		uint32_t history_valid;
 		uint32_t pad;
+		int32_t render_region_min[2];
+		int32_t render_region_size[2];
 	};
-	static_assert(sizeof(CullUBO) == (32 * 2 + 8) * sizeof(uint32_t), "CullUBO must match std140 CullParams layout.");
+	static_assert(sizeof(CullUBO) == (32 * 2 + 12) * sizeof(uint32_t), "CullUBO must match std140 CullParams layout.");
 
 	HizDownsampleShaderRD downsample_shader;
 	RID downsample_shader_version;
@@ -127,8 +132,8 @@ public:
 	void init();
 	void cleanup();
 
-	// Builds (or rebuilds) the shared Reverse-Z min-depth Hi-Z pyramid in RenderSceneBuffersRD
-	// from the current resolved depth buffer for all views.
+	// Builds (or rebuilds) the Reverse-Z min-depth Hi-Z pyramid in RenderSceneBuffersRD
+	// from the current depth buffer (computing per-pixel min() directly over depth_msaa when MSAA is active).
 	void build_hiz_pyramid(Ref<RenderSceneBuffersRD> p_render_buffers, uint64_t p_frame);
 
 	// Uploads per-draw CullItem structs to the viewport's GPU culling buffer.
@@ -145,12 +150,15 @@ public:
 			const Projection *p_view_projections,
 			const Transform3D &p_cam_transform,
 			const Projection *p_prev_view_projections,
-			const Transform3D &p_prev_cam_transform);
+			const Transform3D &p_prev_cam_transform,
+			const Vector2 &p_taa_jitter = Vector2(),
+			const Vector2 &p_prev_taa_jitter = Vector2(),
+			const Rect2 &p_render_region = Rect2());
 
 	// Pure CPU-testable helpers mirroring the GPU shaders and temporal/tier policies.
 	static uint32_t compute_hiz_mipmap_count(const Size2i &p_size);
 	static float downsample_hiz_2x2_reverse_z(const float *p_src, int p_src_w, int p_src_h, int p_dst_x, int p_dst_y);
-	static bool test_aabb_visible_reverse_z(const AABB &p_aabb, const Projection &p_view_proj, const Vector<Vector<float>> &p_hiz_mips, const Size2i &p_hiz_size, bool p_treat_offscreen_as_culled);
+	static bool test_aabb_visible_reverse_z(const AABB &p_aabb, const Projection &p_view_proj, const Vector<Vector<float>> &p_hiz_mips, const Size2i &p_hiz_size, bool p_treat_offscreen_as_culled, const Rect2 &p_render_region = Rect2());
 	static bool detect_camera_cut(
 			bool p_history_valid,
 			uint64_t p_frame,

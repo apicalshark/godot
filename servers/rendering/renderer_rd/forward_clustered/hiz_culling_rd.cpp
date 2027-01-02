@@ -124,6 +124,7 @@ void HiZCullingRD::init() {
 	{
 		Vector<String> modes;
 		modes.push_back("\n#define MODE_COPY_DEPTH\n");
+		modes.push_back("\n#define MODE_COPY_DEPTH_MSAA\n");
 		modes.push_back("\n");
 		modes.push_back("\n#define MODE_ODD_WIDTH\n");
 		modes.push_back("\n#define MODE_ODD_HEIGHT\n");
@@ -196,12 +197,17 @@ void HiZCullingRD::build_hiz_pyramid(Ref<RenderSceneBuffersRD> p_render_buffers,
 	RID nearest_sampler = material_storage->sampler_rd_get_default(RSE::CANVAS_ITEM_TEXTURE_FILTER_NEAREST_WITH_MIPMAPS, RSE::CANVAS_ITEM_TEXTURE_REPEAT_DISABLED);
 	RD *rd = RD::get_singleton();
 
-	rd->draw_command_begin_label("Build Shared Reverse-Z Hi-Z Pyramid");
+	static const int texture_multisamples[RSE::VIEWPORT_MSAA_MAX] = { 1, 2, 4, 8 };
+	const RSE::ViewportMSAA msaa = p_render_buffers->get_msaa_3d();
+	const bool use_msaa = msaa != RSE::VIEWPORT_MSAA_DISABLED;
+	const int msaa_samples = texture_multisamples[msaa];
+
+	rd->draw_command_begin_label("Build Reverse-Z Hi-Z Pyramid");
 
 	for (uint32_t v = 0; v < view_count; v++) {
-		RID depth_tex = p_render_buffers->get_depth_texture(v);
+		RID depth_tex = use_msaa ? p_render_buffers->get_depth_msaa(v) : p_render_buffers->get_depth_texture(v);
 
-		// Mip 0: copy full-res depth into Hi-Z mip 0.
+		// Mip 0: copy full-res depth into Hi-Z mip 0 (per-pixel min() across all MSAA samples when MSAA is enabled).
 		{
 			RID dest = p_render_buffers->get_hiz_slice(v, 0, 1);
 			DownsamplePushConstant pc;
@@ -209,13 +215,16 @@ void HiZCullingRD::build_hiz_pyramid(Ref<RenderSceneBuffersRD> p_render_buffers,
 			pc.dest_size[1] = base_size.height;
 			pc.src_size[0] = base_size.width;
 			pc.src_size[1] = base_size.height;
+			pc.msaa_samples = msaa_samples;
+			pc.pad = 0;
 
-			RID shader = downsample_shader.version_get_shader(downsample_shader_version, DOWNSAMPLE_COPY_DEPTH);
+			DownsampleMode copy_mode = use_msaa ? DOWNSAMPLE_COPY_DEPTH_MSAA : DOWNSAMPLE_COPY_DEPTH;
+			RID shader = downsample_shader.version_get_shader(downsample_shader_version, copy_mode);
 			RD::Uniform u_source(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 0, Vector<RID>{ nearest_sampler, depth_tex });
 			RD::Uniform u_dest(RD::UNIFORM_TYPE_IMAGE, 1, dest);
 
 			RD::ComputeListID cl = rd->compute_list_begin();
-			rd->compute_list_bind_compute_pipeline(cl, downsample_pipelines[DOWNSAMPLE_COPY_DEPTH].get_rid());
+			rd->compute_list_bind_compute_pipeline(cl, downsample_pipelines[copy_mode].get_rid());
 			rd->compute_list_bind_uniform_set(cl, uniform_set_cache->get_cache(shader, 0, u_source, u_dest), 0);
 			rd->compute_list_set_push_constant(cl, &pc, sizeof(pc));
 			rd->compute_list_dispatch_threads(cl, pc.dest_size[0], pc.dest_size[1], 1);
@@ -224,7 +233,7 @@ void HiZCullingRD::build_hiz_pyramid(Ref<RenderSceneBuffersRD> p_render_buffers,
 
 		// Mips 1..N-1: Reverse-Z minimum reduction with conservative odd-dimension handling.
 		for (uint32_t m = 1; m < mip_count; m++) {
-			RID source = (m == 1) ? depth_tex : p_render_buffers->get_hiz_slice(v, m - 1, 1);
+			RID source = p_render_buffers->get_hiz_slice(v, m - 1, 1);
 			RID dest = p_render_buffers->get_hiz_slice(v, m, 1);
 
 			Size2i parent_size(MAX(1, base_size.width >> (m - 1)), MAX(1, base_size.height >> (m - 1)));
@@ -249,6 +258,8 @@ void HiZCullingRD::build_hiz_pyramid(Ref<RenderSceneBuffersRD> p_render_buffers,
 			pc.dest_size[1] = dst_size.height;
 			pc.src_size[0] = parent_size.width;
 			pc.src_size[1] = parent_size.height;
+			pc.msaa_samples = 1;
+			pc.pad = 0;
 
 			RID shader = downsample_shader.version_get_shader(downsample_shader_version, mode);
 			RD::Uniform u_source(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 0, Vector<RID>{ nearest_sampler, source });
@@ -284,7 +295,10 @@ void HiZCullingRD::dispatch_cull_pass(
 		const Projection *p_view_projections,
 		const Transform3D &p_cam_transform,
 		const Projection *p_prev_view_projections,
-		const Transform3D &p_prev_cam_transform) {
+		const Transform3D &p_prev_cam_transform,
+		const Vector2 &p_taa_jitter,
+		const Vector2 &p_prev_taa_jitter,
+		const Rect2 &p_render_region) {
 	if (p_item_count == 0) {
 		return;
 	}
@@ -309,6 +323,11 @@ void HiZCullingRD::dispatch_cull_pass(
 
 	Projection correction;
 	correction.set_depth_correction(true);
+	correction.add_jitter_offset(p_taa_jitter);
+
+	Projection prev_correction;
+	prev_correction.set_depth_correction(true);
+	prev_correction.add_jitter_offset(p_prev_taa_jitter);
 
 	Transform3D cam_inv = p_cam_transform.affine_inverse();
 	Transform3D prev_cam_inv = p_prev_cam_transform.affine_inverse();
@@ -316,7 +335,7 @@ void HiZCullingRD::dispatch_cull_pass(
 	CullUBO ubo = {};
 	for (uint32_t v = 0; v < view_count; v++) {
 		Projection vp = (correction * p_view_projections[v]) * Projection(cam_inv);
-		Projection prev_vp = (correction * p_prev_view_projections[v]) * Projection(prev_cam_inv);
+		Projection prev_vp = (prev_correction * p_prev_view_projections[v]) * Projection(prev_cam_inv);
 		_store_projection_matrix(vp, ubo.view_proj[v]);
 		_store_projection_matrix(prev_vp, ubo.prev_view_proj[v]);
 	}
@@ -333,6 +352,22 @@ void HiZCullingRD::dispatch_cull_pass(
 	ubo.pass_index = p_pass_index;
 	ubo.history_valid = p_history_valid ? 1u : 0u;
 	ubo.pad = 0u;
+
+	if (p_render_region == Rect2() || p_render_region.size.x <= 0.0f || p_render_region.size.y <= 0.0f) {
+		ubo.render_region_min[0] = 0;
+		ubo.render_region_min[1] = 0;
+		ubo.render_region_size[0] = hiz_size.width;
+		ubo.render_region_size[1] = hiz_size.height;
+	} else {
+		const int32_t rx0 = CLAMP(int32_t(Math::floor(p_render_region.position.x)), 0, MAX(hiz_size.width - 1, 0));
+		const int32_t ry0 = CLAMP(int32_t(Math::floor(p_render_region.position.y)), 0, MAX(hiz_size.height - 1, 0));
+		const int32_t rx1 = CLAMP(int32_t(Math::ceil(p_render_region.position.x + p_render_region.size.x)), rx0 + 1, hiz_size.width);
+		const int32_t ry1 = CLAMP(int32_t(Math::ceil(p_render_region.position.y + p_render_region.size.y)), ry0 + 1, hiz_size.height);
+		ubo.render_region_min[0] = rx0;
+		ubo.render_region_min[1] = ry0;
+		ubo.render_region_size[0] = rx1 - rx0;
+		ubo.render_region_size[1] = ry1 - ry0;
+	}
 
 	RD *rd = RD::get_singleton();
 	rd->buffer_update(p_buffers.cull_ubo, 0, sizeof(CullUBO), &ubo);
@@ -400,7 +435,7 @@ float HiZCullingRD::downsample_hiz_2x2_reverse_z(const float *p_src, int p_src_w
 	return depth;
 }
 
-bool HiZCullingRD::test_aabb_visible_reverse_z(const AABB &p_aabb, const Projection &p_view_proj, const Vector<Vector<float>> &p_hiz_mips, const Size2i &p_hiz_size, bool p_treat_offscreen_as_culled) {
+bool HiZCullingRD::test_aabb_visible_reverse_z(const AABB &p_aabb, const Projection &p_view_proj, const Vector<Vector<float>> &p_hiz_mips, const Size2i &p_hiz_size, bool p_treat_offscreen_as_culled, const Rect2 &p_render_region) {
 	if (p_hiz_mips.is_empty() || p_hiz_size.width <= 0 || p_hiz_size.height <= 0) {
 		return true;
 	}
@@ -438,9 +473,25 @@ bool HiZCullingRD::test_aabb_visible_reverse_z(const AABB &p_aabb, const Project
 	Vector2 uv_min(CLAMP(ndc_min.x * 0.5f + 0.5f, 0.0f, 1.0f), CLAMP(ndc_min.y * 0.5f + 0.5f, 0.0f, 1.0f));
 	Vector2 uv_max(CLAMP(ndc_max.x * 0.5f + 0.5f, 0.0f, 1.0f), CLAMP(ndc_max.y * 0.5f + 0.5f, 0.0f, 1.0f));
 
+	Vector2 region_min(0.0f, 0.0f);
+	Vector2 region_size(float(p_hiz_size.width), float(p_hiz_size.height));
+	if (p_render_region != Rect2() && p_render_region.size.x > 0.0f && p_render_region.size.y > 0.0f) {
+		const float rx0 = float(CLAMP(int32_t(Math::floor(p_render_region.position.x)), 0, MAX(p_hiz_size.width - 1, 0)));
+		const float ry0 = float(CLAMP(int32_t(Math::floor(p_render_region.position.y)), 0, MAX(p_hiz_size.height - 1, 0)));
+		const float rx1 = float(CLAMP(int32_t(Math::ceil(p_render_region.position.x + p_render_region.size.x)), int32_t(rx0) + 1, p_hiz_size.width));
+		const float ry1 = float(CLAMP(int32_t(Math::ceil(p_render_region.position.y + p_render_region.size.y)), int32_t(ry0) + 1, p_hiz_size.height));
+		region_min = Vector2(rx0, ry0);
+		region_size = Vector2(rx1 - rx0, ry1 - ry0);
+	}
+
+	Vector2 px_min = region_min + uv_min * region_size;
+	Vector2 px_max = region_min + uv_max * region_size;
 	Vector2 px_size(
-			MAX((uv_max.x - uv_min.x) * float(p_hiz_size.width), 1.0f),
-			MAX((uv_max.y - uv_min.y) * float(p_hiz_size.height), 1.0f));
+			MAX(px_max.x - px_min.x, 1.0f),
+			MAX(px_max.y - px_min.y, 1.0f));
+
+	Vector2 hiz_uv_min(CLAMP(px_min.x / float(p_hiz_size.width), 0.0f, 1.0f), CLAMP(px_min.y / float(p_hiz_size.height), 0.0f, 1.0f));
+	Vector2 hiz_uv_max(CLAMP(px_max.x / float(p_hiz_size.width), 0.0f, 1.0f), CLAMP(px_max.y / float(p_hiz_size.height), 0.0f, 1.0f));
 
 	int max_mip = MAX(int(p_hiz_mips.size()) - 1, 0);
 	int mip = CLAMP(int(std::ceil(std::log2(MAX(px_size.x, px_size.y)))), 0, max_mip);
@@ -448,10 +499,10 @@ bool HiZCullingRD::test_aabb_visible_reverse_z(const AABB &p_aabb, const Project
 	auto compute_bounds = [&](int p_mip, int &r_mw, int &r_mh, int &r_x0, int &r_y0, int &r_x1, int &r_y1) {
 		r_mw = MAX(1, p_hiz_size.width >> p_mip);
 		r_mh = MAX(1, p_hiz_size.height >> p_mip);
-		r_x0 = CLAMP(int(std::floor(uv_min.x * float(r_mw))), 0, r_mw - 1);
-		r_y0 = CLAMP(int(std::floor(uv_min.y * float(r_mh))), 0, r_mh - 1);
-		r_x1 = CLAMP(int(std::floor(uv_max.x * float(r_mw))), 0, r_mw - 1);
-		r_y1 = CLAMP(int(std::floor(uv_max.y * float(r_mh))), 0, r_mh - 1);
+		r_x0 = CLAMP(int(std::floor(hiz_uv_min.x * float(r_mw))), 0, r_mw - 1);
+		r_y0 = CLAMP(int(std::floor(hiz_uv_min.y * float(r_mh))), 0, r_mh - 1);
+		r_x1 = CLAMP(int(std::floor(hiz_uv_max.x * float(r_mw))), 0, r_mw - 1);
+		r_y1 = CLAMP(int(std::floor(hiz_uv_max.y * float(r_mh))), 0, r_mh - 1);
 	};
 
 	int mw, mh, x0, y0, x1, y1;

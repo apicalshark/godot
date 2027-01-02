@@ -6,12 +6,18 @@
 
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 
+#ifdef MODE_COPY_DEPTH_MSAA
+layout(set = 0, binding = 0) uniform sampler2DMS source_msaa;
+#else
 layout(set = 0, binding = 0) uniform sampler2D source;
+#endif
 layout(r32f, set = 0, binding = 1) uniform restrict writeonly image2D dest;
 
 layout(push_constant, std430) uniform Params {
 	ivec2 dest_size;
 	ivec2 src_size;
+	int msaa_samples;
+	int pad;
 }
 params;
 
@@ -22,7 +28,15 @@ void main() {
 		return;
 	}
 
-#ifdef MODE_COPY_DEPTH
+#ifdef MODE_COPY_DEPTH_MSAA
+	// Conservative Reverse-Z min() (farthest depth) across all MSAA subsamples so
+	// partially-covered silhouette edges never produce false occlusion.
+	float depth = 1.0;
+	for (int s = 0; s < params.msaa_samples; s++) {
+		depth = min(depth, texelFetch(source_msaa, pixel_pos, s).x);
+	}
+	imageStore(dest, pixel_pos, vec4(depth, 0.0, 0.0, 0.0));
+#elif defined(MODE_COPY_DEPTH)
 	float depth = texelFetch(source, pixel_pos, 0).x;
 	imageStore(dest, pixel_pos, vec4(depth, 0.0, 0.0, 0.0));
 #else

@@ -505,6 +505,11 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 		}
 
 		bool emulate_point_size = shader->uses_point_size && scene_shader.emulate_point_size;
+		bool indirect = bool(surf->owner->base_flags & INSTANCE_DATA_FLAG_MULTIMESH_INDIRECT);
+		if (p_params->skip_non_indirect_draws && (emulate_point_size || indirect)) {
+			i += element_info.repeat - 1;
+			continue;
+		}
 
 		const RD::PolygonCullMode cull_mode = shader->get_cull_mode_from_cull_variant(cull_variant);
 		RID vertex_array_rd;
@@ -616,8 +621,6 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 			if (surf->flags & GeometryInstanceSurfaceDataCache::FLAG_USES_PARTICLE_TRAILS) {
 				instance_count /= surf->owner->trail_steps;
 			}
-
-			bool indirect = bool(surf->owner->base_flags & INSTANCE_DATA_FLAG_MULTIMESH_INDIRECT);
 
 			if (emulate_point_size) {
 				if (indirect) {
@@ -829,7 +832,7 @@ void RenderForwardClustered::SceneState::grow_instance_buffer(RenderListType p_r
 	}
 }
 
-void RenderForwardClustered::_fill_instance_data(RenderListType p_render_list, int *p_render_info, uint32_t p_offset, int32_t p_max_elements, bool p_update_buffer, bool p_disable_repeat) {
+void RenderForwardClustered::_fill_instance_data(RenderListType p_render_list, int *p_render_info, uint32_t p_offset, int32_t p_max_elements, bool p_update_buffer) {
 	RenderList *rl = &render_list[p_render_list];
 	uint32_t element_total = p_max_elements >= 0 ? uint32_t(p_max_elements) : rl->elements.size();
 
@@ -909,7 +912,7 @@ void RenderForwardClustered::_fill_instance_data(RenderListType p_render_list, i
 
 		scene_state.curr_gpu_ptr[p_render_list][i + p_offset] = instance_data;
 
-		const bool cant_repeat = p_disable_repeat || (instance_data.flags & INSTANCE_DATA_FLAG_MULTIMESH) || inst->mesh_instance.is_valid();
+		const bool cant_repeat = (instance_data.flags & INSTANCE_DATA_FLAG_MULTIMESH) || inst->mesh_instance.is_valid();
 
 		// Strip out values that do not matter for equivalency.
 		GeometryInstanceSurfaceDataCache::SortKey sort_key = surface->sort;
@@ -1189,15 +1192,21 @@ void RenderForwardClustered::_fill_render_list(RenderListType p_render_list, con
 				}
 
 				if (!force_alpha && (surf->flags & (GeometryInstanceSurfaceDataCache::FLAG_PASS_DEPTH | GeometryInstanceSurfaceDataCache::FLAG_PASS_OPAQUE))) {
-					bool is_alpha_test = (surf->flags & GeometryInstanceSurfaceDataCache::FLAG_USES_ALPHA_TEST) != 0;
-					bool excludes_partial_prepass = (surf->flags & GeometryInstanceSurfaceDataCache::FLAG_EXCLUDES_PARTIAL_PREPASS) != 0;
-					surf->basepass_tier = RendererRD::HiZCullingRD::classify_basepass_tier(
-							is_alpha_test,
-							excludes_partial_prepass,
-							screen_coverage,
-							p_prepass_min_coverage,
-							p_near_alpha_min_coverage,
-							p_use_partial_prepass);
+					if (!(surf->flags & GeometryInstanceSurfaceDataCache::FLAG_PASS_OPAQUE)) {
+						// Alpha-pass surfaces with a depth prepass (depth_prepass_alpha / alpha_antialiasing)
+						// are skipped by the opaque color pass and must always execute in the Tier 0 prepass.
+						surf->basepass_tier = RendererRD::HiZCullingRD::BASEPASS_TIER_PREPASSED_OPAQUE;
+					} else {
+						bool is_alpha_test = (surf->flags & GeometryInstanceSurfaceDataCache::FLAG_USES_ALPHA_TEST) != 0;
+						bool excludes_partial_prepass = (surf->flags & GeometryInstanceSurfaceDataCache::FLAG_EXCLUDES_PARTIAL_PREPASS) != 0;
+						surf->basepass_tier = RendererRD::HiZCullingRD::classify_basepass_tier(
+								is_alpha_test,
+								excludes_partial_prepass,
+								screen_coverage,
+								p_prepass_min_coverage,
+								p_near_alpha_min_coverage,
+								p_use_partial_prepass);
+					}
 					rl->add_element(surf);
 				}
 
@@ -1574,8 +1583,7 @@ void RenderForwardClustered::_process_ssr(Ref<RenderSceneBuffersRD> p_render_buf
 	}
 	rb_data->ss_effects_data.ssr_last_frame_transform = p_transform;
 
-	bool reuse_shared_hiz = p_render_buffers->has_hiz() && p_render_buffers->get_hiz_built_frame() == RSG::rasterizer->get_frame_number();
-	ss_effects->screen_space_reflection(p_render_buffers, rb_data->ss_effects_data.ssr, p_normal_slices, environment_get_ssr_max_steps(p_environment), environment_get_ssr_fade_in(p_environment), environment_get_ssr_fade_out(p_environment), environment_get_ssr_depth_tolerance(p_environment), p_projections, reprojections, p_eye_offsets, *copy_effects, reuse_shared_hiz);
+	ss_effects->screen_space_reflection(p_render_buffers, rb_data->ss_effects_data.ssr, p_normal_slices, environment_get_ssr_max_steps(p_environment), environment_get_ssr_fade_in(p_environment), environment_get_ssr_fade_out(p_environment), environment_get_ssr_depth_tolerance(p_environment), p_projections, reprojections, p_eye_offsets, *copy_effects);
 }
 
 void RenderForwardClustered::_process_sscs(Ref<RenderSceneBuffersRD> p_render_buffers, const Projection *p_projections, const Transform3D &p_transform, const LocalVector<int> &p_contact_shadows, const RenderShadowData *p_render_shadows, const float p_taa_frame_count) {
@@ -2068,9 +2076,7 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 	const bool use_gpu_hiz_culling = gpu_hiz_setting && hiz_culling != nullptr && !is_reflection_probe && rb_data.is_valid() && !render_list[RENDER_LIST_OPAQUE].elements.is_empty() && rb->get_internal_size().width > 0 && rb->get_internal_size().height > 0;
 
 	int *render_info = p_render_data->render_info ? p_render_data->render_info->info[RSE::VIEWPORT_RENDER_INFO_TYPE_VISIBLE] : (int *)nullptr;
-	// Disable cross-instance repeat merging for RENDER_LIST_OPAQUE when GPU Hi-Z culling is active
-	// so every instance is individually tested against the Hi-Z pyramid with its tight world-space AABB.
-	_fill_instance_data(RENDER_LIST_OPAQUE, render_info, 0, -1, true, use_gpu_hiz_culling);
+	_fill_instance_data(RENDER_LIST_OPAQUE, render_info);
 	_fill_instance_data(RENDER_LIST_MOTION, render_info);
 	_fill_instance_data(RENDER_LIST_ALPHA, render_info);
 
@@ -2267,20 +2273,22 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 	bool ce_post_opaque_resolved_color = use_msaa && _compositor_effects_has_flag(p_render_data, RSE::COMPOSITOR_EFFECT_FLAG_ACCESS_RESOLVED_COLOR, RSE::COMPOSITOR_EFFECT_CALLBACK_TYPE_POST_OPAQUE);
 	bool ce_pre_transparent_resolved_color = use_msaa && _compositor_effects_has_flag(p_render_data, RSE::COMPOSITOR_EFFECT_FLAG_ACCESS_RESOLVED_COLOR, RSE::COMPOSITOR_EFFECT_CALLBACK_TYPE_PRE_TRANSPARENT);
 
-	bool ce_pre_opaque_resolved_depth = use_msaa && _compositor_effects_has_flag(p_render_data, RSE::COMPOSITOR_EFFECT_FLAG_ACCESS_RESOLVED_DEPTH, RSE::COMPOSITOR_EFFECT_CALLBACK_TYPE_PRE_OPAQUE);
+	bool ce_pre_opaque_depth = _compositor_effects_has_flag(p_render_data, RSE::COMPOSITOR_EFFECT_FLAG_ACCESS_RESOLVED_DEPTH, RSE::COMPOSITOR_EFFECT_CALLBACK_TYPE_PRE_OPAQUE);
+	bool ce_pre_opaque_resolved_depth = use_msaa && ce_pre_opaque_depth;
 	bool ce_post_opaque_resolved_depth = use_msaa && _compositor_effects_has_flag(p_render_data, RSE::COMPOSITOR_EFFECT_FLAG_ACCESS_RESOLVED_DEPTH, RSE::COMPOSITOR_EFFECT_CALLBACK_TYPE_POST_OPAQUE);
 	bool ce_pre_transparent_resolved_depth = use_msaa && _compositor_effects_has_flag(p_render_data, RSE::COMPOSITOR_EFFECT_FLAG_ACCESS_RESOLVED_DEPTH, RSE::COMPOSITOR_EFFECT_CALLBACK_TYPE_PRE_TRANSPARENT);
 
 	bool debug_voxelgis = get_debug_draw_mode() == RSE::VIEWPORT_DEBUG_DRAW_VOXEL_GI_ALBEDO || get_debug_draw_mode() == RSE::VIEWPORT_DEBUG_DRAW_VOXEL_GI_LIGHTING || get_debug_draw_mode() == RSE::VIEWPORT_DEBUG_DRAW_VOXEL_GI_EMISSION;
 	bool debug_sdfgi_probes = get_debug_draw_mode() == RSE::VIEWPORT_DEBUG_DRAW_SDFGI_PROBES;
 
-	// Fall back to full opaque depth prepass when a frame requires full opaque depth/normal buffers
-	// before the basepass (opaque stencil, pre-opaque resolved depth compositor effects, VoxelGI/SDFGI,
-	// normal_roughness compositor/shader/debug consumers, reflection probes, or when partial prepass is disabled).
-	bool force_full_depth_prepass = scene_state.used_opaque_stencil || ce_pre_opaque_resolved_depth || using_voxelgi || using_sdfgi || ce_needs_normal_roughness || scene_state.used_normal_texture || get_debug_draw_mode() == RSE::VIEWPORT_DEBUG_DRAW_NORMAL_BUFFER || is_reflection_probe || !partial_prepass_setting;
-	bool force_depth_pre_pass = force_full_depth_prepass || using_ssao || using_ssr || using_sscs || using_ssil;
+	// Separate whether a depth prepass is required (force_depth_pre_pass) from whether an active
+	// prepass may be partial (allow_partial_depth_prepass). Any pre-opaque depth/normal consumer
+	// (SSAO, SSIL, SSR, SSCS, VoxelGI, SDFGI, pre-opaque depth/normal compositor effects, normal
+	// buffer debug/shader reads, opaque stencil, or reflection probes) requires a full prepass.
+	bool force_depth_pre_pass = scene_state.used_opaque_stencil || using_ssao || using_ssr || using_sscs || using_ssil;
 	bool depth_pre_pass = (force_depth_pre_pass || scene_shader.depth_prepass_enabled) && depth_framebuffer.is_valid();
-	bool use_partial_depth_prepass = depth_pre_pass && !force_full_depth_prepass;
+	bool allow_partial_depth_prepass = partial_prepass_setting && !force_depth_pre_pass && !ce_pre_opaque_depth && !using_voxelgi && !using_sdfgi && !ce_needs_normal_roughness && !scene_state.used_normal_texture && get_debug_draw_mode() != RSE::VIEWPORT_DEBUG_DRAW_NORMAL_BUFFER && !is_reflection_probe;
+	bool use_partial_depth_prepass = depth_pre_pass && allow_partial_depth_prepass;
 
 	SceneShaderForwardClustered::ShaderSpecialization base_specialization = scene_shader.default_specialization;
 	base_specialization.use_depth_fog = p_render_data->environment.is_valid() && environment_get_fog_mode(p_render_data->environment) == RSE::EnvironmentFogMode::ENV_FOG_MODE_DEPTH;
@@ -2315,10 +2323,45 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 			const GeometryInstanceSurfaceDataCache *surf = render_list[RENDER_LIST_OPAQUE].elements[i];
 			const RenderElementInfo &el_info = render_list[RENDER_LIST_OPAQUE].element_info[i];
 			const GeometryInstanceForwardClustered *inst = surf->owner;
+			const uint32_t repeat = MAX(el_info.repeat, 1u);
+
+			auto get_prev_aabb = [](const GeometryInstanceForwardClustered *p_inst) -> AABB {
+				if (p_inst->transform_status == GeometryInstanceForwardClustered::TransformStatus::MOVED && p_inst->data) {
+					return p_inst->prev_transform.xform(p_inst->data->aabb);
+				}
+				return p_inst->transformed_aabb;
+			};
+
+			auto get_cull_flags = [](const GeometryInstanceForwardClustered *p_inst, const GeometryInstanceSurfaceDataCache *p_surf) -> uint32_t {
+				if (p_inst->ignore_occlusion_culling ||
+						p_inst->transform_status == GeometryInstanceForwardClustered::TransformStatus::TELEPORTED ||
+						(p_surf->flags & (GeometryInstanceSurfaceDataCache::FLAG_USES_STENCIL | GeometryInstanceSurfaceDataCache::FLAG_EXCLUDES_PARTIAL_PREPASS)) ||
+						p_inst->mesh_instance.is_valid()) {
+					return RendererRD::HiZCullingRD::CULL_FLAG_ALWAYS_VISIBLE;
+				}
+				return 0u;
+			};
+
+			AABB cur_aabb = inst->transformed_aabb;
+			AABB prev_aabb = get_prev_aabb(inst);
+			uint32_t cull_flags = get_cull_flags(inst, surf);
+
+			// Merge AABBs and flags across automatic-instanced repeat batches.
+			const uint32_t batch_end = MIN(i + repeat, opaque_element_count);
+			for (uint32_t j = i + 1; j < batch_end; j++) {
+				const GeometryInstanceSurfaceDataCache *batch_surf = render_list[RENDER_LIST_OPAQUE].elements[j];
+				const GeometryInstanceForwardClustered *batch_inst = batch_surf->owner;
+				cur_aabb.merge_with(batch_inst->transformed_aabb);
+				prev_aabb.merge_with(get_prev_aabb(batch_inst));
+				cull_flags |= get_cull_flags(batch_inst, batch_surf);
+
+				RendererRD::HiZCullingRD::CullItem &skipped_item = hiz_cull_items_scratch[j];
+				memset(&skipped_item, 0, sizeof(skipped_item));
+			}
 
 			RendererRD::HiZCullingRD::CullItem &item = hiz_cull_items_scratch[i];
-			const Vector3 cur_min = inst->transformed_aabb.position;
-			const Vector3 cur_max = inst->transformed_aabb.position + inst->transformed_aabb.size;
+			const Vector3 cur_min = cur_aabb.position;
+			const Vector3 cur_max = cur_aabb.position + cur_aabb.size;
 			item.aabb_min[0] = float(cur_min.x);
 			item.aabb_min[1] = float(cur_min.y);
 			item.aabb_min[2] = float(cur_min.z);
@@ -2326,10 +2369,6 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 			item.aabb_max[1] = float(cur_max.y);
 			item.aabb_max[2] = float(cur_max.z);
 
-			AABB prev_aabb = inst->transformed_aabb;
-			if (inst->transform_status == GeometryInstanceForwardClustered::TransformStatus::MOVED && inst->data) {
-				prev_aabb = inst->prev_transform.xform(inst->data->aabb);
-			}
 			const Vector3 prev_min = prev_aabb.position;
 			const Vector3 prev_max = prev_aabb.position + prev_aabb.size;
 			item.prev_aabb_min[0] = float(prev_min.x);
@@ -2342,18 +2381,15 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 			void *mesh_surface = surf->surface;
 			item.vertex_or_index_count = mesh_surface ? mesh_storage->mesh_surface_get_lod_index_count(mesh_surface, el_info.lod_index) : 0u;
 
-			uint32_t inst_count = inst->instance_count > 1 ? inst->instance_count : el_info.repeat;
+			uint32_t inst_count = inst->instance_count > 1 ? inst->instance_count : repeat;
 			if (surf->flags & GeometryInstanceSurfaceDataCache::FLAG_USES_PARTICLE_TRAILS) {
 				inst_count /= MAX(inst->trail_steps, 1u);
 			}
 			item.instance_count = inst_count;
-
-			uint32_t cull_flags = 0u;
-			if (inst->ignore_occlusion_culling || inst->transform_status == GeometryInstanceForwardClustered::TransformStatus::TELEPORTED || (surf->flags & GeometryInstanceSurfaceDataCache::FLAG_USES_STENCIL) || inst->mesh_instance.is_valid()) {
-				cull_flags |= RendererRD::HiZCullingRD::CULL_FLAG_ALWAYS_VISIBLE;
-			}
 			item.flags = cull_flags;
 			item.pad = 0u;
+
+			i = batch_end - 1;
 		}
 
 		RENDER_TIMESTAMP("GPU Hi-Z Cull Pass 1");
@@ -2367,7 +2403,10 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 				p_render_data->scene_data->view_projection,
 				p_render_data->scene_data->cam_transform,
 				p_render_data->scene_data->prev_view_projection,
-				p_render_data->scene_data->prev_cam_transform);
+				p_render_data->scene_data->prev_cam_transform,
+				p_render_data->scene_data->taa_jitter,
+				p_render_data->scene_data->prev_taa_jitter,
+				p_render_data->render_region);
 	}
 
 	const RID hiz_pass1_indirect = use_gpu_hiz_culling ? rb_data->hiz_cull_buffers.indirect_pass1_buffer : RID();
@@ -2399,7 +2438,7 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 		const uint32_t prepass_begin = use_partial_depth_prepass ? tier4_begin : 0u;
 		const uint32_t prepass_count = use_partial_depth_prepass ? tier4_count : opaque_element_count;
 
-		bool finish_depth = using_ssao || using_ssil || using_sscs || using_ssr || using_sdfgi || using_voxelgi || ce_pre_opaque_resolved_depth || ce_post_opaque_resolved_depth || use_gpu_hiz_culling;
+		bool finish_depth = using_ssao || using_ssil || using_sscs || using_ssr || using_sdfgi || using_voxelgi || ce_pre_opaque_resolved_depth || ce_post_opaque_resolved_depth;
 		RenderListParameters render_list_params(
 				render_list[RENDER_LIST_OPAQUE].elements.ptr() + prepass_begin,
 				render_list[RENDER_LIST_OPAQUE].element_info.ptr() + prepass_begin,
@@ -2444,8 +2483,9 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 
 		resolve_depth_prepass_msaa();
 
-		// Two-Pass Hi-Z: rebuild current Hi-Z from Pass 1 depth, retest Pass-1-culled instances,
-		// and draw newly disoccluded Tier 0 (or full) prepass instances via draw_list_draw_indirect.
+		// Two-Pass Hi-Z: rebuild current Hi-Z from Pass 1 depth (directly min-reduced over depth_msaa
+		// when MSAA is active), retest Pass-1-culled instances, and draw newly disoccluded Tier 0
+		// (or full) prepass instances via draw_list_draw_indirect.
 		if (use_gpu_hiz_culling && hiz_history_valid) {
 			RENDER_TIMESTAMP("Rebuild Hi-Z & GPU Cull Pass 2");
 			hiz_culling->build_hiz_pyramid(rb, current_frame);
@@ -2458,23 +2498,20 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 					p_render_data->scene_data->view_projection,
 					p_render_data->scene_data->cam_transform,
 					p_render_data->scene_data->prev_view_projection,
-					p_render_data->scene_data->prev_cam_transform);
+					p_render_data->scene_data->prev_cam_transform,
+					p_render_data->scene_data->taa_jitter,
+					p_render_data->scene_data->prev_taa_jitter,
+					p_render_data->render_region);
 
 			if (prepass_count > 0) {
 				RD::get_singleton()->draw_command_begin_label("Render Depth Pre-Pass (Hi-Z Pass 2)");
 				RenderListParameters pass2_prepass_params = render_list_params;
 				pass2_prepass_params.indirect_command_buffer = hiz_pass2_indirect;
+				pass2_prepass_params.skip_non_indirect_draws = true;
 				_render_list_with_draw_list(&pass2_prepass_params, depth_framebuffer, RD::DRAW_DEFAULT_ALL, Vector<Color>(), 0.0f, 0u, p_render_data->render_region);
 				RD::get_singleton()->draw_command_end_label();
 				resolve_depth_prepass_msaa();
 			}
-		}
-
-		// Finalize the shared Hi-Z pyramid before _pre_opaque_render when SSR is active so
-		// SSEffects::screen_space_reflection() reuses it directly without duplicate downsampling.
-		if (using_ssr && hiz_culling != nullptr && !is_reflection_probe && rb_data.is_valid()) {
-			RENDER_TIMESTAMP("Finalize Shared Hi-Z (SSR)");
-			hiz_culling->build_hiz_pyramid(rb, current_frame);
 		}
 	}
 
@@ -2604,6 +2641,7 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 				_render_list(draw_list, fb_format, &render_list_params, 0, opaque_element_count);
 				RenderListParameters pass2_params = render_list_params;
 				pass2_params.indirect_command_buffer = hiz_pass2_indirect;
+				pass2_params.skip_non_indirect_draws = true;
 				_render_list(draw_list, fb_format, &pass2_params, 0, opaque_element_count);
 				RD::get_singleton()->draw_list_end();
 			} else {
@@ -2612,11 +2650,6 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 				// When no depth prepass ran, rebuild current Hi-Z after Pass 1 basepass, run Pass 2 GPU cull,
 				// and draw newly disoccluded opaque instances in Pass 2 via draw_list_draw_indirect.
 				if (use_gpu_hiz_culling && hiz_history_valid && !depth_pre_pass) {
-					if (use_msaa) {
-						for (uint32_t v = 0; v < rb->get_view_count(); v++) {
-							resolve_effects->resolve_depth(rb->get_depth_msaa(v), rb->get_depth_texture(v), rb->get_internal_size(), texture_multisamples[msaa]);
-						}
-					}
 					RENDER_TIMESTAMP("Rebuild Hi-Z & GPU Cull Pass 2");
 					hiz_culling->build_hiz_pyramid(rb, current_frame);
 					hiz_culling->dispatch_cull_pass(
@@ -2628,10 +2661,14 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 							p_render_data->scene_data->view_projection,
 							p_render_data->scene_data->cam_transform,
 							p_render_data->scene_data->prev_view_projection,
-							p_render_data->scene_data->prev_cam_transform);
+							p_render_data->scene_data->prev_cam_transform,
+							p_render_data->scene_data->taa_jitter,
+							p_render_data->scene_data->prev_taa_jitter,
+							p_render_data->render_region);
 
 					RenderListParameters pass2_params = render_list_params;
 					pass2_params.indirect_command_buffer = hiz_pass2_indirect;
+					pass2_params.skip_non_indirect_draws = true;
 					_render_list_with_draw_list(&pass2_params, opaque_framebuffer, RD::DRAW_DEFAULT_ALL, Vector<Color>(), 0.0f, 0u, p_render_data->render_region);
 				}
 			}
@@ -2686,19 +2723,11 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 			RD::get_singleton()->draw_command_end_label();
 		}
 
-		// Finalize the shared Reverse-Z Hi-Z pyramid from the complete opaque depth buffer
+		// Finalize the Reverse-Z Hi-Z pyramid from the complete opaque depth buffer
 		// so next frame's Pass 1 has full opaque occlusion coverage.
 		if (use_gpu_hiz_culling) {
-			const bool needs_post_basepass_hiz = !depth_pre_pass || use_partial_depth_prepass || !using_ssr || render_motion_pass;
-			if (needs_post_basepass_hiz) {
-				if (use_msaa) {
-					for (uint32_t v = 0; v < rb->get_view_count(); v++) {
-						resolve_effects->resolve_depth(rb->get_depth_msaa(v), rb->get_depth_texture(v), rb->get_internal_size(), texture_multisamples[msaa]);
-					}
-				}
-				RENDER_TIMESTAMP("Finalize Shared Hi-Z");
-				hiz_culling->build_hiz_pyramid(rb, current_frame);
-			}
+			RENDER_TIMESTAMP("Finalize Hi-Z");
+			hiz_culling->build_hiz_pyramid(rb, current_frame);
 			rb->set_hiz_history_valid(true);
 			rb->set_hiz_last_frame(current_frame);
 			rb->set_hiz_prev_camera_state(p_render_data->scene_data->cam_transform, p_render_data->scene_data->cam_projection, p_render_data->scene_data->cam_orthogonal, p_render_data->scene_data->view_count);
@@ -4712,7 +4741,7 @@ void RenderForwardClustered::_geometry_instance_add_surface_with_material(Geomet
 		flags |= GeometryInstanceSurfaceDataCache::FLAG_USES_ALPHA_TEST;
 	}
 
-	if (p_material->shader_data->uses_vertex || p_material->shader_data->uses_position || p_material->shader_data->uses_particle_trails || p_material->shader_data->writes_modelview_or_projection || p_material->shader_data->uses_point_size || p_material->shader_data->depth_test != SceneShaderForwardClustered::ShaderData::DEPTH_TEST_ENABLED || p_material->shader_data->depth_draw == SceneShaderForwardClustered::ShaderData::DEPTH_DRAW_DISABLED) {
+	if (p_material->shader_data->uses_vertex || p_material->shader_data->uses_position || p_material->shader_data->uses_particle_trails || p_material->shader_data->writes_modelview_or_projection || p_material->shader_data->uses_point_size || p_material->shader_data->uses_z_clip_scale || p_material->shader_data->uses_world_coordinates || p_material->shader_data->uses_skip_vertex_transform || p_material->shader_data->depth_test != SceneShaderForwardClustered::ShaderData::DEPTH_TEST_ENABLED || p_material->shader_data->depth_draw == SceneShaderForwardClustered::ShaderData::DEPTH_DRAW_DISABLED) {
 		flags |= GeometryInstanceSurfaceDataCache::FLAG_EXCLUDES_PARTIAL_PREPASS;
 	}
 
@@ -5219,59 +5248,67 @@ void RenderForwardClustered::_mesh_compile_pipelines_for_surface(const SurfacePi
 	for (uint32_t multiview = 0; multiview < multiview_iterations; multiview++) {
 		for (uint32_t lightmap = 0; lightmap < lightmap_iterations; lightmap++) {
 			for (uint32_t alpha = p_surface.uses_opaque ? 0 : 1; alpha < alpha_iterations; alpha++) {
-				// Generate all the possible variants used during the color pass.
-				pipeline_key.version = SceneShaderForwardClustered::PIPELINE_VERSION_COLOR_PASS;
-				pipeline_key.color_pass_flags = 0;
+				// Opaque color draws can run with either GREATER_EQUAL + depth write ON (Tiers 1-3 / no prepass)
+				// or EQUAL + depth write OFF (Tier 4 / full depth prepass), so precompile both variants.
+				const uint32_t depth_equal_iterations = (alpha == 0) ? 2 : 1;
+				for (uint32_t depth_equal = 0; depth_equal < depth_equal_iterations; depth_equal++) {
+					// Generate all the possible variants used during the color pass.
+					pipeline_key.version = SceneShaderForwardClustered::PIPELINE_VERSION_COLOR_PASS;
+					pipeline_key.color_pass_flags = 0;
+					pipeline_key.depth_equal_no_write = depth_equal;
 
-				if (lightmap) {
-					pipeline_key.color_pass_flags |= SceneShaderForwardClustered::PIPELINE_COLOR_PASS_FLAG_LIGHTMAP;
-				}
+					if (lightmap) {
+						pipeline_key.color_pass_flags |= SceneShaderForwardClustered::PIPELINE_COLOR_PASS_FLAG_LIGHTMAP;
+					}
 
-				if (alpha) {
-					pipeline_key.color_pass_flags |= SceneShaderForwardClustered::PIPELINE_COLOR_PASS_FLAG_TRANSPARENT;
-				}
+					if (alpha) {
+						pipeline_key.color_pass_flags |= SceneShaderForwardClustered::PIPELINE_COLOR_PASS_FLAG_TRANSPARENT;
+					}
 
-				if (multiview) {
-					pipeline_key.color_pass_flags |= SceneShaderForwardClustered::PIPELINE_COLOR_PASS_FLAG_MULTIVIEW;
-				} else if (p_global.use_reflection_probes) {
-					// Reflection probe can't be rendered in multiview.
-					pipeline_key.framebuffer_format_id = _get_reflection_probe_color_framebuffer_format_for_pipeline(octmap_use_storage);
-					_mesh_compile_pipeline_for_surface(p_surface.shader, p_surface.mesh_surface, true, p_surface.instanced, p_source, pipeline_key, r_pipeline_pairs);
-				}
-
-				// View count is assumed to be 2 as the configuration is dependent on the viewport. It's likely a safe assumption for stereo rendering.
-				uint32_t view_count = multiview ? 2 : 1;
-				pipeline_key.framebuffer_format_id = _get_color_framebuffer_format_for_pipeline(buffers_color_format, buffers_can_be_storage, RD::TextureSamples(p_global.texture_samples), false, false, view_count);
-				_mesh_compile_pipeline_for_surface(p_surface.shader, p_surface.mesh_surface, true, p_surface.instanced, p_source, pipeline_key, r_pipeline_pairs);
-
-				// Generate all the possible variants used during the advanced color passes.
-				const uint32_t separate_specular_iterations = p_global.use_separate_specular ? 2 : 1;
-				const uint32_t motion_vectors_iterations = p_global.use_motion_vectors ? 2 : 1;
-				uint32_t base_color_pass_flags = pipeline_key.color_pass_flags;
-				for (uint32_t separate_specular = 0; separate_specular < separate_specular_iterations; separate_specular++) {
-					for (uint32_t motion_vectors = 0; motion_vectors < motion_vectors_iterations; motion_vectors++) {
-						if (!separate_specular && !motion_vectors) {
-							// This case was already generated.
-							continue;
-						}
-
-						pipeline_key.color_pass_flags = base_color_pass_flags;
-
-						if (separate_specular) {
-							pipeline_key.color_pass_flags |= SceneShaderForwardClustered::PIPELINE_COLOR_PASS_FLAG_SEPARATE_SPECULAR;
-						}
-
-						if (motion_vectors) {
-							pipeline_key.color_pass_flags |= SceneShaderForwardClustered::PIPELINE_COLOR_PASS_FLAG_MOTION_VECTORS;
-						}
-
-						pipeline_key.framebuffer_format_id = _get_color_framebuffer_format_for_pipeline(buffers_color_format, buffers_can_be_storage, RD::TextureSamples(p_global.texture_samples), separate_specular, motion_vectors, view_count);
+					if (multiview) {
+						pipeline_key.color_pass_flags |= SceneShaderForwardClustered::PIPELINE_COLOR_PASS_FLAG_MULTIVIEW;
+					} else if (p_global.use_reflection_probes) {
+						// Reflection probe can't be rendered in multiview.
+						pipeline_key.framebuffer_format_id = _get_reflection_probe_color_framebuffer_format_for_pipeline(octmap_use_storage);
 						_mesh_compile_pipeline_for_surface(p_surface.shader, p_surface.mesh_surface, true, p_surface.instanced, p_source, pipeline_key, r_pipeline_pairs);
+					}
+
+					// View count is assumed to be 2 as the configuration is dependent on the viewport. It's likely a safe assumption for stereo rendering.
+					uint32_t view_count = multiview ? 2 : 1;
+					pipeline_key.framebuffer_format_id = _get_color_framebuffer_format_for_pipeline(buffers_color_format, buffers_can_be_storage, RD::TextureSamples(p_global.texture_samples), false, false, view_count);
+					_mesh_compile_pipeline_for_surface(p_surface.shader, p_surface.mesh_surface, true, p_surface.instanced, p_source, pipeline_key, r_pipeline_pairs);
+
+					// Generate all the possible variants used during the advanced color passes.
+					const uint32_t separate_specular_iterations = p_global.use_separate_specular ? 2 : 1;
+					const uint32_t motion_vectors_iterations = p_global.use_motion_vectors ? 2 : 1;
+					uint32_t base_color_pass_flags = pipeline_key.color_pass_flags;
+					for (uint32_t separate_specular = 0; separate_specular < separate_specular_iterations; separate_specular++) {
+						for (uint32_t motion_vectors = 0; motion_vectors < motion_vectors_iterations; motion_vectors++) {
+							if (!separate_specular && !motion_vectors) {
+								// This case was already generated.
+								continue;
+							}
+
+							pipeline_key.color_pass_flags = base_color_pass_flags;
+
+							if (separate_specular) {
+								pipeline_key.color_pass_flags |= SceneShaderForwardClustered::PIPELINE_COLOR_PASS_FLAG_SEPARATE_SPECULAR;
+							}
+
+							if (motion_vectors) {
+								pipeline_key.color_pass_flags |= SceneShaderForwardClustered::PIPELINE_COLOR_PASS_FLAG_MOTION_VECTORS;
+							}
+
+							pipeline_key.framebuffer_format_id = _get_color_framebuffer_format_for_pipeline(buffers_color_format, buffers_can_be_storage, RD::TextureSamples(p_global.texture_samples), separate_specular, motion_vectors, view_count);
+							_mesh_compile_pipeline_for_surface(p_surface.shader, p_surface.mesh_surface, true, p_surface.instanced, p_source, pipeline_key, r_pipeline_pairs);
+						}
 					}
 				}
 			}
 		}
 	}
+
+	pipeline_key.depth_equal_no_write = 0;
 
 	if (!p_surface.uses_depth) {
 		return;
@@ -5310,6 +5347,13 @@ void RenderForwardClustered::_mesh_compile_pipelines_for_surface(const SurfacePi
 	pipeline_key.version = SceneShaderForwardClustered::PIPELINE_VERSION_DEPTH_PASS;
 	pipeline_key.framebuffer_format_id = _get_depth_framebuffer_format_for_pipeline(buffers_can_be_storage, RD::TextureSamples(p_global.texture_samples), false, false);
 	_mesh_compile_pipeline_for_surface(p_surface.shader_shadow, p_surface.mesh_surface_shadow, true, p_surface.instanced, p_source, pipeline_key, r_pipeline_pairs);
+
+	if (p_surface.mesh_surface != p_surface.mesh_surface_shadow) {
+		// Indirect GPU Hi-Z depth prepass binds mesh_surface so its index count matches the shared indirect draw buffer.
+		pipeline_key.primitive_type = mesh_storage->mesh_surface_get_primitive(p_surface.mesh_surface);
+		_mesh_compile_pipeline_for_surface(p_surface.shader_shadow, p_surface.mesh_surface, true, p_surface.instanced, p_source, pipeline_key, r_pipeline_pairs);
+		pipeline_key.primitive_type = mesh_storage->mesh_surface_get_primitive(p_surface.mesh_surface_shadow);
+	}
 
 	if (p_global.use_shadow_dual_paraboloid) {
 		pipeline_key.version = SceneShaderForwardClustered::PIPELINE_VERSION_DEPTH_PASS_DP;

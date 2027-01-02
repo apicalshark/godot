@@ -1488,12 +1488,9 @@ void SSEffects::ssr_allocate_buffers(Ref<RenderSceneBuffersRD> p_render_buffers,
 
 	if (ssr_half_size) {
 		p_render_buffers->create_texture(RB_SCOPE_SSR, RB_NORMAL_ROUGHNESS, RD::DATA_FORMAT_R8G8B8A8_UNORM, RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_STORAGE_BIT, RD::TEXTURE_SAMPLES_1, p_ssr_buffers.size, view_count);
-		p_render_buffers->create_texture(RB_SCOPE_SSR, RB_HIZ, RD::DATA_FORMAT_R32_SFLOAT, RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_STORAGE_BIT, RD::TEXTURE_SAMPLES_1, p_ssr_buffers.size, view_count, p_ssr_buffers.mipmaps);
-	} else {
-		// Full-resolution SSR shares the per-view Reverse-Z Hi-Z pyramid owned by RenderSceneBuffersRD.
-		p_render_buffers->ensure_hiz();
 	}
 
+	p_render_buffers->create_texture(RB_SCOPE_SSR, RB_HIZ, RD::DATA_FORMAT_R32_SFLOAT, RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_STORAGE_BIT, RD::TEXTURE_SAMPLES_1, p_ssr_buffers.size, view_count, p_ssr_buffers.mipmaps);
 	p_render_buffers->create_texture(RB_SCOPE_SSR, RB_SSR, p_color_format, RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_STORAGE_BIT, RD::TEXTURE_SAMPLES_1, p_ssr_buffers.size, view_count, p_ssr_buffers.mipmaps);
 	p_render_buffers->create_texture(RB_SCOPE_SSR, RB_MIP_LEVEL, RD::DATA_FORMAT_R8_UNORM, RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_STORAGE_BIT, RD::TEXTURE_SAMPLES_1, p_ssr_buffers.size, view_count);
 
@@ -1502,7 +1499,7 @@ void SSEffects::ssr_allocate_buffers(Ref<RenderSceneBuffersRD> p_render_buffers,
 	}
 }
 
-void SSEffects::screen_space_reflection(Ref<RenderSceneBuffersRD> p_render_buffers, SSRRenderBuffers &p_ssr_buffers, const RID *p_normal_roughness_slices, int p_max_steps, float p_fade_in, float p_fade_out, float p_tolerance, const Projection *p_projections, const Projection *p_reprojections, const Vector3 *p_eye_offsets, RendererRD::CopyEffects &p_copy_effects, bool p_reuse_shared_hiz) {
+void SSEffects::screen_space_reflection(Ref<RenderSceneBuffersRD> p_render_buffers, SSRRenderBuffers &p_ssr_buffers, const RID *p_normal_roughness_slices, int p_max_steps, float p_fade_in, float p_fade_out, float p_tolerance, const Projection *p_projections, const Projection *p_reprojections, const Vector3 *p_eye_offsets, RendererRD::CopyEffects &p_copy_effects) {
 	UniformSetCacheRD *uniform_set_cache = UniformSetCacheRD::get_singleton();
 	ERR_FAIL_NULL(uniform_set_cache);
 	MaterialStorage *material_storage = MaterialStorage::get_singleton();
@@ -1537,8 +1534,6 @@ void SSEffects::screen_space_reflection(Ref<RenderSceneBuffersRD> p_render_buffe
 
 	RID linear_sampler = material_storage->sampler_rd_get_default(RSE::CANVAS_ITEM_TEXTURE_FILTER_LINEAR_WITH_MIPMAPS, RSE::CANVAS_ITEM_TEXTURE_REPEAT_DISABLED);
 	RID nearest_sampler = material_storage->sampler_rd_get_default(RSE::CANVAS_ITEM_TEXTURE_FILTER_NEAREST_WITH_MIPMAPS, RSE::CANVAS_ITEM_TEXTURE_REPEAT_DISABLED);
-
-	const bool can_reuse_shared_hiz = p_reuse_shared_hiz && p_render_buffers->has_hiz() && (!ssr_half_size || p_render_buffers->get_hiz_mipmap_count() > 1);
 
 	if (ssr_half_size) {
 		RD::get_singleton()->draw_command_begin_label("SSR Downsample");
@@ -1585,75 +1580,68 @@ void SSEffects::screen_space_reflection(Ref<RenderSceneBuffersRD> p_render_buffe
 		}
 
 		RD::get_singleton()->draw_command_end_label();
-	} else if (!can_reuse_shared_hiz) {
-		p_render_buffers->ensure_hiz();
+	} else {
 		RD::get_singleton()->draw_command_begin_label("SSR Copy Depth");
 
 		for (uint32_t v = 0; v < view_count; v++) {
 			RID src_texture = p_render_buffers->get_depth_texture(v);
-			RID dest_texture = p_render_buffers->get_hiz_slice(v, 0, 1);
+			RID dest_texture = p_render_buffers->get_texture_slice(RB_SCOPE_SSR, RB_HIZ, v, 0);
 			p_copy_effects.copy_depth_to_rect(src_texture, dest_texture, Rect2i(Vector2i(), p_ssr_buffers.size));
 		}
 
 		RD::get_singleton()->draw_command_end_label();
 	}
 
-	if (!can_reuse_shared_hiz) {
-		RD::get_singleton()->draw_command_begin_label("SSR HI-Z");
+	RD::get_singleton()->draw_command_begin_label("SSR HI-Z");
 
-		const uint32_t hiz_mips = ssr_half_size ? p_ssr_buffers.mipmaps : p_render_buffers->get_hiz_mipmap_count();
+	for (uint32_t v = 0; v < view_count; v++) {
+		for (uint32_t m = 1; m < p_ssr_buffers.mipmaps; m++) {
+			ScreenSpaceReflectionHizPushConstant push_constant;
+			push_constant.screen_size[0] = MAX(1, p_ssr_buffers.size.width >> m);
+			push_constant.screen_size[1] = MAX(1, p_ssr_buffers.size.height >> m);
 
-		for (uint32_t v = 0; v < view_count; v++) {
-			for (uint32_t m = 1; m < hiz_mips; m++) {
-				ScreenSpaceReflectionHizPushConstant push_constant;
-				push_constant.screen_size[0] = MAX(1, p_ssr_buffers.size.width >> m);
-				push_constant.screen_size[1] = MAX(1, p_ssr_buffers.size.height >> m);
+			RID source;
 
-				RID source;
-
-				if (!ssr_half_size && m == 1) { // Reuse the depth texture to not create a dependency on the previous depth copy pass.
-					source = p_render_buffers->get_depth_texture(v);
-				} else if (ssr_half_size) {
-					source = p_render_buffers->get_texture_slice(RB_SCOPE_SSR, RB_HIZ, v, m - 1);
-				} else {
-					source = p_render_buffers->get_hiz_slice(v, m - 1, 1);
-				}
-
-				RID dest = ssr_half_size ? p_render_buffers->get_texture_slice(RB_SCOPE_SSR, RB_HIZ, v, m) : p_render_buffers->get_hiz_slice(v, m, 1);
-
-				Size2i parent_size = RD::get_singleton()->texture_size(source);
-				bool is_width_odd = (parent_size.width % 2) != 0;
-				bool is_height_odd = (parent_size.height % 2) != 0;
-
-				int32_t hiz_mode;
-				if (is_width_odd && is_height_odd) {
-					hiz_mode = SCREEN_SPACE_REFLECTION_HIZ_ODD_WIDTH_AND_HEIGHT;
-				} else if (is_width_odd) {
-					hiz_mode = SCREEN_SPACE_REFLECTION_HIZ_ODD_WIDTH;
-				} else if (is_height_odd) {
-					hiz_mode = SCREEN_SPACE_REFLECTION_HIZ_ODD_HEIGHT;
-				} else {
-					hiz_mode = SCREEN_SPACE_REFLECTION_HIZ_DEFAULT;
-				}
-
-				RID hiz_shader = ssr.hiz_shader.version_get_shader(ssr.hiz_shader_version, hiz_mode);
-
-				RD::Uniform u_source(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 0, Vector<RID>{ nearest_sampler, source });
-				RD::Uniform u_dest(RD::UNIFORM_TYPE_IMAGE, 1, dest);
-
-				RD::ComputeListID compute_list = RD::get_singleton()->compute_list_begin();
-
-				RD::get_singleton()->compute_list_bind_compute_pipeline(compute_list, ssr.hiz_pipelines[hiz_mode].get_rid());
-				RD::get_singleton()->compute_list_bind_uniform_set(compute_list, uniform_set_cache->get_cache(hiz_shader, 0, u_source, u_dest), 0);
-				RD::get_singleton()->compute_list_set_push_constant(compute_list, &push_constant, sizeof(push_constant));
-				RD::get_singleton()->compute_list_dispatch_threads(compute_list, push_constant.screen_size[0], push_constant.screen_size[1], 1);
-
-				RD::get_singleton()->compute_list_end();
+			if (!ssr_half_size && m == 1) { // Reuse the depth texture to not create a dependency on the previous depth copy pass.
+				source = p_render_buffers->get_depth_texture(v);
+			} else {
+				source = p_render_buffers->get_texture_slice(RB_SCOPE_SSR, RB_HIZ, v, m - 1);
 			}
-		}
 
-		RD::get_singleton()->draw_command_end_label();
+			RID dest = p_render_buffers->get_texture_slice(RB_SCOPE_SSR, RB_HIZ, v, m);
+
+			Size2i parent_size = RD::get_singleton()->texture_size(source);
+			bool is_width_odd = (parent_size.width % 2) != 0;
+			bool is_height_odd = (parent_size.height % 2) != 0;
+
+			int32_t hiz_mode;
+			if (is_width_odd && is_height_odd) {
+				hiz_mode = SCREEN_SPACE_REFLECTION_HIZ_ODD_WIDTH_AND_HEIGHT;
+			} else if (is_width_odd) {
+				hiz_mode = SCREEN_SPACE_REFLECTION_HIZ_ODD_WIDTH;
+			} else if (is_height_odd) {
+				hiz_mode = SCREEN_SPACE_REFLECTION_HIZ_ODD_HEIGHT;
+			} else {
+				hiz_mode = SCREEN_SPACE_REFLECTION_HIZ_DEFAULT;
+			}
+
+			RID hiz_shader = ssr.hiz_shader.version_get_shader(ssr.hiz_shader_version, hiz_mode);
+
+			RD::Uniform u_source(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 0, Vector<RID>{ nearest_sampler, source });
+			RD::Uniform u_dest(RD::UNIFORM_TYPE_IMAGE, 1, dest);
+
+			RD::ComputeListID compute_list = RD::get_singleton()->compute_list_begin();
+
+			RD::get_singleton()->compute_list_bind_compute_pipeline(compute_list, ssr.hiz_pipelines[hiz_mode].get_rid());
+			RD::get_singleton()->compute_list_bind_uniform_set(compute_list, uniform_set_cache->get_cache(hiz_shader, 0, u_source, u_dest), 0);
+			RD::get_singleton()->compute_list_set_push_constant(compute_list, &push_constant, sizeof(push_constant));
+			RD::get_singleton()->compute_list_dispatch_threads(compute_list, push_constant.screen_size[0], push_constant.screen_size[1], 1);
+
+			RD::get_singleton()->compute_list_end();
+		}
 	}
+
+	RD::get_singleton()->draw_command_end_label();
 
 	RD::get_singleton()->draw_command_begin_label("SSR Main");
 
@@ -1667,11 +1655,7 @@ void SSEffects::screen_space_reflection(Ref<RenderSceneBuffersRD> p_render_buffe
 		ScreenSpaceReflectionPushConstant push_constant;
 		push_constant.screen_size[0] = p_ssr_buffers.size.width;
 		push_constant.screen_size[1] = p_ssr_buffers.size.height;
-		if (can_reuse_shared_hiz) {
-			push_constant.mipmaps = ssr_half_size ? (p_render_buffers->get_hiz_mipmap_count() - 1) : p_render_buffers->get_hiz_mipmap_count();
-		} else {
-			push_constant.mipmaps = ssr_half_size ? p_ssr_buffers.mipmaps : p_render_buffers->get_hiz_mipmap_count();
-		}
+		push_constant.mipmaps = p_ssr_buffers.mipmaps;
 		push_constant.num_steps = p_max_steps;
 		push_constant.curve_fade_in = p_fade_in;
 		push_constant.distance_fade = p_fade_out;
@@ -1685,14 +1669,7 @@ void SSEffects::screen_space_reflection(Ref<RenderSceneBuffersRD> p_render_buffe
 			last_frame_texture = p_render_buffers->get_texture_slice(RB_SCOPE_SSLF, RB_LAST_FRAME, v, 1);
 		}
 
-		RID hiz_texture;
-		if (can_reuse_shared_hiz) {
-			hiz_texture = ssr_half_size ? p_render_buffers->get_hiz_slice(v, 1, p_render_buffers->get_hiz_mipmap_count() - 1) : p_render_buffers->get_hiz_texture(v);
-		} else if (ssr_half_size) {
-			hiz_texture = p_render_buffers->get_texture_slice(RB_SCOPE_SSR, RB_HIZ, v, 0, 1, p_ssr_buffers.mipmaps);
-		} else {
-			hiz_texture = p_render_buffers->get_hiz_texture(v);
-		}
+		RID hiz_texture = p_render_buffers->get_texture_slice(RB_SCOPE_SSR, RB_HIZ, v, 0, 1, p_ssr_buffers.mipmaps);
 		RID normal_roughness_texture = ssr_half_size ? p_render_buffers->get_texture_slice(RB_SCOPE_SSR, RB_NORMAL_ROUGHNESS, v, 0) : p_normal_roughness_slices[v];
 		RID ssr_texture = p_render_buffers->get_texture_slice(RB_SCOPE_SSR, RB_SSR, v, 0);
 		RID mip_level_texture = p_render_buffers->get_texture_slice(RB_SCOPE_SSR, RB_MIP_LEVEL, v, 0);

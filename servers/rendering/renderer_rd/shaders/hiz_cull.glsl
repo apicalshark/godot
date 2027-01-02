@@ -29,6 +29,8 @@ layout(set = 0, binding = 0, std140) uniform CullParams {
 	uint pass_index;
 	uint history_valid;
 	uint pad;
+	ivec2 render_region_min;
+	ivec2 render_region_size;
 }
 params;
 
@@ -90,23 +92,26 @@ bool test_aabb_visible_in_view(vec3 bmin, vec3 bmax, mat4 vp, uint view_index, b
 	vec2 uv_min = clamp(ndc_min * 0.5 + 0.5, vec2(0.0), vec2(1.0));
 	vec2 uv_max = clamp(ndc_max * 0.5 + 0.5, vec2(0.0), vec2(1.0));
 
-	vec2 px_min = uv_min * vec2(params.hiz_size);
-	vec2 px_max = uv_max * vec2(params.hiz_size);
+	vec2 px_min = vec2(params.render_region_min) + uv_min * vec2(params.render_region_size);
+	vec2 px_max = vec2(params.render_region_min) + uv_max * vec2(params.render_region_size);
 	vec2 px_size = max(px_max - px_min, vec2(1.0));
+
+	vec2 hiz_uv_min = clamp(px_min / vec2(params.hiz_size), vec2(0.0), vec2(1.0));
+	vec2 hiz_uv_max = clamp(px_max / vec2(params.hiz_size), vec2(0.0), vec2(1.0));
 
 	int max_mip = max(int(params.hiz_mip_count) - 1, 0);
 	int mip = clamp(int(ceil(log2(max(px_size.x, px_size.y)))), 0, max_mip);
 
 	ivec2 mip_size = max(ivec2(1), params.hiz_size >> mip);
-	ivec2 t_min = clamp(ivec2(floor(uv_min * vec2(mip_size))), ivec2(0), mip_size - ivec2(1));
-	ivec2 t_max = clamp(ivec2(floor(uv_max * vec2(mip_size))), ivec2(0), mip_size - ivec2(1));
+	ivec2 t_min = clamp(ivec2(floor(hiz_uv_min * vec2(mip_size))), ivec2(0), mip_size - ivec2(1));
+	ivec2 t_max = clamp(ivec2(floor(hiz_uv_max * vec2(mip_size))), ivec2(0), mip_size - ivec2(1));
 
 	// Guard against odd-dimension mip shrinkage where footprint spans > 2 texels.
 	if ((t_max.x - t_min.x) > 1 || (t_max.y - t_min.y) > 1) {
 		mip = min(mip + 1, max_mip);
 		mip_size = max(ivec2(1), params.hiz_size >> mip);
-		t_min = clamp(ivec2(floor(uv_min * vec2(mip_size))), ivec2(0), mip_size - ivec2(1));
-		t_max = clamp(ivec2(floor(uv_max * vec2(mip_size))), ivec2(0), mip_size - ivec2(1));
+		t_min = clamp(ivec2(floor(hiz_uv_min * vec2(mip_size))), ivec2(0), mip_size - ivec2(1));
+		t_max = clamp(ivec2(floor(hiz_uv_max * vec2(mip_size))), ivec2(0), mip_size - ivec2(1));
 	}
 
 	float d00 = sample_hiz(view_index, ivec2(t_min.x, t_min.y), mip);
