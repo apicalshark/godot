@@ -34,6 +34,7 @@
 #include "servers/rendering/renderer_rd/storage_rd/light_storage.h"
 #include "servers/rendering/renderer_rd/storage_rd/texture_storage.h"
 #include "servers/rendering/rendering_server_globals.h"
+#include "servers/rendering/working_color_space.h"
 
 Transform3D RenderSceneDataRD::get_cam_transform() const {
 	return cam_transform;
@@ -155,6 +156,8 @@ void RenderSceneDataRD::update_ubo(RID p_uniform_buffer, RSE::ViewportDebugDraw 
 	ubo.opaque_prepass_threshold = opaque_prepass_threshold;
 	ubo.flags |= material_uv2_mode ? SCENE_DATA_FLAGS_USE_UV2_MATERIAL : 0;
 	ubo.flags |= shadow_pass ? SCENE_DATA_FLAGS_IN_SHADOW_PASS : 0;
+	const RenderingDeviceCommons::WorkingColorSpace working_color_space = WorkingColorSpaceUtil::get_working_color_space();
+	ubo.flags |= (uint32_t(working_color_space) & 3u) << SCENE_DATA_FLAGS_WORKING_COLOR_SPACE_SHIFT;
 
 	if (p_debug_mode == RSE::VIEWPORT_DEBUG_DRAW_UNSHADED) {
 		ubo.flags |= SCENE_DATA_FLAGS_USE_AMBIENT_LIGHT;
@@ -175,7 +178,7 @@ void RenderSceneDataRD::update_ubo(RID p_uniform_buffer, RSE::ViewportDebugDraw 
 		//ambient
 		if (ambient_src == RSE::ENV_AMBIENT_SOURCE_BG && (env_bg == RSE::ENV_BG_CLEAR_COLOR || env_bg == RSE::ENV_BG_COLOR)) {
 			Color color = env_bg == RSE::ENV_BG_CLEAR_COLOR ? p_default_bg_color : render_scene_render->environment_get_bg_color(p_env);
-			color = color.srgb_to_linear();
+			color = WorkingColorSpaceUtil::srgb_to_working_linear(color, working_color_space);
 
 			ubo.ambient_light_color_energy[0] = color.r * bg_energy_multiplier;
 			ubo.ambient_light_color_energy[1] = color.g * bg_energy_multiplier;
@@ -184,7 +187,7 @@ void RenderSceneDataRD::update_ubo(RID p_uniform_buffer, RSE::ViewportDebugDraw 
 		} else {
 			float energy = render_scene_render->environment_get_ambient_light_energy(p_env);
 			Color color = render_scene_render->environment_get_ambient_light(p_env);
-			color = color.srgb_to_linear();
+			color = WorkingColorSpaceUtil::srgb_to_working_linear(color, working_color_space);
 			ubo.ambient_light_color_energy[0] = color.r * energy;
 			ubo.ambient_light_color_energy[1] = color.g * energy;
 			ubo.ambient_light_color_energy[2] = color.b * energy;
@@ -205,7 +208,7 @@ void RenderSceneDataRD::update_ubo(RID p_uniform_buffer, RSE::ViewportDebugDraw 
 			ubo.flags |= SCENE_DATA_FLAGS_USE_REFLECTION_COLOR;
 
 			Color color = env_bg == RSE::ENV_BG_CLEAR_COLOR ? p_default_bg_color : render_scene_render->environment_get_bg_color(p_env);
-			color = color.srgb_to_linear() * bg_energy_multiplier;
+			color = WorkingColorSpaceUtil::srgb_to_working_linear(color, working_color_space) * bg_energy_multiplier;
 
 			ubo.reflection_color[0] = color.r;
 			ubo.reflection_color[1] = color.g;
@@ -226,7 +229,7 @@ void RenderSceneDataRD::update_ubo(RID p_uniform_buffer, RSE::ViewportDebugDraw 
 		ubo.fog_depth_end = render_scene_render->environment_get_fog_depth_end(p_env) > 0.0 ? render_scene_render->environment_get_fog_depth_end(p_env) : ubo.z_far;
 		ubo.fog_depth_begin = MIN(render_scene_render->environment_get_fog_depth_begin(p_env), ubo.fog_depth_end - 0.001);
 
-		Color fog_color = render_scene_render->environment_get_fog_light_color(p_env).srgb_to_linear();
+		Color fog_color = WorkingColorSpaceUtil::srgb_to_working_linear(render_scene_render->environment_get_fog_light_color(p_env), working_color_space);
 		float fog_energy = render_scene_render->environment_get_fog_light_energy(p_env);
 
 		ubo.fog_light_color[0] = fog_color.r * fog_energy;
@@ -238,7 +241,7 @@ void RenderSceneDataRD::update_ubo(RID p_uniform_buffer, RSE::ViewportDebugDraw 
 		if (!(p_reflection_probe_instance.is_valid() && RendererRD::LightStorage::get_singleton()->reflection_probe_is_interior(p_reflection_probe_instance))) {
 			ubo.flags |= SCENE_DATA_FLAGS_USE_AMBIENT_LIGHT;
 			Color clear_color = p_default_bg_color;
-			clear_color = clear_color.srgb_to_linear();
+			clear_color = WorkingColorSpaceUtil::srgb_to_working_linear(clear_color, working_color_space);
 			ubo.ambient_light_color_energy[0] = clear_color.r;
 			ubo.ambient_light_color_energy[1] = clear_color.g;
 			ubo.ambient_light_color_energy[2] = clear_color.b;

@@ -116,6 +116,9 @@ private:
 		SCENE_DATA_FLAGS_MAX
 	};
 
+	static constexpr uint32_t SCENE_DATA_FLAGS_WORKING_COLOR_SPACE_SHIFT = 10;
+	static constexpr uint32_t SCENE_DATA_FLAGS_WORKING_COLOR_SPACE_MASK = 3U;
+
 	// This struct is loaded into Set 1 - Binding 0, populated at start of rendering a frame, must match with shader code
 	struct UBO {
 		float projection_matrix[16];

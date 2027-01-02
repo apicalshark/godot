@@ -37,6 +37,7 @@
 #include "servers/rendering/renderer_rd/storage_rd/material_storage.h"
 #include "servers/rendering/renderer_rd/uniform_set_cache_rd.h"
 #include "servers/rendering/rendering_server_globals.h"
+#include "servers/rendering/working_color_space.h"
 
 using namespace RendererRD;
 
@@ -4432,7 +4433,7 @@ void TextureStorage::update_decal_buffer(const PagedArray<RID> &p_decals, const 
 		dd.atlas_albedo_normal = uint32_t(albedo_idx) | (uint32_t(normal_idx) << 16);
 		dd.atlas_orm_emission = uint32_t(orm_idx) | (uint32_t(emission_idx) << 16);
 
-		Color modulate = decal->modulate.srgb_to_linear();
+		Color modulate = WorkingColorSpaceUtil::srgb_to_working_linear(decal->modulate);
 		dd.modulate_rg = pack_half2x16(modulate.r, modulate.g);
 		dd.modulate_ba = pack_half2x16(modulate.b, modulate.a * fade);
 		dd.upper_lower_fade = pack_half2x16(clamp_fade_exp(decal->upper_fade), clamp_fade_exp(decal->lower_fade));
