@@ -478,7 +478,8 @@ private:
 		float depth_tolerance;
 		int32_t orthogonal;
 		uint32_t view_index;
-		int32_t pad[3];
+		uint32_t working_color_space;
+		int32_t pad[2];
 	};
 
 	struct ScreenSpaceReflectionFilterPushConstant {
@@ -489,7 +490,8 @@ private:
 
 	struct ScreenSpaceReflectionResolvePushConstant {
 		int32_t screen_size[2];
-		int32_t pad[2];
+		uint32_t working_color_space;
+		int32_t pad;
 	};
 
 	struct ScreenSpaceReflection {

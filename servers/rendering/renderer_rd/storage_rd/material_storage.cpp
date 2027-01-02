@@ -51,7 +51,7 @@ using namespace RendererRD;
 ///////////////////////////////////////////////////////////////////////////
 // UBI helper functions
 
-static void _fill_std140_variant_ubo_value(ShaderLanguage::DataType type, int p_array_size, const Variant &value, uint8_t *data, bool p_linear_color) {
+static void _fill_std140_variant_ubo_value(ShaderLanguage::DataType type, int p_array_size, const Variant &value, uint8_t *data, bool p_linear_color, bool p_use_working_color_space = false) {
 	switch (type) {
 		case ShaderLanguage::TYPE_BOOL: {
 			uint32_t *gui = (uint32_t *)data;
@@ -240,12 +240,13 @@ static void _fill_std140_variant_ubo_value(ShaderLanguage::DataType type, int p_
 		} break;
 		case ShaderLanguage::TYPE_VEC3: {
 			float *gui = reinterpret_cast<float *>(data);
+			const RenderingDeviceCommons::WorkingColorSpace working_space = p_use_working_color_space ? WorkingColorSpaceUtil::get_working_color_space() : RenderingDeviceCommons::WORKING_COLOR_SPACE_REC709;
 
 			if (p_array_size > 0) {
-				const PackedFloat32Array &a = convert_array_std140<Vector3, float>(value, p_linear_color);
+				const PackedFloat32Array &a = convert_array_std140<Vector3, float>(value, p_linear_color, working_space);
 				write_array_std140<Vector3>(a, gui, p_array_size, 4);
 			} else {
-				Vector3 v = convert_to_vector<Vector3>(value, p_linear_color);
+				Vector3 v = convert_to_vector<Vector3>(value, p_linear_color, working_space);
 				gui[0] = v.x;
 				gui[1] = v.y;
 				gui[2] = v.z;
@@ -253,12 +254,13 @@ static void _fill_std140_variant_ubo_value(ShaderLanguage::DataType type, int p_
 		} break;
 		case ShaderLanguage::TYPE_VEC4: {
 			float *gui = reinterpret_cast<float *>(data);
+			const RenderingDeviceCommons::WorkingColorSpace working_space = p_use_working_color_space ? WorkingColorSpaceUtil::get_working_color_space() : RenderingDeviceCommons::WORKING_COLOR_SPACE_REC709;
 
 			if (p_array_size > 0) {
-				const PackedFloat32Array &a = convert_array_std140<Vector4, float>(value, p_linear_color);
+				const PackedFloat32Array &a = convert_array_std140<Vector4, float>(value, p_linear_color, working_space);
 				write_array_std140<Vector4>(a, gui, p_array_size, 4);
 			} else {
-				Vector4 v = convert_to_vector<Vector4>(value, p_linear_color);
+				Vector4 v = convert_to_vector<Vector4>(value, p_linear_color, working_space);
 				gui[0] = v.x;
 				gui[1] = v.y;
 				gui[2] = v.z;
@@ -353,7 +355,7 @@ static void _fill_std140_variant_ubo_value(ShaderLanguage::DataType type, int p_
 	}
 }
 
-_FORCE_INLINE_ static void _fill_std140_ubo_value(ShaderLanguage::DataType type, const Vector<ShaderLanguage::Scalar> &value, uint8_t *data, bool p_use_linear_color) {
+_FORCE_INLINE_ static void _fill_std140_ubo_value(ShaderLanguage::DataType type, const Vector<ShaderLanguage::Scalar> &value, uint8_t *data, bool p_use_linear_color, bool p_use_working_color_space = false) {
 	switch (type) {
 		case ShaderLanguage::TYPE_BOOL: {
 			uint32_t *gui = (uint32_t *)data;
@@ -452,7 +454,7 @@ _FORCE_INLINE_ static void _fill_std140_ubo_value(ShaderLanguage::DataType type,
 		case ShaderLanguage::TYPE_VEC3: {
 			Color c = Color(value[0].real, value[1].real, value[2].real);
 			if (p_use_linear_color) {
-				c = c.srgb_to_linear();
+				c = p_use_working_color_space ? WorkingColorSpaceUtil::srgb_to_working_linear(c) : c.srgb_to_linear();
 			}
 
 			float *gui = reinterpret_cast<float *>(data);
@@ -465,7 +467,7 @@ _FORCE_INLINE_ static void _fill_std140_ubo_value(ShaderLanguage::DataType type,
 		case ShaderLanguage::TYPE_VEC4: {
 			Color c = Color(value[0].real, value[1].real, value[2].real, value[3].real);
 			if (p_use_linear_color) {
-				c = c.srgb_to_linear();
+				c = p_use_working_color_space ? WorkingColorSpaceUtil::srgb_to_working_linear(c) : c.srgb_to_linear();
 			}
 
 			float *gui = reinterpret_cast<float *>(data);
@@ -744,7 +746,7 @@ bool MaterialStorage::ShaderData::blend_mode_uses_blend_alpha(BlendMode p_mode) 
 ///////////////////////////////////////////////////////////////////////////
 // MaterialStorage::MaterialData
 
-void MaterialStorage::MaterialData::update_uniform_buffer(const HashMap<StringName, ShaderLanguage::ShaderNode::Uniform> &p_uniforms, const uint32_t *p_uniform_offsets, const HashMap<StringName, Variant> &p_parameters, uint8_t *p_buffer, uint32_t p_buffer_size, bool p_use_linear_color) {
+void MaterialStorage::MaterialData::update_uniform_buffer(const HashMap<StringName, ShaderLanguage::ShaderNode::Uniform> &p_uniforms, const uint32_t *p_uniform_offsets, const HashMap<StringName, Variant> &p_parameters, uint8_t *p_buffer, uint32_t p_buffer_size, bool p_use_linear_color, bool p_use_working_color_space) {
 	MaterialStorage *material_storage = MaterialStorage::get_singleton();
 	bool uses_global_buffer = false;
 
@@ -802,22 +804,22 @@ void MaterialStorage::MaterialData::update_uniform_buffer(const HashMap<StringNa
 		if (V) {
 			//user provided
 			if (E.value.hint == ShaderLanguage::ShaderNode::Uniform::HINT_COLOR_CONVERSION_DISABLED) {
-				_fill_std140_variant_ubo_value(E.value.type, E.value.array_size, V->value, data, false);
+				_fill_std140_variant_ubo_value(E.value.type, E.value.array_size, V->value, data, false, false);
 			} else {
-				_fill_std140_variant_ubo_value(E.value.type, E.value.array_size, V->value, data, p_use_linear_color);
+				_fill_std140_variant_ubo_value(E.value.type, E.value.array_size, V->value, data, p_use_linear_color, p_use_working_color_space);
 			}
 
 		} else if (E.value.default_value.size()) {
 			//default value
-			_fill_std140_ubo_value(E.value.type, E.value.default_value, data, E.value.hint == ShaderLanguage::ShaderNode::Uniform::HINT_SOURCE_COLOR && p_use_linear_color);
+			_fill_std140_ubo_value(E.value.type, E.value.default_value, data, E.value.hint == ShaderLanguage::ShaderNode::Uniform::HINT_SOURCE_COLOR && p_use_linear_color, p_use_working_color_space);
 			//value=E.value.default_value;
 		} else {
 			//zero because it was not provided
 			if ((E.value.type == ShaderLanguage::TYPE_VEC3 || E.value.type == ShaderLanguage::TYPE_VEC4) && E.value.hint == ShaderLanguage::ShaderNode::Uniform::HINT_SOURCE_COLOR) {
 				//colors must be set as black, with alpha as 1.0
-				_fill_std140_variant_ubo_value(E.value.type, E.value.array_size, Color(0, 0, 0, 1), data, p_use_linear_color);
+				_fill_std140_variant_ubo_value(E.value.type, E.value.array_size, Color(0, 0, 0, 1), data, p_use_linear_color, p_use_working_color_space);
 			} else if ((E.value.type == ShaderLanguage::TYPE_VEC3 || E.value.type == ShaderLanguage::TYPE_VEC4) && E.value.hint == ShaderLanguage::ShaderNode::Uniform::HINT_COLOR_CONVERSION_DISABLED) {
-				_fill_std140_variant_ubo_value(E.value.type, E.value.array_size, Color(0, 0, 0, 1), data, false);
+				_fill_std140_variant_ubo_value(E.value.type, E.value.array_size, Color(0, 0, 0, 1), data, false, false);
 			} else if (E.value.type == ShaderLanguage::TYPE_MAT2) {
 				// mat uniforms are identity matrix by default.
 				_fill_std140_variant_ubo_value(E.value.type, E.value.array_size, Transform2D(), data, false);
@@ -1202,7 +1204,7 @@ bool MaterialStorage::MaterialData::update_parameters_uniform_set(const HashMap<
 
 	//check whether buffer changed
 	if (p_uniform_dirty && ubo_data[p_use_linear_color].size()) {
-		update_uniform_buffer(p_uniforms, p_uniform_offsets, p_parameters, ubo_data[p_use_linear_color].ptrw(), ubo_data[p_use_linear_color].size(), p_use_linear_color);
+		update_uniform_buffer(p_uniforms, p_uniform_offsets, p_parameters, ubo_data[p_use_linear_color].ptrw(), ubo_data[p_use_linear_color].size(), p_use_linear_color, p_3d_material);
 		RD::get_singleton()->buffer_update(uniform_buffer[p_use_linear_color], 0, ubo_data[p_use_linear_color].size(), ubo_data[p_use_linear_color].ptrw());
 	}
 
@@ -1747,6 +1749,8 @@ void MaterialStorage::_global_shader_uniform_store_in_buffer(int32_t p_index, RS
 			bv.w = v.a;
 
 			GlobalShaderUniforms::Value &bv_linear = global_shader_uniforms.buffer_values[p_index + 1];
+			// Keep global buffer in linear Rec.709 so 2D HDR CanvasItems are not corrupted;
+			// 3D shaders convert global/instance source_color uniforms to working primaries in ShaderCompiler.
 			v = v.srgb_to_linear();
 			bv_linear.x = v.r;
 			bv_linear.y = v.g;
@@ -2136,7 +2140,9 @@ void MaterialStorage::global_shader_parameters_instance_update(RID p_instance, i
 
 	pos += p_index;
 
-	_fill_std140_variant_ubo_value(datatype, 0, p_value, (uint8_t *)&global_shader_uniforms.buffer_values[pos], true); //instances always use linear color in this renderer
+	// Keep instance uniform buffer in linear Rec.709 so 2D HDR CanvasItems are not corrupted;
+	// 3D shaders convert instance source_color uniforms to working primaries in ShaderCompiler.
+	_fill_std140_variant_ubo_value(datatype, 0, p_value, (uint8_t *)&global_shader_uniforms.buffer_values[pos], true, false); //instances always use linear color in this renderer
 	_global_shader_uniform_mark_buffer_dirty(pos, 1);
 }
 

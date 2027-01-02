@@ -4,6 +4,7 @@
 #include "../decal_data_inc.glsl"
 #include "../oct_inc.glsl"
 #include "../scene_data_inc.glsl"
+#include "../working_color_space_inc.glsl"
 
 #if !defined(MODE_RENDER_DEPTH) || defined(MODE_RENDER_MATERIAL) || defined(TANGENT_USED) || defined(NORMAL_MAP_USED) || defined(BENT_NORMAL_MAP_USED) || defined(LIGHT_ANISOTROPY_USED)
 #ifndef NORMAL_USED

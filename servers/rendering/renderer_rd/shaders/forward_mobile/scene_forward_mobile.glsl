@@ -1543,6 +1543,7 @@ void main() {
 		vec2 ddy = vec2(dot(decal_rot[0], vertex_ddy), dot(decal_rot[2], vertex_ddy)) * decal_inv_extents.xz;
 
 		vec4 decal_modulate = decal_get_modulate(decal);
+		uint decal_working_color_space = (scene_data.flags >> SCENE_DATA_FLAGS_WORKING_COLOR_SPACE_SHIFT) & SCENE_DATA_FLAGS_WORKING_COLOR_SPACE_MASK;
 		uint albedo_rect_idx = decal.atlas_albedo_normal & 0xFFFFu;
 		if (albedo_rect_idx != 0u) {
 			//has albedo
@@ -1553,6 +1554,7 @@ void main() {
 			} else {
 				decal_albedo = textureLod(sampler2D(decal_atlas_srgb, decal_sampler), uv_local.xz * albedo_rect.zw + albedo_rect.xy, 0.0);
 			}
+			decal_albedo.rgb = working_color_space_from_rec709(decal_albedo.rgb, decal_working_color_space);
 			decal_albedo *= decal_modulate;
 			decal_albedo.a *= fade;
 			albedo = hvec3(mix(vec3(albedo), decal_albedo.rgb, decal_albedo.a * normal_fade_albedo_mix.y));
@@ -1593,11 +1595,13 @@ void main() {
 		if (emission_rect_idx != 0u) {
 			//emission is additive, so its independent from albedo
 			vec4 emission_rect = decal_atlas_rects.data[emission_rect_idx];
+			vec3 decal_emission;
 			if (sc_decal_use_mipmaps()) {
-				emission += hvec3(textureGrad(sampler2D(decal_atlas_srgb, decal_sampler), uv_local.xz * emission_rect.zw + emission_rect.xy, ddx * emission_rect.zw, ddy * emission_rect.zw).xyz * decal_modulate.rgb * decal.emission_energy * fade);
+				decal_emission = textureGrad(sampler2D(decal_atlas_srgb, decal_sampler), uv_local.xz * emission_rect.zw + emission_rect.xy, ddx * emission_rect.zw, ddy * emission_rect.zw).xyz;
 			} else {
-				emission += hvec3(textureLod(sampler2D(decal_atlas_srgb, decal_sampler), uv_local.xz * emission_rect.zw + emission_rect.xy, 0.0).xyz * decal_modulate.rgb * decal.emission_energy * fade);
+				decal_emission = textureLod(sampler2D(decal_atlas_srgb, decal_sampler), uv_local.xz * emission_rect.zw + emission_rect.xy, 0.0).xyz;
 			}
+			emission += hvec3(working_color_space_from_rec709(decal_emission, decal_working_color_space) * decal_modulate.rgb * decal.emission_energy * fade);
 		}
 	}
 #endif //!MODE_RENDER_DEPTH
@@ -1844,7 +1848,8 @@ void main() {
 				if (sc_use_lightmap_specular()) {
 					vec3 lightmap_direction;
 					float directionality;
-					if (lightmap_rnm_dominant_direction(geo_n, lm_rnm_0, lm_rnm_1, lm_rnm_2, lightmap_direction, directionality)) {
+					vec3 rnm_luminance_weights = working_color_space_luminance_weights((scene_data.flags >> SCENE_DATA_FLAGS_WORKING_COLOR_SPACE_SHIFT) & SCENE_DATA_FLAGS_WORKING_COLOR_SPACE_MASK);
+					if (lightmap_rnm_dominant_direction(geo_n, lm_rnm_0, lm_rnm_1, lm_rnm_2, rnm_luminance_weights, lightmap_direction, directionality)) {
 						vec3 L_view_highp = normalize(lightmap_direction * normal_xform);
 						float NdotL = max(dot(vec3(normal), L_view_highp), 0.0);
 
@@ -1913,7 +1918,7 @@ void main() {
 				if (sc_use_lightmap_specular()) {
 					// Fake specular light to create some direct light specular lobes for directional lightmaps.
 					// https://media.contentapi.ea.com/content/dam/eacom/frostbite/files/gdc2018-precomputedgiobalilluminationinfrostbite.pdf (slides 66-71)
-					const vec3 luminance_weights = vec3(0.2126, 0.7152, 0.0722);
+					vec3 luminance_weights = working_color_space_luminance_weights((scene_data.flags >> SCENE_DATA_FLAGS_WORKING_COLOR_SPACE_SHIFT) & SCENE_DATA_FLAGS_WORKING_COLOR_SPACE_MASK);
 					vec3 l1 = vec3(
 							dot(vec3(lm_light_l0 * lm_light_l1p1), luminance_weights),
 							dot(vec3(lm_light_l0 * lm_light_l1n1), luminance_weights),

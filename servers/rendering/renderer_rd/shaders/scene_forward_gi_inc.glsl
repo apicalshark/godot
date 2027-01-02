@@ -53,11 +53,10 @@ vec3 lightmap_decode_hl2_rnm(vec3 p_geo_normal, vec3 p_shading_normal, vec3 p_l0
 
 // Reconstructs a dominant light direction (in lightmap space) and normalized directionality [0, 1]
 // from the 3 HL2 RNM irradiance lobes for directional lightmap specular approximation.
-bool lightmap_rnm_dominant_direction(vec3 p_geo_normal, vec3 p_l0, vec3 p_l1, vec3 p_l2, out vec3 r_lightmap_dir, out float r_directionality) {
-	const vec3 luminance_weights = vec3(0.2126, 0.7152, 0.0722);
-	float l0_luma = dot(max(p_l0, vec3(0.0)), luminance_weights);
-	float l1_luma = dot(max(p_l1, vec3(0.0)), luminance_weights);
-	float l2_luma = dot(max(p_l2, vec3(0.0)), luminance_weights);
+bool lightmap_rnm_dominant_direction(vec3 p_geo_normal, vec3 p_l0, vec3 p_l1, vec3 p_l2, vec3 p_luminance_weights, out vec3 r_lightmap_dir, out float r_directionality) {
+	float l0_luma = dot(max(p_l0, vec3(0.0)), p_luminance_weights);
+	float l1_luma = dot(max(p_l1, vec3(0.0)), p_luminance_weights);
+	float l2_luma = dot(max(p_l2, vec3(0.0)), p_luminance_weights);
 	float total_luma = l0_luma + l1_luma + l2_luma;
 
 	if (total_luma <= 1e-5) {

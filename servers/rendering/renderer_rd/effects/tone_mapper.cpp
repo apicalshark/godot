@@ -220,6 +220,11 @@ void ToneMapper::tonemapper(RID p_source_color, RID p_dst_framebuffer, const Ton
 	tonemap.push_constant.flags |= p_settings.use_tpdf_dithering ? TONEMAP_FLAG_USE_TPDF_DITHERING : 0;
 	tonemap.push_constant.flags |= p_settings.use_ictcp_highlight_mapping ? TONEMAP_FLAG_USE_ICTCP_HIGHLIGHT_MAPPING : 0;
 	tonemap.push_constant.flags |= p_settings.use_karis_bloom ? TONEMAP_FLAG_USE_KARIS_BLOOM : 0;
+	if (p_settings.working_color_space == RD::WORKING_COLOR_SPACE_REC2020) {
+		tonemap.push_constant.flags |= TONEMAP_FLAG_WORKING_COLOR_SPACE_REC2020;
+	} else if (p_settings.working_color_space == RD::WORKING_COLOR_SPACE_ACESCG) {
+		tonemap.push_constant.flags |= TONEMAP_FLAG_WORKING_COLOR_SPACE_ACESCG;
+	}
 	tonemap.push_constant.karis_scatter = CLAMP(p_settings.karis_scatter, 0.03f, 0.08f);
 	tonemap.push_constant.frame_index = p_settings.frame_index;
 	tonemap.push_constant.pixel_size[0] = 1.0 / p_settings.texture_size.x;
@@ -327,6 +332,8 @@ void ToneMapper::tonemapper_mobile(RID p_source_color, RID p_dst_framebuffer, co
 	spec_constant |= p_settings.use_tpdf_dithering ? TONEMAP_MOBILE_FLAG_USE_TPDF_DITHERING : 0;
 	spec_constant |= p_settings.use_ictcp_highlight_mapping ? TONEMAP_MOBILE_FLAG_USE_ICTCP_HIGHLIGHT_MAPPING : 0;
 	spec_constant |= p_settings.use_karis_bloom ? TONEMAP_MOBILE_FLAG_USE_KARIS_BLOOM : 0;
+	spec_constant |= p_settings.working_color_space == RD::WORKING_COLOR_SPACE_REC2020 ? TONEMAP_MOBILE_FLAG_WORKING_COLOR_SPACE_REC2020 : 0;
+	spec_constant |= p_settings.working_color_space == RD::WORKING_COLOR_SPACE_ACESCG ? TONEMAP_MOBILE_FLAG_WORKING_COLOR_SPACE_ACESCG : 0;
 	spec_constant |= p_settings.glow_mode == RSE::ENV_GLOW_BLEND_MODE_ADDITIVE ? TONEMAP_MOBILE_FLAG_GLOW_MODE_ADD : 0;
 	spec_constant |= p_settings.glow_mode == RSE::ENV_GLOW_BLEND_MODE_SCREEN ? TONEMAP_MOBILE_FLAG_GLOW_MODE_SCREEN : 0;
 	spec_constant |= p_settings.glow_mode == RSE::ENV_GLOW_BLEND_MODE_SOFTLIGHT ? TONEMAP_MOBILE_FLAG_GLOW_MODE_SOFTLIGHT : 0;
@@ -423,6 +430,8 @@ void ToneMapper::tonemapper_subpass(RD::DrawListID p_subpass_draw_list, RID p_so
 	spec_constant |= p_settings.tonemap_mode == RSE::ENV_TONE_MAPPER_GT_UCHIMURA ? TONEMAP_MOBILE_FLAG_TONEMAPPER_GT_UCHIMURA : 0;
 	spec_constant |= p_settings.use_tpdf_dithering ? TONEMAP_MOBILE_FLAG_USE_TPDF_DITHERING : 0;
 	spec_constant |= p_settings.use_ictcp_highlight_mapping ? TONEMAP_MOBILE_FLAG_USE_ICTCP_HIGHLIGHT_MAPPING : 0;
+	spec_constant |= p_settings.working_color_space == RD::WORKING_COLOR_SPACE_REC2020 ? TONEMAP_MOBILE_FLAG_WORKING_COLOR_SPACE_REC2020 : 0;
+	spec_constant |= p_settings.working_color_space == RD::WORKING_COLOR_SPACE_ACESCG ? TONEMAP_MOBILE_FLAG_WORKING_COLOR_SPACE_ACESCG : 0;
 	//spec_constant |= p_settings.glow_mode == RSE::ENV_GLOW_BLEND_MODE_ADDITIVE ? TONEMAP_MOBILE_FLAG_GLOW_MODE_ADD : 0;
 	//spec_constant |= p_settings.glow_mode == RSE::ENV_GLOW_BLEND_MODE_SCREEN ? TONEMAP_MOBILE_FLAG_GLOW_MODE_SCREEN : 0;
 	//spec_constant |= p_settings.glow_mode == RSE::ENV_GLOW_BLEND_MODE_SOFTLIGHT ? TONEMAP_MOBILE_FLAG_GLOW_MODE_SOFTLIGHT : 0;

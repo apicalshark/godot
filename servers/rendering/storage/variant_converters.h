@@ -33,6 +33,7 @@
 #include "core/error/error_macros.h"
 #include "core/variant/array.h"
 #include "core/variant/variant.h"
+#include "servers/rendering/working_color_space.h"
 
 #include <initializer_list>
 #include <type_traits>
@@ -193,7 +194,7 @@ T construct_vector(const std::initializer_list<P> &values) {
 // Compatibility converter, tries to convert certain Variant types into a Vector2/3/4(i).
 
 template <typename T>
-T convert_to_vector(const Variant &p_variant, bool p_linear_color = false) {
+T convert_to_vector(const Variant &p_variant, bool p_linear_color = false, RenderingDeviceCommons::WorkingColorSpace p_working_color_space = RenderingDeviceCommons::WORKING_COLOR_SPACE_REC709) {
 	const Variant::Type type = p_variant.get_type();
 
 	if (type == Variant::QUATERNION) {
@@ -208,7 +209,7 @@ T convert_to_vector(const Variant &p_variant, bool p_linear_color = false) {
 	} else if (type == Variant::COLOR) {
 		Color c = p_variant;
 		if (p_linear_color) {
-			c = c.srgb_to_linear();
+			c = WorkingColorSpaceUtil::srgb_to_working_linear(c, p_working_color_space);
 		}
 		return construct_vector<T>({ c.r, c.g, c.b, c.a });
 	} else if (p_variant.is_array()) {
@@ -254,7 +255,7 @@ void convert_item_std140(const T &p_item, P *p_write, bool p_compact = false) {
 }
 
 template <typename T, typename P>
-Vector<P> convert_array_std140(const Variant &p_variant, [[maybe_unused]] bool p_linear_color = false) {
+Vector<P> convert_array_std140(const Variant &p_variant, [[maybe_unused]] bool p_linear_color = false, [[maybe_unused]] RenderingDeviceCommons::WorkingColorSpace p_working_color_space = RenderingDeviceCommons::WORKING_COLOR_SPACE_REC709) {
 	if (is_convertible_array(p_variant.get_type())) {
 		// Slow path, convert Variant arrays and some packed arrays manually into primitive types.
 		const Array &array = p_variant;
@@ -275,7 +276,7 @@ Vector<P> convert_array_std140(const Variant &p_variant, [[maybe_unused]] bool p
 			P *offset = write + (i * elements);
 
 			if constexpr (is_vector_type_v<T>) {
-				const T &vec = convert_to_vector<T>(item, p_linear_color);
+				const T &vec = convert_to_vector<T>(item, p_linear_color, p_working_color_space);
 				convert_item_std140<T, P>(vec, offset, true);
 			} else {
 				convert_item_std140<T, P>(item.operator T(), offset, true);

@@ -82,6 +82,7 @@ private:
 
 	enum {
 		BLUR_FLAG_USE_ORTHOGONAL_PROJECTION = (1 << 1),
+		BLUR_FLAG_WORKING_COLOR_SPACE_SHIFT = 3,
 	};
 
 	struct BlurRasterPushConstant {
@@ -383,6 +384,9 @@ private:
 		float luminance_multiplier;
 		float auto_exposure_scale;
 		float upsample_weight;
+
+		uint32_t working_color_space;
+		uint32_t pad[3];
 	};
 
 	struct KarisBloom {
