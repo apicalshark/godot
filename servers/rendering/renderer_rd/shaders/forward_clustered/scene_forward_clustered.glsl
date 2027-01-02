@@ -449,6 +449,10 @@ void vertex_shader(vec3 vertex_input,
 #CODE : VERTEX
 	}
 
+#if defined(COLOR_USED)
+	color_interp.rgb = working_color_space_from_rec709(color_interp.rgb, (scene_data.flags >> SCENE_DATA_FLAGS_WORKING_COLOR_SPACE_SHIFT) & SCENE_DATA_FLAGS_WORKING_COLOR_SPACE_MASK);
+#endif
+
 	float roughness = roughness_highp;
 #ifdef NORMAL_USED
 	vec3 normal = normal_highp;
@@ -1623,6 +1627,7 @@ void fragment_shader(in SceneData scene_data) {
 				vec2 ddy = vec2(dot(decal_rot[0], vertex_ddy), dot(decal_rot[2], vertex_ddy)) * decal_inv_extents.xz;
 
 				vec4 decal_modulate = decal_get_modulate(decal);
+				uint decal_working_color_space = (scene_data.flags >> SCENE_DATA_FLAGS_WORKING_COLOR_SPACE_SHIFT) & SCENE_DATA_FLAGS_WORKING_COLOR_SPACE_MASK;
 				uint albedo_rect_idx = decal.atlas_albedo_normal & 0xFFFFu;
 				if (albedo_rect_idx != 0u) {
 					//has albedo
@@ -1633,6 +1638,7 @@ void fragment_shader(in SceneData scene_data) {
 					} else {
 						decal_albedo = textureLod(sampler2D(decal_atlas_srgb, decal_sampler), uv_local.xz * albedo_rect.zw + albedo_rect.xy, 0.0);
 					}
+					decal_albedo.rgb = working_color_space_from_rec709(decal_albedo.rgb, decal_working_color_space);
 					decal_albedo *= decal_modulate;
 					decal_albedo.a *= fade;
 					albedo = mix(albedo, decal_albedo.rgb, decal_albedo.a * normal_fade_albedo_mix.y);
@@ -1673,11 +1679,13 @@ void fragment_shader(in SceneData scene_data) {
 				if (emission_rect_idx != 0u) {
 					//emission is additive, so its independent from albedo
 					vec4 emission_rect = decal_atlas_rects.data[emission_rect_idx];
+					vec3 decal_emission;
 					if (sc_decal_use_mipmaps()) {
-						emission += textureGrad(sampler2D(decal_atlas_srgb, decal_sampler), uv_local.xz * emission_rect.zw + emission_rect.xy, ddx * emission_rect.zw, ddy * emission_rect.zw).xyz * decal_modulate.rgb * decal.emission_energy * fade;
+						decal_emission = textureGrad(sampler2D(decal_atlas_srgb, decal_sampler), uv_local.xz * emission_rect.zw + emission_rect.xy, ddx * emission_rect.zw, ddy * emission_rect.zw).xyz;
 					} else {
-						emission += textureLod(sampler2D(decal_atlas_srgb, decal_sampler), uv_local.xz * emission_rect.zw + emission_rect.xy, 0.0).xyz * decal_modulate.rgb * decal.emission_energy * fade;
+						decal_emission = textureLod(sampler2D(decal_atlas_srgb, decal_sampler), uv_local.xz * emission_rect.zw + emission_rect.xy, 0.0).xyz;
 					}
+					emission += working_color_space_from_rec709(decal_emission, decal_working_color_space) * decal_modulate.rgb * decal.emission_energy * fade;
 				}
 			}
 		}
@@ -2439,8 +2447,8 @@ void fragment_shader(in SceneData scene_data) {
 #endif // USE_MULTIVIEW
 
 			if (resolve_ssr) {
-				const vec3 rec709_luminance_weights = vec3(0.2126, 0.7152, 0.0722);
-				ssr.rgb /= 1.0 - dot(ssr.rgb, rec709_luminance_weights);
+				vec3 ssr_luminance_weights = working_color_space_luminance_weights((scene_data.flags >> SCENE_DATA_FLAGS_WORKING_COLOR_SPACE_SHIFT) & SCENE_DATA_FLAGS_WORKING_COLOR_SPACE_MASK);
+				ssr.rgb /= 1.0 - dot(ssr.rgb, ssr_luminance_weights);
 			}
 
 			// Apply fade when approaching 0.7 roughness to smoothen the harsh cutoff in the main SSR trace pass.

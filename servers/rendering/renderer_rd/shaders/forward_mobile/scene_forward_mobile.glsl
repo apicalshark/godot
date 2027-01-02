@@ -476,6 +476,7 @@ void vertex_shader(in vec3 vertex,
 	}
 
 #if defined(COLOR_USED)
+	color_highp.rgb = working_color_space_from_rec709(color_highp.rgb, (scene_data.flags >> SCENE_DATA_FLAGS_WORKING_COLOR_SPACE_SHIFT) & SCENE_DATA_FLAGS_WORKING_COLOR_SPACE_MASK);
 	color_interp = hvec4(color_highp);
 #endif
 
@@ -1543,6 +1544,7 @@ void main() {
 		vec2 ddy = vec2(dot(decal_rot[0], vertex_ddy), dot(decal_rot[2], vertex_ddy)) * decal_inv_extents.xz;
 
 		vec4 decal_modulate = decal_get_modulate(decal);
+		uint decal_working_color_space = (scene_data.flags >> SCENE_DATA_FLAGS_WORKING_COLOR_SPACE_SHIFT) & SCENE_DATA_FLAGS_WORKING_COLOR_SPACE_MASK;
 		uint albedo_rect_idx = decal.atlas_albedo_normal & 0xFFFFu;
 		if (albedo_rect_idx != 0u) {
 			//has albedo
@@ -1553,6 +1555,7 @@ void main() {
 			} else {
 				decal_albedo = textureLod(sampler2D(decal_atlas_srgb, decal_sampler), uv_local.xz * albedo_rect.zw + albedo_rect.xy, 0.0);
 			}
+			decal_albedo.rgb = working_color_space_from_rec709(decal_albedo.rgb, decal_working_color_space);
 			decal_albedo *= decal_modulate;
 			decal_albedo.a *= fade;
 			albedo = hvec3(mix(vec3(albedo), decal_albedo.rgb, decal_albedo.a * normal_fade_albedo_mix.y));
@@ -1593,11 +1596,13 @@ void main() {
 		if (emission_rect_idx != 0u) {
 			//emission is additive, so its independent from albedo
 			vec4 emission_rect = decal_atlas_rects.data[emission_rect_idx];
+			vec3 decal_emission;
 			if (sc_decal_use_mipmaps()) {
-				emission += hvec3(textureGrad(sampler2D(decal_atlas_srgb, decal_sampler), uv_local.xz * emission_rect.zw + emission_rect.xy, ddx * emission_rect.zw, ddy * emission_rect.zw).xyz * decal_modulate.rgb * decal.emission_energy * fade);
+				decal_emission = textureGrad(sampler2D(decal_atlas_srgb, decal_sampler), uv_local.xz * emission_rect.zw + emission_rect.xy, ddx * emission_rect.zw, ddy * emission_rect.zw).xyz;
 			} else {
-				emission += hvec3(textureLod(sampler2D(decal_atlas_srgb, decal_sampler), uv_local.xz * emission_rect.zw + emission_rect.xy, 0.0).xyz * decal_modulate.rgb * decal.emission_energy * fade);
+				decal_emission = textureLod(sampler2D(decal_atlas_srgb, decal_sampler), uv_local.xz * emission_rect.zw + emission_rect.xy, 0.0).xyz;
 			}
+			emission += hvec3(working_color_space_from_rec709(decal_emission, decal_working_color_space) * decal_modulate.rgb * decal.emission_energy * fade);
 		}
 	}
 #endif //!MODE_RENDER_DEPTH

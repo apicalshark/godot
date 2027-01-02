@@ -113,9 +113,11 @@ private:
 		SCENE_DATA_FLAGS_USE_PANCAKE_SHADOWS = 1 << 7,
 		SCENE_DATA_FLAGS_IN_SHADOW_PASS = 1 << 8, // Only used by Forward+ renderer.
 		SCENE_DATA_FLAGS_ROUGHNESS_LIMITER_LESS_CONSERVATIVE = 1 << 9,
-		SCENE_DATA_FLAGS_WORKING_COLOR_SPACE_SHIFT = 10,
 		SCENE_DATA_FLAGS_MAX
 	};
+
+	static constexpr uint32_t SCENE_DATA_FLAGS_WORKING_COLOR_SPACE_SHIFT = 10;
+	static constexpr uint32_t SCENE_DATA_FLAGS_WORKING_COLOR_SPACE_MASK = 3U;
 
 	// This struct is loaded into Set 1 - Binding 0, populated at start of rendering a frame, must match with shader code
 	struct UBO {

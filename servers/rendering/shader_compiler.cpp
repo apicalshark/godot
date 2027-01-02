@@ -1000,6 +1000,22 @@ String ShaderCompiler::_dump_node_code(const SL::Node *p_node, int p_level, Gene
 							//regular uniform, index from UBO
 							code = actions.base_uniform_string + _mkid(vnode->name);
 						}
+						if ((u.scope == ShaderLanguage::ShaderNode::Uniform::SCOPE_GLOBAL || u.scope == ShaderLanguage::ShaderNode::Uniform::SCOPE_INSTANCE) && u.hint == ShaderLanguage::ShaderNode::Uniform::HINT_SOURCE_COLOR && actions.convert_source_color_textures && !RS::get_singleton()->is_low_end()) {
+							const RenderingDeviceCommons::WorkingColorSpace working_space = WorkingColorSpaceUtil::get_working_color_space();
+							if (working_space == RenderingDeviceCommons::WORKING_COLOR_SPACE_REC2020) {
+								if (u.type == ShaderLanguage::TYPE_VEC4) {
+									code = "rec709_to_rec2020_rgba(" + code + ")";
+								} else if (u.type == ShaderLanguage::TYPE_VEC3) {
+									code = "(REC709_TO_REC2020_MAT * " + code + ")";
+								}
+							} else if (working_space == RenderingDeviceCommons::WORKING_COLOR_SPACE_ACESCG) {
+								if (u.type == ShaderLanguage::TYPE_VEC4) {
+									code = "rec709_to_acescg_rgba(" + code + ")";
+								} else if (u.type == ShaderLanguage::TYPE_VEC3) {
+									code = "(REC709_TO_ACESCG_MAT * " + code + ")";
+								}
+							}
+						}
 					}
 
 				} else {
@@ -1108,6 +1124,22 @@ String ShaderCompiler::_dump_node_code(const SL::Node *p_node, int p_level, Gene
 						} else {
 							//regular uniform, index from UBO
 							code = actions.base_uniform_string + _mkid(anode->name);
+						}
+						if ((u.scope == ShaderLanguage::ShaderNode::Uniform::SCOPE_GLOBAL || u.scope == ShaderLanguage::ShaderNode::Uniform::SCOPE_INSTANCE) && u.hint == ShaderLanguage::ShaderNode::Uniform::HINT_SOURCE_COLOR && actions.convert_source_color_textures && !RS::get_singleton()->is_low_end()) {
+							const RenderingDeviceCommons::WorkingColorSpace working_space = WorkingColorSpaceUtil::get_working_color_space();
+							if (working_space == RenderingDeviceCommons::WORKING_COLOR_SPACE_REC2020) {
+								if (u.type == ShaderLanguage::TYPE_VEC4) {
+									code = "rec709_to_rec2020_rgba(" + code + ")";
+								} else if (u.type == ShaderLanguage::TYPE_VEC3) {
+									code = "(REC709_TO_REC2020_MAT * " + code + ")";
+								}
+							} else if (working_space == RenderingDeviceCommons::WORKING_COLOR_SPACE_ACESCG) {
+								if (u.type == ShaderLanguage::TYPE_VEC4) {
+									code = "rec709_to_acescg_rgba(" + code + ")";
+								} else if (u.type == ShaderLanguage::TYPE_VEC3) {
+									code = "(REC709_TO_ACESCG_MAT * " + code + ")";
+								}
+							}
 						}
 					}
 				} else {
@@ -1339,7 +1371,7 @@ String ShaderCompiler::_dump_node_code(const SL::Node *p_node, int p_level, Gene
 											is_depth_texture = true;
 										} else if (u.hint == ShaderLanguage::ShaderNode::Uniform::HINT_NORMAL_ROUGHNESS_TEXTURE) {
 											is_normal_roughness_texture = true;
-										} else if (u.hint == ShaderLanguage::ShaderNode::Uniform::HINT_SOURCE_COLOR) {
+										} else if (u.use_color) {
 											is_source_color_texture = true;
 										}
 										sampler_name = _get_sampler_name(u.filter, u.repeat);
@@ -1361,7 +1393,7 @@ String ShaderCompiler::_dump_node_code(const SL::Node *p_node, int p_level, Gene
 														is_depth_texture = true;
 													} else if (function->arguments[j].tex_hint == ShaderLanguage::ShaderNode::Uniform::HINT_NORMAL_ROUGHNESS_TEXTURE) {
 														is_normal_roughness_texture = true;
-													} else if (function->arguments[j].tex_hint == ShaderLanguage::ShaderNode::Uniform::HINT_SOURCE_COLOR) {
+													} else if (function->arguments[j].tex_use_color) {
 														is_source_color_texture = true;
 													}
 													sampler_name = _get_sampler_name(function->arguments[j].tex_argument_filter, function->arguments[j].tex_argument_repeat);
@@ -1448,7 +1480,7 @@ String ShaderCompiler::_dump_node_code(const SL::Node *p_node, int p_level, Gene
 					if (is_normal_roughness_texture && !texture_func_returns_data) {
 						code = "normal_roughness_compatibility(" + code + ")";
 					}
-					if (is_source_color_texture && !texture_func_returns_data && !texture_func_is_gather && actions.convert_source_color_textures && !RS::get_singleton()->is_low_end()) {
+					if (is_source_color_texture && !texture_func_returns_data && !texture_func_is_gather && onode->get_datatype() == SL::TYPE_VEC4 && actions.convert_source_color_textures && !RS::get_singleton()->is_low_end()) {
 						const RenderingDeviceCommons::WorkingColorSpace working_space = WorkingColorSpaceUtil::get_working_color_space();
 						if (working_space == RenderingDeviceCommons::WORKING_COLOR_SPACE_REC2020) {
 							code = "rec709_to_rec2020_rgba(" + code + ")";

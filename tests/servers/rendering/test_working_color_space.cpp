@@ -40,11 +40,16 @@ TEST_FORCE_LINK(test_working_color_space)
 #include "modules/glslang/shader_compile.h"
 #endif
 #include "servers/rendering/rendering_device_commons.h"
+#include "servers/rendering/rendering_server.h"
 #include "servers/rendering/shader_compiler.h"
 #include "servers/rendering/storage/variant_converters.h"
 #include "servers/rendering/working_color_space.h"
+#ifdef RD_ENABLED
+#include "servers/rendering/renderer_rd/storage_rd/material_storage.h"
+#endif
 
 #include <cmath>
+#include <cstring>
 
 namespace TestWorkingColorSpace {
 
@@ -163,59 +168,215 @@ TEST_CASE("[WorkingColorSpace] Rec.709 bit-compatibility and wide-gamut round-tr
 	CHECK(vec_raw.z == doctest::Approx(0.0f));
 }
 
-TEST_CASE("[WorkingColorSpace] ShaderCompiler source_color texture gamut conversion") {
+TEST_CASE("[SceneTree][WorkingColorSpace] ShaderCompiler source_color texture gamut conversion") {
 	ProjectSettings *ps = ProjectSettings::get_singleton();
 	REQUIRE(ps != nullptr);
 	const Variant prev_setting = ps->get_setting("rendering/color_space/working_primaries");
 
+	REQUIRE(RenderingServer::get_singleton() != nullptr);
+	const StringName global_tint_name = SNAME("test_wcs_global_tint");
+	RenderingServer::get_singleton()->global_shader_parameter_add(global_tint_name, RSE::GLOBAL_VAR_TYPE_COLOR, Color(1.0f, 0.0f, 0.0f, 1.0f));
+
 	const String test_shader =
 			"shader_type spatial;\n"
-			"uniform sampler2D albedo_tex : source_color;\n"
+			"uniform sampler2D albedo_tex : source_color, hint_default_white;\n"
+			"uniform sampler2D emission_tex : hint_default_black, source_color;\n"
+			"uniform sampler2DArray array_tex : source_color;\n"
+			"uniform samplerCube cube_tex : source_color;\n"
+			"uniform isampler2D int_tex : source_color;\n"
 			"uniform sampler2D roughness_tex;\n"
+			"global uniform vec4 test_wcs_global_tint : source_color;\n"
+			"instance uniform vec4 inst_tint : source_color;\n"
+			"vec4 sample_helper(sampler2D s, vec2 uv) {\n"
+			"	return texture(s, uv);\n"
+			"}\n"
+			"vec4 sample_data_helper(sampler2D s, vec2 uv) {\n"
+			"	return texture(s, uv);\n"
+			"}\n"
+			"void vertex() {\n"
+			"	vec4 vcol = texture(albedo_tex, UV);\n"
+			"	COLOR *= vcol;\n"
+			"}\n"
 			"void fragment() {\n"
 			"	vec4 a = texture(albedo_tex, UV);\n"
+			"	vec4 a_lod = textureLod(albedo_tex, UV, 1.0);\n"
+			"	vec4 a_grad = textureGrad(albedo_tex, UV, dFdx(UV), dFdy(UV));\n"
+			"	vec4 a_proj = textureProj(albedo_tex, vec3(UV, 1.0));\n"
+			"	vec4 a_fetch = texelFetch(albedo_tex, ivec2(0, 0), 0);\n"
+			"	vec4 a_gather = textureGather(albedo_tex, UV, 0);\n"
+			"	vec4 a_arr = texture(array_tex, vec3(UV, 0.0));\n"
+			"	vec4 a_cube = texture(cube_tex, NORMAL);\n"
+			"	vec4 a_helper = sample_helper(emission_tex, UV);\n"
+			"	ivec4 i_val = texture(int_tex, UV);\n"
 			"	vec4 r = texture(roughness_tex, UV);\n"
+			"	vec4 r_helper = sample_data_helper(roughness_tex, UV);\n"
 			"	ivec2 sz = textureSize(albedo_tex, 0);\n"
-			"	ALBEDO = a.rgb * r.rgb + vec3(float(sz.x) * 0.0);\n"
+			"	ALBEDO = (a.rgb + a_lod.rgb + a_grad.rgb + a_proj.rgb + a_fetch.rgb + a_gather.rgb + a_arr.rgb + a_cube.rgb + a_helper.rgb) * r.rgb * r_helper.rgb * test_wcs_global_tint.rgb * inst_tint.rgb + vec3(float(sz.x + i_val.x) * 0.0);\n"
 			"}\n";
 
-	auto compile_with_space = [&](int p_space) -> String {
+	auto compile_shader = [&](int p_space, bool p_convert_source_color) -> ShaderCompiler::GeneratedCode {
 		ps->set_setting("rendering/color_space/working_primaries", p_space);
 		ShaderCompiler::DefaultIdentifierActions default_actions;
-		default_actions.convert_source_color_textures = true;
+		default_actions.base_uniform_string = "material.";
+		default_actions.default_filter = ShaderLanguage::FILTER_LINEAR_MIPMAP;
+		default_actions.default_repeat = ShaderLanguage::REPEAT_ENABLE;
+		default_actions.convert_source_color_textures = p_convert_source_color;
+		default_actions.global_buffer_array_variable = "global_shader_uniforms.data";
+		default_actions.instance_uniform_index_variable = "instance_offset";
 		ShaderCompiler compiler;
 		compiler.initialize(default_actions);
+		HashMap<StringName, ShaderLanguage::ShaderNode::Uniform> compiled_uniforms;
 		ShaderCompiler::IdentifierActions actions;
+		actions.uniforms = &compiled_uniforms;
+		actions.entry_point_stages["vertex"] = ShaderCompiler::STAGE_VERTEX;
+		actions.entry_point_stages["fragment"] = ShaderCompiler::STAGE_FRAGMENT;
+		actions.entry_point_stages["light"] = ShaderCompiler::STAGE_FRAGMENT;
 		ShaderCompiler::GeneratedCode gen_code;
 		Error err = compiler.compile(RSE::SHADER_SPATIAL, test_shader, &actions, "", gen_code);
 		CHECK(err == OK);
-		return gen_code.code.has("fragment") ? gen_code.code["fragment"] : String();
+		return gen_code;
 	};
 
-	// Rec.709: zero extra matrix math or wrapper calls.
-	String frag_709 = compile_with_space(RenderingDeviceCommons::WORKING_COLOR_SPACE_REC709);
-	CHECK(!frag_709.is_empty());
-	CHECK(!frag_709.contains("rec709_to_rec2020_rgba"));
-	CHECK(!frag_709.contains("rec709_to_acescg_rgba"));
+	// Rec.709: zero extra matrix math or wrapper calls across all stages and helpers.
+	{
+		ShaderCompiler::GeneratedCode gen_709 = compile_shader(RenderingDeviceCommons::WORKING_COLOR_SPACE_REC709, true);
+		String all_709 = gen_709.code["vertex"] + gen_709.code["fragment"] + gen_709.stage_globals[ShaderCompiler::STAGE_FRAGMENT];
+		CHECK(!gen_709.code["fragment"].is_empty());
+		CHECK(!all_709.contains("rec709_to_rec2020_rgba"));
+		CHECK(!all_709.contains("rec709_to_acescg_rgba"));
+	}
 
-	// Rec.2020: wraps source_color texture() only; non-source_color and textureSize() remain unwrapped.
-	String frag_2020 = compile_with_space(RenderingDeviceCommons::WORKING_COLOR_SPACE_REC2020);
-	CHECK(frag_2020.contains("rec709_to_rec2020_rgba(texture("));
-	CHECK(!frag_2020.contains("rec709_to_acescg_rgba"));
-	CHECK(!frag_2020.contains("rec709_to_rec2020_rgba(textureSize("));
-	// Only one wrapper call (albedo_tex), not roughness_tex.
-	CHECK(frag_2020.count("rec709_to_rec2020_rgba(") == 1);
+	// Rec.2020 and ACEScg: verify exact wrapping across all sampling ops, stages, helpers, and global/instance uniforms.
+	const Pair<int, String> wide_cases[] = {
+		{ RenderingDeviceCommons::WORKING_COLOR_SPACE_REC2020, "rec709_to_rec2020_rgba" },
+		{ RenderingDeviceCommons::WORKING_COLOR_SPACE_ACESCG, "rec709_to_acescg_rgba" },
+	};
+	for (const auto &wc : wide_cases) {
+		ShaderCompiler::GeneratedCode gen = compile_shader(wc.first, true);
+		const String &fn = wc.second;
+		const String &vert = gen.code["vertex"];
+		const String &frag = gen.code["fragment"];
+		const String &globals = gen.stage_globals[ShaderCompiler::STAGE_FRAGMENT];
 
-	// ACEScg: wraps source_color texture() only; non-source_color and textureSize() remain unwrapped.
-	String frag_acescg = compile_with_space(RenderingDeviceCommons::WORKING_COLOR_SPACE_ACESCG);
-	CHECK(frag_acescg.contains("rec709_to_acescg_rgba(texture("));
-	CHECK(!frag_acescg.contains("rec709_to_rec2020_rgba"));
-	CHECK(!frag_acescg.contains("rec709_to_acescg_rgba(textureSize("));
-	CHECK(frag_acescg.count("rec709_to_acescg_rgba(") == 1);
+		// Vertex-stage source_color sampling is wrapped.
+		CHECK(vert.contains(fn + "(texture(sampler2D(m_albedo_tex"));
+		CHECK(vert.count(fn + "(") == 1);
 
-	// Restore ProjectSettings to previous value.
+		// Fragment-stage RGB sampling functions on source_color float samplers are wrapped.
+		CHECK(frag.contains(fn + "(texture(sampler2D(m_albedo_tex"));
+		CHECK(frag.contains(fn + "(textureLod(sampler2D(m_albedo_tex"));
+		CHECK(frag.contains(fn + "(textureGrad(sampler2D(m_albedo_tex"));
+		CHECK(frag.contains(fn + "(textureProj(sampler2D(m_albedo_tex"));
+		CHECK(frag.contains(fn + "(texelFetch(sampler2D(m_albedo_tex"));
+		CHECK(frag.contains(fn + "(texture(sampler2DArray(m_array_tex"));
+		CHECK(frag.contains(fn + "(texture(samplerCube(m_cube_tex"));
+
+		// Non-color queries and non-float samplers must NEVER be wrapped.
+		CHECK(!frag.contains(fn + "(textureSize("));
+		CHECK(!frag.contains(fn + "(textureGather("));
+		CHECK(!frag.contains(fn + "(texture(isampler2D("));
+		CHECK(!frag.contains(fn + "(texture(sampler2D(m_roughness_tex"));
+
+		// Global and instance source_color uniforms are wrapped in 3D shaders.
+		CHECK(frag.contains(fn + "((global_shader_uniforms.data["));
+
+		// Exact count in fragment(): 7 texture samples + 2 global/instance source_color uniforms = 9.
+		CHECK(frag.count(fn + "(") == 9);
+
+		// Helper function receiving source_color sampler wraps its texture() call; data helper does NOT.
+		CHECK(globals.contains(fn + "(texture(sampler2D(m_s"));
+		CHECK(globals.count(fn + "(") == 1);
+
+		// When convert_source_color_textures is false (e.g. 2D CanvasItem), nothing is wrapped.
+		ShaderCompiler::GeneratedCode gen_2d = compile_shader(wc.first, false);
+		String all_2d = gen_2d.code["vertex"] + gen_2d.code["fragment"] + gen_2d.stage_globals[ShaderCompiler::STAGE_FRAGMENT];
+		CHECK(!all_2d.contains(fn));
+	}
+
+	// Restore ProjectSettings and remove temporary global shader parameter.
+	RenderingServer::get_singleton()->global_shader_parameter_remove(global_tint_name);
 	ps->set_setting("rendering/color_space/working_primaries", prev_setting);
 }
+
+#ifdef RD_ENABLED
+TEST_CASE("[WorkingColorSpace] 2D HDR materials keep Rec.709 linear while 3D materials use working primaries") {
+	struct TestMaterialData : public RendererRD::MaterialStorage::MaterialData {
+		void set_render_priority(int p_priority) override {}
+		void set_next_pass(RID p_pass) override {}
+		bool update_parameters(const HashMap<StringName, Variant> &p_parameters, bool p_uniform_dirty, bool p_textures_dirty) override { return false; }
+	};
+
+	ProjectSettings *ps = ProjectSettings::get_singleton();
+	REQUIRE(ps != nullptr);
+	const Variant prev_setting = ps->get_setting("rendering/color_space/working_primaries");
+
+	HashMap<StringName, ShaderLanguage::ShaderNode::Uniform> uniforms;
+
+	// Uniform 0: user-provided source_color vec4.
+	ShaderLanguage::ShaderNode::Uniform u_param;
+	u_param.order = 0;
+	u_param.type = ShaderLanguage::TYPE_VEC4;
+	u_param.hint = ShaderLanguage::ShaderNode::Uniform::HINT_SOURCE_COLOR;
+	u_param.scope = ShaderLanguage::ShaderNode::Uniform::SCOPE_LOCAL;
+	uniforms[SNAME("user_color")] = u_param;
+
+	// Uniform 1: default-value source_color vec4 (pure sRGB red).
+	ShaderLanguage::ShaderNode::Uniform u_default;
+	u_default.order = 1;
+	u_default.type = ShaderLanguage::TYPE_VEC4;
+	u_default.hint = ShaderLanguage::ShaderNode::Uniform::HINT_SOURCE_COLOR;
+	u_default.scope = ShaderLanguage::ShaderNode::Uniform::SCOPE_LOCAL;
+	u_default.default_value.resize(4);
+	u_default.default_value.write[0].real = 1.0f;
+	u_default.default_value.write[1].real = 0.0f;
+	u_default.default_value.write[2].real = 0.0f;
+	u_default.default_value.write[3].real = 0.8f;
+	uniforms[SNAME("default_color")] = u_default;
+
+	const uint32_t offsets[2] = { 0, 16 };
+	HashMap<StringName, Variant> params;
+	params[SNAME("user_color")] = Color(1.0f, 0.0f, 0.0f, 0.5f);
+
+	TestMaterialData mat_data;
+
+	for (int space : { int(RenderingDeviceCommons::WORKING_COLOR_SPACE_REC2020), int(RenderingDeviceCommons::WORKING_COLOR_SPACE_ACESCG) }) {
+		ps->set_setting("rendering/color_space/working_primaries", space);
+
+		// 2D HDR (p_use_linear_color = true, p_use_working_color_space = false): MUST stay in Rec.709 linear.
+		uint8_t buf_2d[32] = {};
+		mat_data.update_uniform_buffer(uniforms, offsets, params, buf_2d, sizeof(buf_2d), true, false);
+		float out_2d[8] = {};
+		memcpy(out_2d, buf_2d, sizeof(out_2d));
+
+		CHECK(out_2d[0] == doctest::Approx(1.0f).epsilon(1e-5f));
+		CHECK(out_2d[1] == doctest::Approx(0.0f).epsilon(1e-5f));
+		CHECK(out_2d[2] == doctest::Approx(0.0f).epsilon(1e-5f));
+		CHECK(out_2d[3] == doctest::Approx(0.5f).epsilon(1e-5f));
+		CHECK(out_2d[4] == doctest::Approx(1.0f).epsilon(1e-5f));
+		CHECK(out_2d[5] == doctest::Approx(0.0f).epsilon(1e-5f));
+		CHECK(out_2d[6] == doctest::Approx(0.0f).epsilon(1e-5f));
+		CHECK(out_2d[7] == doctest::Approx(0.8f).epsilon(1e-5f));
+
+		// 3D material (p_use_linear_color = true, p_use_working_color_space = true): MUST convert to working primaries.
+		uint8_t buf_3d[32] = {};
+		mat_data.update_uniform_buffer(uniforms, offsets, params, buf_3d, sizeof(buf_3d), true, true);
+		float out_3d[8] = {};
+		memcpy(out_3d, buf_3d, sizeof(out_3d));
+
+		Color expected = WorkingColorSpaceUtil::srgb_to_working_linear(Color(1.0f, 0.0f, 0.0f, 0.5f), RenderingDeviceCommons::WorkingColorSpace(space));
+		CHECK(out_3d[0] == doctest::Approx(expected.r).epsilon(1e-5f));
+		CHECK(out_3d[1] == doctest::Approx(expected.g).epsilon(1e-5f));
+		CHECK(out_3d[2] == doctest::Approx(expected.b).epsilon(1e-5f));
+		CHECK(out_3d[3] == doctest::Approx(0.5f).epsilon(1e-5f));
+		CHECK(out_3d[4] == doctest::Approx(expected.r).epsilon(1e-5f));
+		CHECK(out_3d[5] == doctest::Approx(expected.g).epsilon(1e-5f));
+		CHECK(out_3d[6] == doctest::Approx(expected.b).epsilon(1e-5f));
+		CHECK(out_3d[7] == doctest::Approx(0.8f).epsilon(1e-5f));
+	}
+
+	ps->set_setting("rendering/color_space/working_primaries", prev_setting);
+}
+#endif
 
 #ifdef MODULE_GLSLANG_ENABLED
 static String resolve_glsl_includes(const String &p_dir, const String &p_code, int p_depth = 0) {
@@ -265,6 +426,19 @@ static void check_glsl_shader_compiles(const String &p_path, const String &p_def
 			end = next_c;
 		}
 		String stage_src = resolve_glsl_includes(base_dir, raw.substr(start, end - start));
+		// Strip Godot shader template placeholders (#CODE, #GLOBALS, #MATERIAL_UNIFORMS, #LIGHT_CODE, #USE_*).
+		{
+			Vector<String> lines = stage_src.split("\n");
+			String cleaned;
+			for (int i = 0; i < lines.size(); i++) {
+				String t = lines[i].strip_edges();
+				if (t.begins_with("#CODE") || t == "#GLOBALS" || t == "#MATERIAL_UNIFORMS" || t.begins_with("#LIGHT_CODE") || t.begins_with("#USE_")) {
+					continue;
+				}
+				cleaned += lines[i] + "\n";
+			}
+			stage_src = cleaned;
+		}
 		if (stage_src.contains("#VERSION_DEFINES")) {
 			stage_src = stage_src.replace("#VERSION_DEFINES", p_defines);
 		} else if (!p_defines.is_empty()) {
@@ -368,6 +542,30 @@ TEST_CASE("[WorkingColorSpace] SPIR-V compilation of working color space, tonema
 	check_glsl_shader_compiles(effects_dir.path_join("blur_raster.glsl"), "#define MODE_KARIS_DOWNSAMPLE_FIRST\n#define USE_AUTO_EXPOSURE");
 	check_glsl_shader_compiles(effects_dir.path_join("blur_raster.glsl"), "#define MODE_KARIS_DOWNSAMPLE");
 	check_glsl_shader_compiles(effects_dir.path_join("blur_raster.glsl"), "#define MODE_KARIS_UPSAMPLE");
+
+	// SSR compress and resolve shaders.
+	check_glsl_shader_compiles(effects_dir.path_join("screen_space_reflection.glsl"));
+	check_glsl_shader_compiles(effects_dir.path_join("screen_space_reflection_resolve.glsl"));
+
+	// Sky and Volumetric Fog shaders.
+	const String env_dir = shaders_dir.path_join("environment");
+	check_glsl_shader_compiles(env_dir.path_join("sky.glsl"), "#define MAX_DIRECTIONAL_LIGHT_DATA_STRUCTS 8\n#define MATERIAL_UNIFORM_SET 2\n#define SAMPLERS_BINDING_FIRST_INDEX 0");
+	check_glsl_shader_compiles(env_dir.path_join("volumetric_fog.glsl"), "#define MAX_DIRECTIONAL_LIGHT_DATA_STRUCTS 8\n#define MATERIAL_UNIFORM_SET 2\n#define SAMPLERS_BINDING_FIRST_INDEX 0");
+
+	// Forward+ (Clustered) and Mobile scene shaders (vertex + fragment with COLOR_USED, decals, lightmaps, SSR).
+	const String common_scene_defines =
+			"#define MAX_ROUGHNESS_LOD 5.0\n"
+			"#define MAX_DIRECTIONAL_LIGHT_DATA_STRUCTS 8\n"
+			"#define MAX_LIGHTMAP_TEXTURES 8\n"
+			"#define MAX_LIGHTMAPS 8\n"
+			"#define MATERIAL_UNIFORM_SET 3\n"
+			"#define SDFGI_OCT_SIZE 8\n"
+			"#define MAX_FORWARD_LIGHTS 8\n"
+			"#define COLOR_USED\n";
+	check_glsl_shader_compiles(shaders_dir.path_join("forward_clustered/scene_forward_clustered.glsl"), common_scene_defines);
+	check_glsl_shader_compiles(shaders_dir.path_join("forward_clustered/scene_forward_clustered.glsl"), common_scene_defines + "#define USE_LIGHTMAP\n#define USE_LIGHTMAP_CAPTURE\n");
+	check_glsl_shader_compiles(shaders_dir.path_join("forward_mobile/scene_forward_mobile.glsl"), common_scene_defines);
+	check_glsl_shader_compiles(shaders_dir.path_join("forward_mobile/scene_forward_mobile.glsl"), common_scene_defines + "#define EXPLICIT_FP16\n#define USE_LIGHTMAP\n");
 }
 #endif
 
