@@ -4377,9 +4377,12 @@ bool TextureStorage::pack_decal_transform(const Transform3D &p_view_xform, const
 	const float inv_ext_x = float(0.5 / u00);
 	const float inv_ext_y = float(1.0 / u11);
 	const float inv_ext_z = float(0.5 / u22);
-	const float shear_xy = float(-u01 / u11);
-	const float shear_xz = float((u01 * u12 - u02 * u11) / (u11 * u22));
-	const float shear_yz = float(-u12 / u22);
+	const real_t r_xy = u01 / u11;
+	const real_t r_yz = u12 / u22;
+	const real_t r_xz = u02 / u22;
+	const float shear_xy = float(-r_xy);
+	const float shear_xz = float(r_xy * r_yz - r_xz);
+	const float shear_yz = float(-r_yz);
 
 	if (!Math::is_finite(inv_ext_x) || !Math::is_finite(inv_ext_y) || !Math::is_finite(inv_ext_z) ||
 			!Math::is_finite(shear_xy) || !Math::is_finite(shear_xz) || !Math::is_finite(shear_yz)) {

@@ -39,6 +39,7 @@ TEST_FORCE_LINK(test_decal_data)
 #include "servers/rendering/renderer_rd/storage_rd/texture_storage.h"
 
 #include <cmath>
+#include <cstddef>
 #include <limits>
 
 namespace TestDecalData {
@@ -193,6 +194,22 @@ void verify_decal_parity(const Transform3D &p_camera_xform, const Transform3D &p
 
 TEST_CASE("[DecalData] Struct size and fade/mix/energy packing invariants") {
 	CHECK(sizeof(DecalData) == 64);
+	CHECK(offsetof(DecalData, pos_x) == 0);
+	CHECK(offsetof(DecalData, pos_y) == 4);
+	CHECK(offsetof(DecalData, pos_z) == 8);
+	CHECK(offsetof(DecalData, mask) == 12);
+	CHECK(offsetof(DecalData, inv_ext_x) == 16);
+	CHECK(offsetof(DecalData, inv_ext_y) == 20);
+	CHECK(offsetof(DecalData, inv_ext_z) == 24);
+	CHECK(offsetof(DecalData, shear_xy_xz) == 28);
+	CHECK(offsetof(DecalData, quat_ab) == 32);
+	CHECK(offsetof(DecalData, quat_c_shear_yz) == 36);
+	CHECK(offsetof(DecalData, atlas_albedo_normal) == 40);
+	CHECK(offsetof(DecalData, atlas_orm_emission) == 44);
+	CHECK(offsetof(DecalData, modulate_rg) == 48);
+	CHECK(offsetof(DecalData, modulate_ba) == 52);
+	CHECK(offsetof(DecalData, upper_lower_fade) == 56);
+	CHECK(offsetof(DecalData, packed_fade_mix_energy) == 60);
 
 	// normal_fade = 1.0 must clamp strictly below 1.0 to avoid smoothstep(1.0, 1.0, x) UB.
 	const uint32_t packed_max = RendererRD::TextureStorage::pack_decal_fade_mix_energy(1.0f, 1.0f, 16.5f);
@@ -272,6 +289,16 @@ TEST_CASE("[DecalData] Tiny valid extents are preserved and degenerate transform
 	// Use origin near zero so float32 ULP at 1.0 (~1.2e-7) does not dominate 1e-6 local coordinates.
 	verify_decal_parity(cam_identity, Transform3D(Basis::from_scale(Vector3(1e-4f, 1e-4f, 1e-4f)), Vector3(0.0f, 0.0f, 0.0f)), Vector3(0.01f, 0.01f, 0.01f));
 	verify_decal_parity(cam_identity, Transform3D(Basis::from_scale(Vector3(-1e-4f, 2e-4f, 1e-4f)), Vector3(0.0f, 0.0f, 0.0f)), Vector3(0.005f, 0.005f, 0.005f));
+
+	// Ultra-tiny sheared extents (1e-20 scale) where u11 * u22 would underflow float32 must still pack cleanly.
+	{
+		DecalData ultra_tiny = {};
+		const Basis tiny_shear = Basis::from_scale(Vector3(2.0f, 1.0f, 0.5f)) * Basis::from_euler(Vector3(0.3f, 0.5f, 0.2f));
+		CHECK(RendererRD::TextureStorage::pack_decal_transform(Transform3D(tiny_shear, Vector3(0.0f, 0.0f, 0.0f)), Vector3(1e-20f, 1e-20f, 1e-20f), ultra_tiny));
+		CHECK(Math::is_finite(ultra_tiny.inv_ext_x));
+		CHECK(Math::is_finite(ultra_tiny.inv_ext_y));
+		CHECK(Math::is_finite(ultra_tiny.inv_ext_z));
+	}
 
 	DecalData dd = {};
 	// Zero scale on any axis must be rejected.
