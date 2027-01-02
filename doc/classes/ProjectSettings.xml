@@ -2962,6 +2962,11 @@
 			When set to Rec.2020 or ACEScg, CPU-uploaded sRGB colors (lights, sky, fog, environment, and [code]source_color[/code] uniforms) and [code]source_color[/code] texture samples in spatial and sky shaders are automatically converted into the selected working primaries.
 			[b]Note:[/b] Custom user spatial or sky shaders that sample color textures without the [code]source_color[/code] hint or hardcode Rec.709 luminance weights are not automatically rewritten. The GLES3 Compatibility backend remains in Rec.709.
 		</member>
+		<member name="rendering/decals/d_buffer/enable" type="bool" setter="" getter="" default="false">
+			If [code]true[/code], projects compatible [Decal]s into intermediate D-Buffer render targets (premultiplied HDR albedo, view-space normal, and ORM) before opaque shading instead of evaluating decals inline during the opaque pass.
+			This optimization only activates when a full depth prepass is active ([member rendering/driver/depth_prepass/enable] is [code]true[/code] and partial depth prepass is disabled), mono full-viewport rendering is used, and all visible decals are D-Buffer compatible (no emission texture and default cull mask). Otherwise, the renderer automatically falls back to inline clustered decals.
+			[b]Note:[/b] Only supported when using the Forward+ rendering method.
+		</member>
 		<member name="rendering/driver/depth_prepass/disable_for_vendors" type="String" setter="" getter="" default="&quot;PowerVR,Mali,Adreno,Apple&quot;">
 			Disables [member rendering/driver/depth_prepass/enable] conditionally for certain vendors. By default, disables the depth prepass for mobile devices as mobile devices do not benefit from the depth prepass due to their unique architecture.
 		</member>
@@ -3610,6 +3615,27 @@
 		</member>
 		<member name="rendering/textures/webp_compression/lossless_compression_factor" type="float" setter="" getter="" default="25">
 			The default compression factor for lossless WebP. Decompression speed is mostly unaffected by the compression factor. Supported values are 0 to 100.
+		</member>
+		<member name="rendering/transparency/reduced_res_vfx/bilateral_depth_sigma" type="float" setter="" getter="" default="0.5">
+			Depth sensitivity (standard deviation in view-space depth units) for the joint bilateral filter used to upsample reduced-resolution transparent VFX when [member rendering/transparency/reduced_res_vfx/mode] is enabled. Smaller values preserve sharper foreground depth edges and reduce silhouette bleeding; larger values produce smoother upsampling across depth discontinuities.
+			[b]Note:[/b] Only supported when using the Forward+ rendering method.
+		</member>
+		<member name="rendering/transparency/reduced_res_vfx/bilateral_spatial_sigma" type="float" setter="" getter="" default="1.0">
+			Spatial Gaussian standard deviation (in reduced-resolution texels) for the 3×3 joint bilateral filter used to upsample reduced-resolution transparent VFX when [member rendering/transparency/reduced_res_vfx/mode] is enabled.
+			[b]Note:[/b] Only supported when using the Forward+ rendering method.
+		</member>
+		<member name="rendering/transparency/reduced_res_vfx/mode" type="int" setter="" getter="" default="0">
+			Controls reduced-resolution rendering and joint bilateral depth-aware upsampling for eligible alpha-blended ([constant BaseMaterial3D.BLEND_MODE_MIX]) particle effects:
+			- [code]0[/code] ([b]Disabled[/b]): Render all transparent particles at full resolution.
+			- [code]1[/code] ([b]Half Resolution[/b]): Render eligible particles at half width and height (4× fewer pixels) and composite with a 3×3 joint bilateral upsample.
+			- [code]2[/code] ([b]Quarter Resolution[/b]): Render eligible particles at quarter width and height (16× fewer pixels) and composite with a 3×3 joint bilateral upsample.
+			Automatically falls back to full resolution when a sub-rectangle render region is active.
+			[b]Note:[/b] Only supported when using the Forward+ rendering method.
+		</member>
+		<member name="rendering/transparency/wboit/enable" type="bool" setter="" getter="" default="false">
+			If [code]true[/code], enables single-pass Weighted Blended Order-Independent Transparency (WBOIT) for standard alpha-blended ([constant BaseMaterial3D.BLEND_MODE_MIX]) transparent surfaces, eliminating depth-sorting popping artifacts on overlapping transparent geometry.
+			Materials that read the screen texture, use non-mix blend modes, use alpha-to-coverage, write depth explicitly, or use stencil/overdraw debug modes continue to use the legacy depth-sorted transparent pass.
+			[b]Note:[/b] Only supported when using the Forward+ rendering method.
 		</member>
 		<member name="rendering/viewport/hdr_2d" type="bool" setter="" getter="" default="false">
 			If [code]true[/code], enables [member Viewport.use_hdr_2d] on the root Viewport. 2D rendering will use a high dynamic range (HDR) [code]RGBA16[/code] format framebuffer. Additionally, 2D rendering will be performed on linear values and will be converted using the appropriate transfer function immediately before blitting to the screen.
