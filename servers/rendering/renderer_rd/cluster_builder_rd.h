@@ -402,6 +402,35 @@ public:
 		render_element_count++;
 	}
 
+	static _FORCE_INLINE_ void compute_box_obb(const Transform3D &p_view_box_xform, const Vector3 &p_half_size, Vector3 &r_ax, Vector3 &r_ay, Vector3 &r_az, Vector3 &r_extents, float &r_bound_radius, float &r_box_depth) {
+		// Build a true orthonormal OBB enclosing all 8 corners of the (possibly sheared) box.
+		const Vector3 hx = p_view_box_xform.basis.get_column(Vector3::AXIS_X) * p_half_size.x;
+		const Vector3 hy = p_view_box_xform.basis.get_column(Vector3::AXIS_Y) * p_half_size.y;
+		const Vector3 hz = p_view_box_xform.basis.get_column(Vector3::AXIS_Z) * p_half_size.z;
+
+		Basis ortho = p_view_box_xform.basis.orthonormalized();
+		r_ax = ortho.get_column(Vector3::AXIS_X);
+		r_ay = ortho.get_column(Vector3::AXIS_Y);
+		r_az = ortho.get_column(Vector3::AXIS_Z);
+		if (!r_ax.is_finite() || r_ax.length_squared() < 0.5f) {
+			r_ax = Vector3(1, 0, 0);
+		}
+		if (!r_ay.is_finite() || r_ay.length_squared() < 0.5f) {
+			r_ay = Vector3(0, 1, 0);
+		}
+		if (!r_az.is_finite() || r_az.length_squared() < 0.5f) {
+			r_az = Vector3(0, 0, 1);
+		}
+
+		// For orthogonal transforms this equals |hx|, |hy|, |hz|; for sheared transforms it tightly encloses all corners.
+		r_extents = Vector3(
+				Math::abs(r_ax.dot(hx)) + Math::abs(r_ax.dot(hy)) + Math::abs(r_ax.dot(hz)),
+				Math::abs(r_ay.dot(hx)) + Math::abs(r_ay.dot(hy)) + Math::abs(r_ay.dot(hz)),
+				Math::abs(r_az.dot(hx)) + Math::abs(r_az.dot(hy)) + Math::abs(r_az.dot(hz)));
+		r_bound_radius = r_extents.length();
+		r_box_depth = Math::abs(hx.z) + Math::abs(hy.z) + Math::abs(hz.z);
+	}
+
 	_FORCE_INLINE_ void add_box(BoxType p_box_type, const Transform3D &p_transform, const Vector3 &p_half_size) {
 		ElementType elem_type = (p_box_type == BOX_TYPE_DECAL) ? ELEMENT_TYPE_DECAL : ELEMENT_TYPE_REFLECTION_PROBE;
 		uint32_t orig_index = cluster_count_by_type[elem_type];
@@ -412,32 +441,11 @@ public:
 		RenderElementData &e = render_elements[uint32_t(elem_type) * max_elements_by_type + orig_index];
 		Transform3D xform = view_xform * p_transform;
 
-		// Build a true orthonormal OBB enclosing all 8 corners of the (possibly sheared) box.
-		const Vector3 hx = xform.basis.get_column(Vector3::AXIS_X) * p_half_size.x;
-		const Vector3 hy = xform.basis.get_column(Vector3::AXIS_Y) * p_half_size.y;
-		const Vector3 hz = xform.basis.get_column(Vector3::AXIS_Z) * p_half_size.z;
+		Vector3 ax, ay, az, extents;
+		float bound_radius = 0.0f;
+		float box_depth = 0.0f;
+		compute_box_obb(xform, p_half_size, ax, ay, az, extents, bound_radius, box_depth);
 
-		Basis ortho = xform.basis.orthonormalized();
-		Vector3 ax = ortho.get_column(Vector3::AXIS_X);
-		Vector3 ay = ortho.get_column(Vector3::AXIS_Y);
-		Vector3 az = ortho.get_column(Vector3::AXIS_Z);
-		if (!ax.is_finite() || ax.length_squared() < 0.5f) {
-			ax = Vector3(1, 0, 0);
-		}
-		if (!ay.is_finite() || ay.length_squared() < 0.5f) {
-			ay = Vector3(0, 1, 0);
-		}
-		if (!az.is_finite() || az.length_squared() < 0.5f) {
-			az = Vector3(0, 0, 1);
-		}
-
-		// For orthogonal transforms this equals |hx|, |hy|, |hz|; for sheared transforms it tightly encloses all corners.
-		Vector3 extents(
-				Math::abs(ax.dot(hx)) + Math::abs(ax.dot(hy)) + Math::abs(ax.dot(hz)),
-				Math::abs(ay.dot(hx)) + Math::abs(ay.dot(hy)) + Math::abs(ay.dot(hz)),
-				Math::abs(az.dot(hx)) + Math::abs(az.dot(hy)) + Math::abs(az.dot(hz)));
-
-		float bound_radius = extents.length();
 		e.pos_radius[0] = xform.origin.x;
 		e.pos_radius[1] = xform.origin.y;
 		e.pos_radius[2] = xform.origin.z;
@@ -459,7 +467,6 @@ public:
 		e.axis_z_ext_z[3] = extents.z;
 
 		float depth = -xform.origin.z;
-		float box_depth = Math::abs(hx.z) + Math::abs(hy.z) + Math::abs(hz.z);
 		_update_z_bins(elem_type, orig_index, depth - box_depth, depth + box_depth);
 
 		cluster_count_by_type[elem_type]++;

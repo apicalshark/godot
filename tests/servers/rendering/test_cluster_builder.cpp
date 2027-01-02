@@ -320,6 +320,62 @@ TEST_CASE("[ClusterBuilder] Analytic OBB-vs-AABB SAT culling") {
 	CHECK_FALSE(ClusterBuilderRD::test_obb_aabb(center, bound_r, ax, ay, az, ext, Vector3(-2.0f, 1.5f, -10.2f), Vector3(-1.5f, 2.0f, -9.8f)));
 }
 
+TEST_CASE("[ClusterBuilder] Sheared OBB in add_box encloses all 8 corners") {
+	const Transform3D view_xform = Transform3D(Basis::from_euler(Vector3(-0.25f, 0.4f, 0.1f)), Vector3(1.5f, -2.0f, 8.0f)).affine_inverse();
+	const Vector3 half_size(0.9f, 1.0f, 0.9f);
+
+	const Basis test_bases[] = {
+		// Orthogonal rotated + scaled (sanity check).
+		Basis::from_euler(Vector3(0.3f, -0.7f, 0.2f)) * Basis::from_scale(Vector3(1.5f, 0.8f, 2.0f)),
+		// 2D sheared (non-uniform parent scale + 45-deg rotated child).
+		Basis::from_scale(Vector3(2.5f, 1.0f, 0.5f)) * Basis(Vector3(0, 1, 0), Math::PI * 0.25f),
+		// Mirrored + 2D sheared (det < 0).
+		Basis::from_scale(Vector3(-2.5f, 1.0f, 0.5f)) * Basis(Vector3(0, 1, 0), Math::PI * 0.25f),
+		// 3D compound shear (det > 0 and det < 0).
+		Basis::from_scale(Vector3(3.0f, 0.5f, 2.0f)) * Basis::from_euler(Vector3(0.5f, 0.7f, 0.9f)),
+		Basis::from_scale(Vector3(-3.0f, 0.5f, 2.0f)) * Basis::from_euler(Vector3(0.5f, 0.7f, 0.9f)),
+	};
+
+	for (const Basis &b : test_bases) {
+		const Transform3D box_world(b, Vector3(-1.0f, 0.5f, -3.0f));
+		const Transform3D box_view = view_xform * box_world;
+
+		Vector3 ax, ay, az, extents;
+		float bound_radius = 0.0f;
+		float box_depth = 0.0f;
+		ClusterBuilderRD::compute_box_obb(box_view, half_size, ax, ay, az, extents, bound_radius, box_depth);
+
+		// Frame axes must be orthonormal.
+		CHECK(Math::is_equal_approx(ax.length(), 1.0f, 1e-4f));
+		CHECK(Math::is_equal_approx(ay.length(), 1.0f, 1e-4f));
+		CHECK(Math::is_equal_approx(az.length(), 1.0f, 1e-4f));
+		CHECK(Math::abs(ax.dot(ay)) < 1e-4f);
+		CHECK(Math::abs(ax.dot(az)) < 1e-4f);
+		CHECK(Math::abs(ay.dot(az)) < 1e-4f);
+
+		// Every one of the 8 sheared corners must lie inside the OBB, bounding sphere, Z-bounds, and pass SAT.
+		const float center_depth = -box_view.origin.z;
+		for (int sx = -1; sx <= 1; sx += 2) {
+			for (int sy = -1; sy <= 1; sy += 2) {
+				for (int sz = -1; sz <= 1; sz += 2) {
+					const Vector3 corner = box_view.xform(Vector3(sx * half_size.x, sy * half_size.y, sz * half_size.z));
+					const Vector3 rel = corner - box_view.origin;
+
+					CHECK(Math::abs(ax.dot(rel)) <= extents.x + 1e-4f);
+					CHECK(Math::abs(ay.dot(rel)) <= extents.y + 1e-4f);
+					CHECK(Math::abs(az.dot(rel)) <= extents.z + 1e-4f);
+					CHECK(rel.length() <= bound_radius + 1e-4f);
+					CHECK(Math::abs((-corner.z) - center_depth) <= box_depth + 1e-4f);
+
+					// A small cluster AABB centered on the sheared corner must NOT be culled by test_obb_aabb.
+					const Vector3 eps(0.02f, 0.02f, 0.02f);
+					CHECK(ClusterBuilderRD::test_obb_aabb(box_view.origin, bound_radius, ax, ay, az, extents, corner - eps, corner + eps));
+				}
+			}
+		}
+	}
+}
+
 #ifdef MODULE_GLSLANG_ENABLED
 static String expand_glsl_includes(const String &p_path, int p_depth = 0) {
 	if (p_depth > 8) {

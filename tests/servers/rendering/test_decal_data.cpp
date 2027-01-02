@@ -49,8 +49,8 @@ using DecalData = RendererRD::TextureStorage::DecalData;
 namespace {
 
 int32_t bitfield_extract_s15(uint32_t p_bits, uint32_t p_offset) {
-	const int32_t shifted = int32_t((p_bits >> p_offset) << 17u);
-	return shifted >> 17;
+	const uint32_t v = (p_bits >> p_offset) & 0x7FFFu;
+	return (v & 0x4000u) ? int32_t(v | 0xFFFF8000u) : int32_t(v);
 }
 
 Quaternion unpack_quat(const DecalData &p_d) {
@@ -460,6 +460,131 @@ TEST_CASE("[DecalData] Atlas-rect table 0xFFFF cap, sentinel, and overflow warni
 			CHECK(rect_indices[i] == 0u);
 		}
 	}
+}
+
+TEST_CASE("[DecalData] Compact decal buffer indexing stays aligned when decals are skipped") {
+	using Candidate = RendererRD::TextureStorage::DecalPackCandidate;
+
+	const Transform3D camera_inv = Transform3D(Basis::from_euler(Vector3(0.1f, -0.2f, 0.05f)), Vector3(0.0f, 3.0f, 5.0f)).affine_inverse();
+
+	auto make_valid_candidate = [](const Transform3D &p_xform, const Vector3 &p_extents, uint16_t p_albedo_idx, uint16_t p_emission_idx, uint32_t p_mask) {
+		Candidate c;
+		c.transform = p_xform;
+		c.extents = p_extents;
+		c.has_albedo_or_emission = true;
+		c.albedo_idx = p_albedo_idx;
+		c.emission_idx = p_emission_idx;
+		c.cull_mask = p_mask;
+		c.modulate_linear = Color(1.0f, 1.0f, 1.0f, 1.0f);
+		c.fade = 1.0f;
+		return c;
+	};
+
+	// Interleave all 3 skip reasons (no texture, degenerate transform/extent, atlas-overflow 0/0) with valid decals.
+	Vector<Candidate> inputs;
+	// [0] Skip: no albedo and no emission texture.
+	{
+		Candidate c = make_valid_candidate(Transform3D(Basis(), Vector3(-3.0f, 0.0f, 0.0f)), Vector3(1, 1, 1), 0, 0, 0x10u);
+		c.has_albedo_or_emission = false;
+		inputs.push_back(c);
+	}
+	// [1] Valid #0: normal decal -> compact index 0.
+	inputs.push_back(make_valid_candidate(Transform3D(Basis(), Vector3(-2.0f, 0.0f, 0.0f)), Vector3(1, 1, 1), 11, 0, 0x11u));
+	// [2] Skip: degenerate zero-scale transform.
+	inputs.push_back(make_valid_candidate(Transform3D(Basis::from_scale(Vector3(0.0f, 1.0f, 1.0f)), Vector3(-1.0f, 0.0f, 0.0f)), Vector3(1, 1, 1), 12, 0, 0x12u));
+	// [3] Valid #1: mirrored decal -> compact index 1.
+	inputs.push_back(make_valid_candidate(Transform3D(Basis::from_scale(Vector3(-1.0f, 1.0f, 1.0f)), Vector3(0.0f, 0.0f, 0.0f)), Vector3(1.5f, 1.0f, 1.5f), 22, 0, 0x22u));
+	// [4] Skip: atlas-overflow (albedo/emission RIDs valid, but both resolved to sentinel index 0).
+	inputs.push_back(make_valid_candidate(Transform3D(Basis(), Vector3(1.0f, 0.0f, 0.0f)), Vector3(1, 1, 1), 0, 0, 0x14u));
+	// [5] Valid #2: emission-only sheared decal -> compact index 2.
+	{
+		const Basis sheared = Basis::from_scale(Vector3(1.6f, 1.0f, 0.7f)) * Basis(Vector3(0, 1, 0), Math::PI * 0.25f);
+		inputs.push_back(make_valid_candidate(Transform3D(sheared, Vector3(2.0f, 0.0f, 0.0f)), Vector3(0.9f, 1.0f, 0.9f), 0, 33, 0x33u));
+	}
+	// [6] Skip: zero-extent decal.
+	inputs.push_back(make_valid_candidate(Transform3D(Basis(), Vector3(3.0f, 0.0f, 0.0f)), Vector3(1.0f, 0.0f, 1.0f), 44, 0, 0x44u));
+
+	Vector<DecalData> out_decals;
+	out_decals.resize(inputs.size());
+	memset(out_decals.ptrw(), 0xCC, sizeof(DecalData) * out_decals.size());
+
+	// Track simulated ForwardID mapping and ClusterBuilderRD::add_box sequential index.
+	Vector<int32_t> mapped_forward_index;
+	mapped_forward_index.resize(inputs.size());
+	for (int i = 0; i < mapped_forward_index.size(); i++) {
+		mapped_forward_index.write[i] = -1;
+	}
+	uint32_t cluster_decal_count = 0;
+	Vector<uint32_t> added_source_indices;
+
+	const uint32_t out_count = RendererRD::TextureStorage::compact_decal_buffer(
+			uint32_t(inputs.size()),
+			camera_inv,
+			out_decals.ptrw(),
+			[&](uint32_t p_i, Candidate &r_candidate) -> bool {
+				r_candidate = inputs[p_i];
+				return r_candidate.has_albedo_or_emission;
+			},
+			[&](uint32_t p_i, uint32_t p_out_index, const Transform3D &p_xform, const Vector3 &p_extents) {
+				// ClusterBuilderRD::add_box assigns sequential index `cluster_decal_count++`.
+				// It must match `p_out_index` 1:1 with zero drift after skipped decals.
+				CHECK(p_out_index == cluster_decal_count);
+				CHECK(p_xform == inputs[p_i].transform);
+				CHECK(p_extents == inputs[p_i].extents);
+				mapped_forward_index.write[p_i] = int32_t(p_out_index);
+				added_source_indices.push_back(p_i);
+				cluster_decal_count++;
+			});
+
+	REQUIRE(out_count == 3u);
+	CHECK(cluster_decal_count == 3u);
+	REQUIRE(added_source_indices.size() == 3);
+	CHECK(added_source_indices[0] == 1u);
+	CHECK(added_source_indices[1] == 3u);
+	CHECK(added_source_indices[2] == 5u);
+
+	// Skipped decals must never be mapped to ForwardIDs; valid decals map to compact 0, 1, 2.
+	CHECK(mapped_forward_index[0] == -1);
+	CHECK(mapped_forward_index[1] == 0);
+	CHECK(mapped_forward_index[2] == -1);
+	CHECK(mapped_forward_index[3] == 1);
+	CHECK(mapped_forward_index[4] == -1);
+	CHECK(mapped_forward_index[5] == 2);
+	CHECK(mapped_forward_index[6] == -1);
+
+	// Compact DecalData slots [0..2] must match the 3 valid inputs [1, 3, 5] with no zeroed gaps.
+	CHECK(out_decals[0].mask == 0x11u);
+	CHECK((out_decals[0].atlas_albedo_normal & 0xFFFFu) == 11u);
+	CHECK((out_decals[0].atlas_orm_emission >> 16u) == 0u);
+
+	CHECK(out_decals[1].mask == 0x22u);
+	CHECK((out_decals[1].atlas_albedo_normal & 0xFFFFu) == 22u);
+	CHECK((out_decals[1].atlas_orm_emission >> 16u) == 0u);
+
+	CHECK(out_decals[2].mask == 0x33u);
+	CHECK((out_decals[2].atlas_albedo_normal & 0xFFFFu) == 0u);
+	CHECK((out_decals[2].atlas_orm_emission >> 16u) == 33u);
+
+	// All-skipped batch must return 0 so no 0-byte buffer upload occurs.
+	Vector<Candidate> all_skipped;
+	all_skipped.push_back(inputs[0]);
+	all_skipped.push_back(inputs[2]);
+	all_skipped.push_back(inputs[4]);
+	all_skipped.push_back(inputs[6]);
+	uint32_t all_skipped_added = 0;
+	const uint32_t zero_count = RendererRD::TextureStorage::compact_decal_buffer(
+			uint32_t(all_skipped.size()),
+			camera_inv,
+			out_decals.ptrw(),
+			[&](uint32_t p_i, Candidate &r_candidate) -> bool {
+				r_candidate = all_skipped[p_i];
+				return r_candidate.has_albedo_or_emission;
+			},
+			[&](uint32_t, uint32_t, const Transform3D &, const Vector3 &) {
+				all_skipped_added++;
+			});
+	CHECK(zero_count == 0u);
+	CHECK(all_skipped_added == 0u);
 }
 
 } // namespace TestDecalData

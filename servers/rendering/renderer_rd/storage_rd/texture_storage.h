@@ -720,9 +720,47 @@ public:
 
 	static constexpr uint32_t DECAL_ATLAS_MAX_RECTS = 0xFFFF;
 
+	struct DecalPackCandidate {
+		Transform3D transform;
+		Vector3 extents;
+		bool has_albedo_or_emission = false;
+		uint16_t albedo_idx = 0;
+		uint16_t normal_idx = 0;
+		uint16_t orm_idx = 0;
+		uint16_t emission_idx = 0;
+		uint32_t cull_mask = 0;
+		Color modulate_linear;
+		float fade = 1.0f;
+		float upper_fade = 0.3f;
+		float lower_fade = 0.3f;
+		float normal_fade = 0.0f;
+		float albedo_mix = 1.0f;
+		float emission_energy = 1.0f;
+	};
+
 	static bool pack_decal_transform(const Transform3D &p_view_xform, const Vector3 &p_decal_extents, DecalData &r_decal_data);
 	static uint32_t pack_decal_fade_mix_energy(float p_normal_fade, float p_albedo_mix, float p_emission_energy);
+	static bool pack_decal_entry(const Transform3D &p_camera_inverse_xform, const DecalPackCandidate &p_candidate, DecalData &r_decal_data);
 	static bool pack_decal_atlas_rects(const Vector<Rect2> &p_uv_rects, Vector<uint16_t> &r_rect_indices, Vector<uint8_t> &r_rects_bytes);
+
+	template <typename CandidateFn, typename OnAddedFn>
+	static uint32_t compact_decal_buffer(uint32_t p_count, const Transform3D &p_camera_inverse_xform, DecalData *p_out_decals, CandidateFn &&p_get_candidate, OnAddedFn &&p_on_added) {
+		uint32_t out_index = 0;
+		for (uint32_t i = 0; i < p_count; i++) {
+			DecalPackCandidate candidate;
+			if (!p_get_candidate(i, candidate)) {
+				continue;
+			}
+			DecalData dd = {};
+			if (!pack_decal_entry(p_camera_inverse_xform, candidate, dd)) {
+				continue;
+			}
+			p_out_decals[out_index] = dd;
+			p_on_added(i, out_index, candidate.transform, candidate.extents);
+			out_index++;
+		}
+		return out_index;
+	}
 
 	void update_decal_atlas();
 
