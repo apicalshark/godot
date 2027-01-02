@@ -56,6 +56,7 @@ TEST_FORCE_LINK(test_phase1_gpu_verification)
 #undef Window
 #endif
 #include "servers/rendering/renderer_rd/cluster_builder_rd.h"
+#include "servers/rendering/renderer_rd/storage_rd/texture_storage.h"
 #include "servers/rendering/rendering_device.h"
 
 #include "modules/glslang/shader_compile.h"
@@ -248,27 +249,7 @@ static Color heat_color(float p_t) {
 // 1. DecalData (#34) GPU Verification
 // ============================================================================
 
-struct DecalDataGPU {
-	float pos_x;
-	float pos_y;
-	float pos_z;
-	uint32_t mask;
-
-	float inv_ext_x;
-	float inv_ext_y;
-	float inv_ext_z;
-	uint32_t packed_normal_fade_albedo_mix;
-
-	uint32_t quat_xy;
-	uint32_t quat_zw;
-	uint32_t atlas_albedo_normal;
-	uint32_t atlas_orm_emission;
-
-	uint32_t modulate_rg;
-	uint32_t modulate_ba;
-	uint32_t upper_lower_fade;
-	float emission_energy;
-};
+using DecalDataGPU = RendererRD::TextureStorage::DecalData;
 static_assert(sizeof(DecalDataGPU) == 64, "DecalDataGPU must be exactly 64 bytes (std430).");
 
 struct DecalQueryInput {
@@ -289,23 +270,7 @@ struct DecalVerifyOutput {
 };
 static_assert(sizeof(DecalVerifyOutput) == 112, "DecalVerifyOutput std430 stride.");
 
-static uint16_t pack_snorm16_ref(float p_value) {
-	int32_t v = (int32_t)Math::round(CLAMP(p_value, -1.0f, 1.0f) * 32767.0f);
-	return (uint16_t)(int16_t)v;
-}
-
-static uint32_t pack_snorm2x16_ref(float p_x, float p_y) {
-	return uint32_t(pack_snorm16_ref(p_x)) | (uint32_t(pack_snorm16_ref(p_y)) << 16);
-}
-
-static uint32_t pack_half2x16_ref(float p_x, float p_y) {
-	constexpr float HALF_MAX = 65504.0f;
-	const float cx = Math::is_nan(p_x) ? 0.0f : CLAMP(p_x, -HALF_MAX, HALF_MAX);
-	const float cy = Math::is_nan(p_y) ? 0.0f : CLAMP(p_y, -HALF_MAX, HALF_MAX);
-	return uint32_t(Math::make_half_float(cx)) | (uint32_t(Math::make_half_float(cy)) << 16);
-}
-
-// Mirrors TextureStorage::update_decal_buffer CPU packing (texture_storage.cpp:4386-4440).
+// Uses production TextureStorage::pack_decal_entry (QR + reflection + fp16 shear, PR #49).
 static DecalDataGPU pack_decal_cpu(
 		const Transform3D &p_view_xform,
 		const Vector3 &p_size,
@@ -320,45 +285,26 @@ static DecalDataGPU pack_decal_cpu(
 		float p_upper_fade,
 		float p_lower_fade,
 		float p_emission_energy) {
-	constexpr float HALF_MAX = 65504.0f;
-	constexpr float HALF_MIN_NORMAL = 6.103515625e-5f;
-	auto clamp_fade_exp = [](float p_fade) -> float {
-		if (!(p_fade > 0.0f)) {
-			return 0.0f;
-		}
-		return CLAMP(p_fade, HALF_MIN_NORMAL, HALF_MAX);
-	};
+	RendererRD::TextureStorage::DecalPackCandidate candidate;
+	candidate.transform = p_view_xform;
+	candidate.extents = p_size * 0.5f;
+	candidate.has_albedo_or_emission = (p_albedo_idx != 0 || p_emission_idx != 0);
+	candidate.albedo_idx = p_albedo_idx;
+	candidate.normal_idx = p_normal_idx;
+	candidate.orm_idx = p_orm_idx;
+	candidate.emission_idx = p_emission_idx;
+	candidate.cull_mask = p_mask;
+	candidate.modulate_linear = p_modulate_linear;
+	candidate.fade = 1.0f;
+	candidate.upper_fade = p_upper_fade;
+	candidate.lower_fade = p_lower_fade;
+	candidate.normal_fade = p_normal_fade;
+	candidate.albedo_mix = p_albedo_mix;
+	candidate.emission_energy = p_emission_energy;
 
 	DecalDataGPU dd = {};
-	Vector3 decal_extents = p_size * 0.5f;
-	Vector3 ext = p_view_xform.basis.get_scale() * decal_extents;
-	Basis rot_basis = p_view_xform.basis.orthonormalized();
-	if (rot_basis.determinant() < 0) {
-		rot_basis.scale(Vector3(-1, -1, -1));
-	}
-	Quaternion q = rot_basis.get_quaternion().normalized();
-
-	dd.pos_x = float(p_view_xform.origin.x);
-	dd.pos_y = float(p_view_xform.origin.y);
-	dd.pos_z = float(p_view_xform.origin.z);
-	dd.mask = p_mask;
-
-	dd.inv_ext_x = 0.5f / float(ext.x);
-	dd.inv_ext_y = 1.0f / float(ext.y);
-	dd.inv_ext_z = 0.5f / float(ext.z);
-	dd.packed_normal_fade_albedo_mix = pack_half2x16_ref(CLAMP(p_normal_fade, 0.0f, 0.9995f), p_albedo_mix);
-
-	dd.quat_xy = pack_snorm2x16_ref(float(q.x), float(q.y));
-	dd.quat_zw = pack_snorm2x16_ref(float(q.z), float(q.w));
-
-	dd.atlas_albedo_normal = uint32_t(p_albedo_idx) | (uint32_t(p_normal_idx) << 16);
-	dd.atlas_orm_emission = uint32_t(p_orm_idx) | (uint32_t(p_emission_idx) << 16);
-
-	dd.modulate_rg = pack_half2x16_ref(p_modulate_linear.r, p_modulate_linear.g);
-	dd.modulate_ba = pack_half2x16_ref(p_modulate_linear.b, p_modulate_linear.a);
-	dd.upper_lower_fade = pack_half2x16_ref(clamp_fade_exp(p_upper_fade), clamp_fade_exp(p_lower_fade));
-	dd.emission_energy = p_emission_energy;
-
+	const bool packed = RendererRD::TextureStorage::pack_decal_entry(Transform3D(), candidate, dd);
+	REQUIRE(packed);
 	return dd;
 }
 
@@ -412,16 +358,18 @@ TEST_CASE("[Phase1GPU][DecalData] GPU std430 layout, unpack, atlas-rect SSBO, fa
 					"	vec4 decal_quat = decal_unpack_quat(decal);\n"
 					"	vec3 decal_pos = decal_get_position(decal);\n"
 					"	vec3 decal_inv_extents = decal_get_inv_extents(decal);\n"
-					"	vec3 uv_local = decal_quat_inv_rotate(decal_quat, vertex - decal_pos) * decal_inv_extents + vec3(0.5, 0.0, 0.5);\n"
+					"	vec3 decal_shear = decal_get_shear(decal);\n"
+					"	vec3 decal_local = decal_quat_inv_rotate(decal_quat, vertex - decal_pos);\n"
+					"	vec3 uv_local = vec3(decal_local.x + decal_shear.x * decal_local.y + decal_shear.y * decal_local.z, decal_local.y + decal_shear.z * decal_local.z, decal_local.z) * decal_inv_extents + vec3(0.5, 0.0, 0.5);\n"
 					"	bool inside = !(any(lessThan(uv_local, vec3(0.0, -1.0, 0.0))) || any(greaterThan(uv_local, vec3(1.0))));\n"
 					"	mat3 decal_rot = decal_quat_to_mat3(decal_quat);\n"
 					"	vec2 upper_lower_fade = unpackHalf2x16(decal.upper_lower_fade);\n"
 					"	float fade = inside ? pow(max(0.0, 1.0 - (uv_local.y > 0.0 ? uv_local.y : -uv_local.y)), uv_local.y > 0.0 ? upper_lower_fade.x : upper_lower_fade.y) : 0.0;\n"
-					"	vec2 normal_fade_albedo_mix = unpackHalf2x16(decal.packed_normal_fade_albedo_mix);\n"
-					"	float normal_sign = decal_inv_extents.y < 0.0 ? -1.0 : 1.0;\n"
-					"	vec3 decal_up = decal_rot[1] * normal_sign;\n"
+					"	vec2 normal_fade_albedo_mix = decal_get_normal_fade_albedo_mix(decal);\n"
+					"	float normal_sign = decal_get_normal_sign(decal);\n"
+					"	vec3 decal_up = normalize(decal_rot[1] - decal_shear.x * decal_rot[0]) * normal_sign;\n"
 					"	if (inside && normal_fade_albedo_mix.x > 0.0) {\n"
-					"		fade *= smoothstep(min(normal_fade_albedo_mix.x, 0.9995), 1.0, dot(geo_normal, decal_up) * 0.5 + 0.5);\n"
+					"		fade *= smoothstep(normal_fade_albedo_mix.x, 1.0, dot(geo_normal, decal_up) * 0.5 + 0.5);\n"
 					"	}\n"
 					"	vec3 decal_normal = vec3(q.raw_normal_tex.xy * vec2(2.0, -2.0) - vec2(1.0, -1.0), 0.0);\n"
 					"	decal_normal.z = sqrt(max(0.0, 1.0 - dot(decal_normal.xy, decal_normal.xy)));\n"
@@ -434,10 +382,11 @@ TEST_CASE("[Phase1GPU][DecalData] GPU std430 layout, unpack, atlas-rect SSBO, fa
 					"	vec2 uv_normal = (normal_idx != 0u) ? (uv_local.xz * decal_atlas_rects.data[normal_idx].zw + decal_atlas_rects.data[normal_idx].xy) : vec2(-1.0);\n"
 					"	vec2 uv_orm = (orm_idx != 0u) ? (uv_local.xz * decal_atlas_rects.data[orm_idx].zw + decal_atlas_rects.data[orm_idx].xy) : vec2(-1.0);\n"
 					"	vec2 uv_em = (emission_idx != 0u) ? (uv_local.xz * decal_atlas_rects.data[emission_idx].zw + decal_atlas_rects.data[emission_idx].xy) : vec2(-1.0);\n"
+					"	float decal_emission_energy = decal_get_emission_energy(decal);\n"
 					"	// Verify GPU std430 struct stride is exactly 16 uints (64 bytes): raw_words[decal_index*16 + 3] must equal decal.mask.\n"
-					"	float stride_ok = (raw_words.words[decal_index * 16u + 3u] == decal.mask && raw_words.words[decal_index * 16u + 15u] == floatBitsToUint(decal.emission_energy)) ? 64.0 : -1.0;\n"
+					"	float stride_ok = (raw_words.words[decal_index * 16u + 3u] == decal.mask && raw_words.words[decal_index * 16u + 15u] == decal.packed_fade_mix_energy) ? 64.0 : -1.0;\n"
 					"	outputs.data[qid].uv_local_and_inside = vec4(uv_local, inside ? 1.0 : 0.0);\n"
-					"	outputs.data[qid].fade_and_mix = vec4(fade, normal_fade_albedo_mix.y, decal.emission_energy, normal_sign);\n"
+					"	outputs.data[qid].fade_and_mix = vec4(fade, normal_fade_albedo_mix.y, decal_emission_energy, normal_sign);\n"
 					"	outputs.data[qid].decal_up_and_mask = vec4(decal_up, uintBitsToFloat(decal.mask));\n"
 					"	outputs.data[qid].decoded_normal_and_stride = vec4(decal_normal, stride_ok);\n"
 					"	outputs.data[qid].albedo_uv_and_orm = vec4(uv_albedo, uv_orm);\n"
@@ -511,7 +460,7 @@ TEST_CASE("[Phase1GPU][DecalData] GPU std430 layout, unpack, atlas-rect SSBO, fa
 		decal_sizes.push_back(sz);
 		decals.push_back(pack_decal_cpu(xf, sz, 0xDEADBEEFu, 0.2f, 0.6f, 1, 2, 3, 4, Color(0.3f, 0.7f, 0.9f, 0.8f), 0.75f, 1.25f, 4.0f));
 	}
-	// Decal 6: Sheared parent transform (tracks known #41 / §1.1 shear-discard delta without failing).
+	// Decal 6: Sheared parent transform (verifies PR #49 / #41 QR + fp16 shear reconstruction).
 	{
 		Basis sheared(Vector3(1.0f, 0.0f, 0.0f), Vector3(0.0f, 1.0f, 0.0f), Vector3(0.5f, 0.0f, 1.0f));
 		Transform3D xf(sheared, Vector3(0.0f, 0.0f, -6.0f));
@@ -560,7 +509,7 @@ TEST_CASE("[Phase1GPU][DecalData] GPU std430 layout, unpack, atlas-rect SSBO, fa
 	// Q9 & Q10: Non-flat tangent-space normal map (0.75, 0.25) on positive-scale Decal 0 and Mirrored-X Decal 2.
 	queries.push_back(make_query(0, local_to_view(0, Vector3(0.1f, 0.1f, 0.1f)), view_xforms[0].basis.get_column(1).normalized(), Vector2(0.75f, 0.25f)));
 	queries.push_back(make_query(2, local_to_view(2, Vector3(0.1f, 0.1f, 0.1f)), view_xforms[2].basis.get_column(1).normalized(), Vector2(0.75f, 0.25f)));
-	// Q11: Sheared parent Decal 6 interior point (measures known shear-discard delta).
+	// Q11: Sheared parent Decal 6 interior point (verifies PR #49 shear parity).
 	queries.push_back(make_query(6, local_to_view(6, Vector3(0.0f, 0.0f, 0.5f)), Vector3(0.0f, 1.0f, 0.0f), Vector2(0.5f, 0.5f)));
 
 	// Upload GPU buffers.
@@ -714,10 +663,11 @@ TEST_CASE("[Phase1GPU][DecalData] GPU std430 layout, unpack, atlas-rect SSBO, fa
 		}
 	}
 
-	// Q11: Sheared parent measurement (known #41 / §1.1 caveat: orthonormalized() discards shear).
+	// Q11: Sheared parent parity (PR #49 / #41 restores full affine shear within 64 B DecalData).
 	Vector3 shear_ref_uv = ref_uv_local(6, Vector3(queries[11].vertex[0], queries[11].vertex[1], queries[11].vertex[2]));
 	float shear_uv_err = Vector3(out[11].uv_local[0], out[11].uv_local[1], out[11].uv_local[2]).distance_to(shear_ref_uv);
-	CHECK(shear_uv_err > 0.05f); // Confirms known shear-discard delta is measurable and tracked by #41.
+	CHECK(out[11].uv_local[3] == doctest::Approx(1.0f));
+	CHECK(shear_uv_err < 0.003f);
 
 	// 288-decal batch GPU dispatch: verifies 288 * 64 B = 18,432 B std430 SSBO (73.33% / 3.75x vs legacy 240 B = 69,120 B).
 	constexpr uint32_t BATCH_DECALS = 288;
@@ -780,7 +730,7 @@ TEST_CASE("[Phase1GPU][DecalData] GPU std430 layout, unpack, atlas-rect SSBO, fa
 
 	MESSAGE("[Metrics][DecalData] std430 stride=64B (288-decal SSBO=18432B vs legacy 69120B, -73.33%), max_uv_err=", max_uv_err,
 			", max_normal_err=", max_normal_err, ", batch288_max_uv_err=", batch_max_uv_err,
-			", known_shear_uv_err(issue#41)=", shear_uv_err);
+			", shear_uv_err=", shear_uv_err);
 }
 
 // ============================================================================

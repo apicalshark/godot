@@ -260,7 +260,7 @@ func _run_decal_suite() -> void:
 		},
 	]
 	# Top row (z = -2.2): normal_fade = 0.25 (shows upside-down MirrorY/MirrorXYZ normal-fade rejection).
-	# Bottom row (z = +2.2): normal_fade = 0.0 (shows UV/mirror projection for all 6 transforms, plus known #41 shear-discard).
+	# Bottom row (z = +2.2): normal_fade = 0.0 (shows UV/mirror/shear projection parity for all 6 transforms).
 	var rows: Array[Dictionary] = [
 		{"suffix": "_NF025", "z": -2.2, "normal_fade": 0.25},
 		{"suffix": "_NF000", "z": 2.2, "normal_fade": 0.0},
