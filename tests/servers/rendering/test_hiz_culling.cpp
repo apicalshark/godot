@@ -32,6 +32,8 @@
 
 TEST_FORCE_LINK(test_hiz_culling)
 
+#ifdef FORWARD_RD_ENABLED
+
 #include "core/io/file_access.h"
 #include "core/math/aabb.h"
 #include "core/math/math_funcs.h"
@@ -192,6 +194,20 @@ TEST_CASE("[HiZCulling] Reverse-Z AABB visibility and two-pass disocclusion") {
 	// and occluded when rendered into the right-half region (depth wall_depth).
 	CHECK(HiZCullingRD::test_aabb_visible_reverse_z(behind_wall, view_proj, split_hiz, hiz_size, true, Rect2(0, 0, 8, 16)));
 	CHECK_FALSE(HiZCullingRD::test_aabb_visible_reverse_z(behind_wall, view_proj, split_hiz, hiz_size, true, Rect2(8, 0, 8, 16)));
+
+	// Sub-rect boundary clamp test: occluder wall in left half [0..7, 0..15] and background (0.0) in right half [8..15, 0..15].
+	// A small AABB touching the right edge of the left sub-rect (uv_max.x == 1.0, mip 0) must clamp t_max.x to 7
+	// and stay occluded rather than sampling texel x = 8 in the adjacent sub-rect.
+	Vector<float> left_wall_mip0;
+	left_wall_mip0.resize(hiz_size.x * hiz_size.y);
+	for (int y = 0; y < hiz_size.y; y++) {
+		for (int x = 0; x < hiz_size.x; x++) {
+			left_wall_mip0.write[y * hiz_size.x + x] = (x < 8) ? wall_depth : 0.0f;
+		}
+	}
+	Vector<Vector<float>> left_wall_hiz = build_cpu_hiz_pyramid(left_wall_mip0, hiz_size);
+	const AABB right_edge_aabb(Vector3(9.8f, -0.1f, -10.1f), Vector3(0.4f, 0.2f, 0.1f));
+	CHECK_FALSE(HiZCullingRD::test_aabb_visible_reverse_z(right_edge_aabb, view_proj, left_wall_hiz, hiz_size, true, Rect2(0, 0, 8, 16)));
 }
 
 TEST_CASE("[HiZCulling] Camera cut and temporal history invalidation") {
@@ -345,3 +361,5 @@ TEST_CASE("[HiZCulling] SPIR-V compilation of Hi-Z downsample and two-pass cull 
 #endif
 
 } // namespace TestHiZCulling
+
+#endif // FORWARD_RD_ENABLED

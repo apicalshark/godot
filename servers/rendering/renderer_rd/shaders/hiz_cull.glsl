@@ -103,15 +103,19 @@ bool test_aabb_visible_in_view(vec3 bmin, vec3 bmax, mat4 vp, uint view_index, b
 	int mip = clamp(int(ceil(log2(max(px_size.x, px_size.y)))), 0, max_mip);
 
 	ivec2 mip_size = max(ivec2(1), params.hiz_size >> mip);
-	ivec2 t_min = clamp(ivec2(floor(hiz_uv_min * vec2(mip_size))), ivec2(0), mip_size - ivec2(1));
-	ivec2 t_max = clamp(ivec2(floor(hiz_uv_max * vec2(mip_size))), ivec2(0), mip_size - ivec2(1));
+	ivec2 reg_min = clamp(params.render_region_min >> mip, ivec2(0), mip_size - ivec2(1));
+	ivec2 reg_max = clamp((params.render_region_min + params.render_region_size - ivec2(1)) >> mip, reg_min, mip_size - ivec2(1));
+	ivec2 t_min = clamp(ivec2(floor(hiz_uv_min * vec2(mip_size))), reg_min, reg_max);
+	ivec2 t_max = clamp(ivec2(floor(hiz_uv_max * vec2(mip_size))), reg_min, reg_max);
 
 	// Guard against odd-dimension mip shrinkage where footprint spans > 2 texels.
 	if ((t_max.x - t_min.x) > 1 || (t_max.y - t_min.y) > 1) {
 		mip = min(mip + 1, max_mip);
 		mip_size = max(ivec2(1), params.hiz_size >> mip);
-		t_min = clamp(ivec2(floor(hiz_uv_min * vec2(mip_size))), ivec2(0), mip_size - ivec2(1));
-		t_max = clamp(ivec2(floor(hiz_uv_max * vec2(mip_size))), ivec2(0), mip_size - ivec2(1));
+		reg_min = clamp(params.render_region_min >> mip, ivec2(0), mip_size - ivec2(1));
+		reg_max = clamp((params.render_region_min + params.render_region_size - ivec2(1)) >> mip, reg_min, mip_size - ivec2(1));
+		t_min = clamp(ivec2(floor(hiz_uv_min * vec2(mip_size))), reg_min, reg_max);
+		t_max = clamp(ivec2(floor(hiz_uv_max * vec2(mip_size))), reg_min, reg_max);
 	}
 
 	float d00 = sample_hiz(view_index, ivec2(t_min.x, t_min.y), mip);

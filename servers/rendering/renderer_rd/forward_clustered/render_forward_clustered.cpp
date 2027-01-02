@@ -912,14 +912,14 @@ void RenderForwardClustered::_fill_instance_data(RenderListType p_render_list, i
 
 		scene_state.curr_gpu_ptr[p_render_list][i + p_offset] = instance_data;
 
-		const bool cant_repeat = (instance_data.flags & INSTANCE_DATA_FLAG_MULTIMESH) || inst->mesh_instance.is_valid();
+		const bool cant_repeat = (instance_data.flags & INSTANCE_DATA_FLAG_MULTIMESH) || inst->mesh_instance.is_valid() || inst->instance_count == 0;
 
 		// Strip out values that do not matter for equivalency.
 		GeometryInstanceSurfaceDataCache::SortKey sort_key = surface->sort;
 		sort_key.depth_layer = 0;
 		sort_key.priority = 0;
 
-		if (prev_surface != nullptr && !cant_repeat && prev_surface->basepass_tier == surface->basepass_tier && prev_sort_key.sort_key1 == sort_key.sort_key1 && prev_sort_key.sort_key2 == sort_key.sort_key2 && prev_surface->uses_lightmap_specular == surface->uses_lightmap_specular && inst->mirror == prev_surface->owner->mirror && repeats < RenderElementInfo::MAX_REPEATS) {
+		if (prev_surface != nullptr && !cant_repeat && prev_surface->basepass_tier == surface->basepass_tier && prev_surface->color_pass_inclusion_mask == surface->color_pass_inclusion_mask && prev_sort_key.sort_key1 == sort_key.sort_key1 && prev_sort_key.sort_key2 == sort_key.sort_key2 && prev_surface->uses_lightmap_specular == surface->uses_lightmap_specular && inst->mirror == prev_surface->owner->mirror && repeats < RenderElementInfo::MAX_REPEATS) {
 			//this element is the same as the previous one, count repeats to draw it using instancing
 			repeats++;
 		} else {
@@ -1192,7 +1192,8 @@ void RenderForwardClustered::_fill_render_list(RenderListType p_render_list, con
 				}
 
 				if (!force_alpha && (surf->flags & (GeometryInstanceSurfaceDataCache::FLAG_PASS_DEPTH | GeometryInstanceSurfaceDataCache::FLAG_PASS_OPAQUE))) {
-					if (!(surf->flags & GeometryInstanceSurfaceDataCache::FLAG_PASS_OPAQUE)) {
+					if (!p_use_partial_prepass || !(surf->flags & GeometryInstanceSurfaceDataCache::FLAG_PASS_OPAQUE)) {
+						// When partial prepass is inactive, keep a uniform tier so batching is not split.
 						// Alpha-pass surfaces with a depth prepass (depth_prepass_alpha / alpha_antialiasing)
 						// are skipped by the opaque color pass and must always execute in the Tier 0 prepass.
 						surf->basepass_tier = RendererRD::HiZCullingRD::BASEPASS_TIER_PREPASSED_OPAQUE;
@@ -1205,7 +1206,7 @@ void RenderForwardClustered::_fill_render_list(RenderListType p_render_list, con
 								screen_coverage,
 								p_prepass_min_coverage,
 								p_near_alpha_min_coverage,
-								p_use_partial_prepass);
+								true);
 					}
 					rl->add_element(surf);
 				}
@@ -2068,8 +2069,30 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 	const float prepass_min_coverage = GLOBAL_GET_CACHED(float, "rendering/driver/depth_prepass/prepass_min_screen_coverage");
 	const float near_alpha_min_coverage = GLOBAL_GET_CACHED(float, "rendering/driver/depth_prepass/near_alpha_test_screen_coverage");
 
-	_fill_render_list(RENDER_LIST_OPAQUE, p_render_data, PASS_MODE_COLOR, using_sdfgi, using_sdfgi || using_voxelgi, using_motion_pass, false, partial_prepass_setting && !is_reflection_probe, prepass_min_coverage, near_alpha_min_coverage);
-	render_list[RENDER_LIST_OPAQUE].sort_by_basepass_tier_and_key();
+	const bool ce_pre_opaque_depth = _compositor_effects_has_flag(p_render_data, RSE::COMPOSITOR_EFFECT_FLAG_ACCESS_RESOLVED_DEPTH, RSE::COMPOSITOR_EFFECT_CALLBACK_TYPE_PRE_OPAQUE);
+	const bool may_use_partial_depth_prepass = partial_prepass_setting && scene_shader.depth_prepass_enabled && !using_ssao && !using_ssr && !using_sscs && !using_ssil && !ce_pre_opaque_depth && !using_voxelgi && !using_sdfgi && !ce_needs_normal_roughness && get_debug_draw_mode() != RSE::VIEWPORT_DEBUG_DRAW_NORMAL_BUFFER && !is_reflection_probe;
+
+	_fill_render_list(RENDER_LIST_OPAQUE, p_render_data, PASS_MODE_COLOR, using_sdfgi, using_sdfgi || using_voxelgi, using_motion_pass, false, may_use_partial_depth_prepass, prepass_min_coverage, near_alpha_min_coverage);
+
+	// Separate whether a depth prepass is required (force_depth_pre_pass) from whether an active
+	// prepass may be partial (allow_partial_depth_prepass). Any pre-opaque depth/normal consumer
+	// (SSAO, SSIL, SSR, SSCS, VoxelGI, SDFGI, pre-opaque depth/normal compositor effects, normal
+	// buffer debug/shader reads, opaque stencil, or reflection probes) requires a full prepass.
+	const bool force_depth_pre_pass = scene_state.used_opaque_stencil || using_ssao || using_ssr || using_sscs || using_ssil;
+	const bool allow_partial_depth_prepass = may_use_partial_depth_prepass && !scene_state.used_opaque_stencil && !scene_state.used_normal_texture;
+
+	if (allow_partial_depth_prepass) {
+		render_list[RENDER_LIST_OPAQUE].sort_by_basepass_tier_and_key();
+	} else {
+		if (may_use_partial_depth_prepass) {
+			// Dynamic fallback (opaque stencil or normal_roughness shader read discovered during _fill_render_list):
+			// reset basepass_tier uniformly so _fill_instance_data() does not split repeat batches across tiers.
+			for (uint32_t i = 0; i < render_list[RENDER_LIST_OPAQUE].elements.size(); i++) {
+				render_list[RENDER_LIST_OPAQUE].elements[i]->basepass_tier = RendererRD::HiZCullingRD::BASEPASS_TIER_PREPASSED_OPAQUE;
+			}
+		}
+		render_list[RENDER_LIST_OPAQUE].sort_by_key();
+	}
 	render_list[RENDER_LIST_MOTION].sort_by_key();
 	render_list[RENDER_LIST_ALPHA].sort_by_reverse_depth_and_priority();
 
@@ -2273,7 +2296,6 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 	bool ce_post_opaque_resolved_color = use_msaa && _compositor_effects_has_flag(p_render_data, RSE::COMPOSITOR_EFFECT_FLAG_ACCESS_RESOLVED_COLOR, RSE::COMPOSITOR_EFFECT_CALLBACK_TYPE_POST_OPAQUE);
 	bool ce_pre_transparent_resolved_color = use_msaa && _compositor_effects_has_flag(p_render_data, RSE::COMPOSITOR_EFFECT_FLAG_ACCESS_RESOLVED_COLOR, RSE::COMPOSITOR_EFFECT_CALLBACK_TYPE_PRE_TRANSPARENT);
 
-	bool ce_pre_opaque_depth = _compositor_effects_has_flag(p_render_data, RSE::COMPOSITOR_EFFECT_FLAG_ACCESS_RESOLVED_DEPTH, RSE::COMPOSITOR_EFFECT_CALLBACK_TYPE_PRE_OPAQUE);
 	bool ce_pre_opaque_resolved_depth = use_msaa && ce_pre_opaque_depth;
 	bool ce_post_opaque_resolved_depth = use_msaa && _compositor_effects_has_flag(p_render_data, RSE::COMPOSITOR_EFFECT_FLAG_ACCESS_RESOLVED_DEPTH, RSE::COMPOSITOR_EFFECT_CALLBACK_TYPE_POST_OPAQUE);
 	bool ce_pre_transparent_resolved_depth = use_msaa && _compositor_effects_has_flag(p_render_data, RSE::COMPOSITOR_EFFECT_FLAG_ACCESS_RESOLVED_DEPTH, RSE::COMPOSITOR_EFFECT_CALLBACK_TYPE_PRE_TRANSPARENT);
@@ -2281,13 +2303,7 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 	bool debug_voxelgis = get_debug_draw_mode() == RSE::VIEWPORT_DEBUG_DRAW_VOXEL_GI_ALBEDO || get_debug_draw_mode() == RSE::VIEWPORT_DEBUG_DRAW_VOXEL_GI_LIGHTING || get_debug_draw_mode() == RSE::VIEWPORT_DEBUG_DRAW_VOXEL_GI_EMISSION;
 	bool debug_sdfgi_probes = get_debug_draw_mode() == RSE::VIEWPORT_DEBUG_DRAW_SDFGI_PROBES;
 
-	// Separate whether a depth prepass is required (force_depth_pre_pass) from whether an active
-	// prepass may be partial (allow_partial_depth_prepass). Any pre-opaque depth/normal consumer
-	// (SSAO, SSIL, SSR, SSCS, VoxelGI, SDFGI, pre-opaque depth/normal compositor effects, normal
-	// buffer debug/shader reads, opaque stencil, or reflection probes) requires a full prepass.
-	bool force_depth_pre_pass = scene_state.used_opaque_stencil || using_ssao || using_ssr || using_sscs || using_ssil;
 	bool depth_pre_pass = (force_depth_pre_pass || scene_shader.depth_prepass_enabled) && depth_framebuffer.is_valid();
-	bool allow_partial_depth_prepass = partial_prepass_setting && !force_depth_pre_pass && !ce_pre_opaque_depth && !using_voxelgi && !using_sdfgi && !ce_needs_normal_roughness && !scene_state.used_normal_texture && get_debug_draw_mode() != RSE::VIEWPORT_DEBUG_DRAW_NORMAL_BUFFER && !is_reflection_probe;
 	bool use_partial_depth_prepass = depth_pre_pass && allow_partial_depth_prepass;
 
 	SceneShaderForwardClustered::ShaderSpecialization base_specialization = scene_shader.default_specialization;

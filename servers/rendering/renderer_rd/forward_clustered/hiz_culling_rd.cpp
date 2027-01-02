@@ -496,13 +496,22 @@ bool HiZCullingRD::test_aabb_visible_reverse_z(const AABB &p_aabb, const Project
 	int max_mip = MAX(int(p_hiz_mips.size()) - 1, 0);
 	int mip = CLAMP(int(std::ceil(std::log2(MAX(px_size.x, px_size.y)))), 0, max_mip);
 
+	const int reg_min_x = int(region_min.x);
+	const int reg_min_y = int(region_min.y);
+	const int reg_end_x = reg_min_x + int(region_size.x) - 1;
+	const int reg_end_y = reg_min_y + int(region_size.y) - 1;
+
 	auto compute_bounds = [&](int p_mip, int &r_mw, int &r_mh, int &r_x0, int &r_y0, int &r_x1, int &r_y1) {
 		r_mw = MAX(1, p_hiz_size.width >> p_mip);
 		r_mh = MAX(1, p_hiz_size.height >> p_mip);
-		r_x0 = CLAMP(int(std::floor(hiz_uv_min.x * float(r_mw))), 0, r_mw - 1);
-		r_y0 = CLAMP(int(std::floor(hiz_uv_min.y * float(r_mh))), 0, r_mh - 1);
-		r_x1 = CLAMP(int(std::floor(hiz_uv_max.x * float(r_mw))), 0, r_mw - 1);
-		r_y1 = CLAMP(int(std::floor(hiz_uv_max.y * float(r_mh))), 0, r_mh - 1);
+		const int rmin_x = CLAMP(reg_min_x >> p_mip, 0, r_mw - 1);
+		const int rmin_y = CLAMP(reg_min_y >> p_mip, 0, r_mh - 1);
+		const int rmax_x = CLAMP(reg_end_x >> p_mip, rmin_x, r_mw - 1);
+		const int rmax_y = CLAMP(reg_end_y >> p_mip, rmin_y, r_mh - 1);
+		r_x0 = CLAMP(int(std::floor(hiz_uv_min.x * float(r_mw))), rmin_x, rmax_x);
+		r_y0 = CLAMP(int(std::floor(hiz_uv_min.y * float(r_mh))), rmin_y, rmax_y);
+		r_x1 = CLAMP(int(std::floor(hiz_uv_max.x * float(r_mw))), rmin_x, rmax_x);
+		r_y1 = CLAMP(int(std::floor(hiz_uv_max.y * float(r_mh))), rmin_y, rmax_y);
 	};
 
 	int mw, mh, x0, y0, x1, y1;
