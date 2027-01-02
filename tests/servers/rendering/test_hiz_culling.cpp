@@ -292,6 +292,195 @@ TEST_CASE("[HiZCulling] 4-Tier basepass classification and ordering") {
 	CHECK(HiZCullingRD::classify_basepass_tier(true, true, 0.005f, prepass_min_cov, near_alpha_cov, false) == HiZCullingRD::BASEPASS_TIER_FAR_ALPHA_TEST);
 }
 
+TEST_CASE("[HiZCulling] Basepass motion-vector retention policy") {
+	// Motion vectors disabled.
+	HiZCullingRD::BasepassMotionPolicy none = HiZCullingRD::evaluate_basepass_motion_policy(false, false, false);
+	CHECK_FALSE(none.keep_velocity_in_basepass);
+	CHECK_FALSE(none.use_separate_motion_pass);
+	CHECK_FALSE(none.clear_velocity_to_invalid_sentinel);
+	CHECK_FALSE(none.fill_background_motion_vectors);
+
+	// TAA / Motion Blur / SMAA 4x / debug MVs: velocity strictly in opaque basepass, clear to (0, 0).
+	HiZCullingRD::BasepassMotionPolicy taa = HiZCullingRD::evaluate_basepass_motion_policy(true, false, false);
+	CHECK(taa.keep_velocity_in_basepass);
+	CHECK_FALSE(taa.use_separate_motion_pass);
+	CHECK_FALSE(taa.clear_velocity_to_invalid_sentinel);
+	CHECK_FALSE(taa.fill_background_motion_vectors);
+
+	// FSR2 upscaling: velocity remains in opaque basepass (never stripped into direct-draw RENDER_LIST_MOTION),
+	// with (-1, -1) velocity clear sentinel so uncovered sky pixels still reproject from depth.
+	HiZCullingRD::BasepassMotionPolicy fsr2 = HiZCullingRD::evaluate_basepass_motion_policy(true, true, false);
+	CHECK(fsr2.keep_velocity_in_basepass);
+	CHECK_FALSE(fsr2.use_separate_motion_pass);
+	CHECK(fsr2.clear_velocity_to_invalid_sentinel);
+	CHECK_FALSE(fsr2.fill_background_motion_vectors);
+
+	// MetalFX Temporal upscaling: velocity remains in opaque basepass; background-only depth reprojection fills sky.
+	HiZCullingRD::BasepassMotionPolicy mfx = HiZCullingRD::evaluate_basepass_motion_policy(true, false, true);
+	CHECK(mfx.keep_velocity_in_basepass);
+	CHECK_FALSE(mfx.use_separate_motion_pass);
+	CHECK_FALSE(mfx.clear_velocity_to_invalid_sentinel);
+	CHECK(mfx.fill_background_motion_vectors);
+}
+
+TEST_CASE("[HiZCulling] Softened tier-collapse gating and full-prepass isolation") {
+	// Clean scene with partial prepass enabled: both partial prepass and 4-tier basepass ordering are active.
+	HiZCullingRD::TierPrepassPolicy clean = HiZCullingRD::evaluate_tier_and_prepass_policy(
+			true, true, true, false,
+			false, false, false, false, false, false, false, false, false, false, false);
+	CHECK_FALSE(clean.requires_full_depth_prepass);
+	CHECK(clean.use_partial_depth_prepass);
+	CHECK(clean.use_basepass_tiers);
+
+	// Each pre-opaque depth/normal/stencil consumer forces a full depth prepass,
+	// WITHOUT collapsing 4-tier basepass classification/sorting.
+	const bool effect_cases[11][11] = {
+		{ true, false, false, false, false, false, false, false, false, false, false }, // SSAO
+		{ false, true, false, false, false, false, false, false, false, false, false }, // SSR
+		{ false, false, true, false, false, false, false, false, false, false, false }, // SSCS
+		{ false, false, false, true, false, false, false, false, false, false, false }, // SSIL
+		{ false, false, false, false, true, false, false, false, false, false, false }, // VoxelGI
+		{ false, false, false, false, false, true, false, false, false, false, false }, // SDFGI
+		{ false, false, false, false, false, false, true, false, false, false, false }, // CE pre-opaque depth
+		{ false, false, false, false, false, false, false, true, false, false, false }, // CE normal-roughness
+		{ false, false, false, false, false, false, false, false, true, false, false }, // Debug normal buffer
+		{ false, false, false, false, false, false, false, false, false, true, false }, // Shader NORMAL_ROUGHNESS_TEXTURE
+		{ false, false, false, false, false, false, false, false, false, false, true }, // Opaque stencil
+	};
+	for (int i = 0; i < 11; i++) {
+		HiZCullingRD::TierPrepassPolicy p = HiZCullingRD::evaluate_tier_and_prepass_policy(
+				true, true, true, false,
+				effect_cases[i][0], effect_cases[i][1], effect_cases[i][2], effect_cases[i][3],
+				effect_cases[i][4], effect_cases[i][5], effect_cases[i][6], effect_cases[i][7],
+				effect_cases[i][8], effect_cases[i][9], effect_cases[i][10]);
+		CHECK(p.requires_full_depth_prepass);
+		CHECK_FALSE(p.use_partial_depth_prepass);
+		CHECK(p.use_basepass_tiers);
+	}
+
+	// No-prepass path (depth_prepass_enabled == false) with Hi-Z enabled:
+	// 4-tier basepass ordering still runs even without a depth prepass.
+	HiZCullingRD::TierPrepassPolicy no_prepass = HiZCullingRD::evaluate_tier_and_prepass_policy(
+			false, true, false, false,
+			false, false, false, false, false, false, false, false, false, false, false);
+	CHECK_FALSE(no_prepass.use_partial_depth_prepass);
+	CHECK(no_prepass.use_basepass_tiers);
+
+	// Reflection probes and fully disabled settings keep uniform ordering (no tiering).
+	HiZCullingRD::TierPrepassPolicy probe = HiZCullingRD::evaluate_tier_and_prepass_policy(
+			true, true, true, true,
+			false, false, false, false, false, false, false, false, false, false, false);
+	CHECK(probe.requires_full_depth_prepass);
+	CHECK_FALSE(probe.use_partial_depth_prepass);
+	CHECK_FALSE(probe.use_basepass_tiers);
+
+	HiZCullingRD::TierPrepassPolicy off = HiZCullingRD::evaluate_tier_and_prepass_policy(
+			false, false, true, false,
+			false, false, false, false, false, false, false, false, false, false, false);
+	CHECK_FALSE(off.use_partial_depth_prepass);
+	CHECK_FALSE(off.use_basepass_tiers);
+}
+
+TEST_CASE("[HiZCulling] Camera-cut Pass-2 occluder seeding and single no-prepass Hi-Z build") {
+	// 1. No-prepass path: must ALWAYS build Hi-Z exactly ONCE per frame (no double build).
+	HiZCullingRD::HiZFramePlan no_prepass_steady = HiZCullingRD::plan_hiz_frame_passes(true, true, false, false, true, 4, 20);
+	CHECK(no_prepass_steady.run_pass2);
+	CHECK_FALSE(no_prepass_steady.use_occluder_seeding);
+	CHECK(no_prepass_steady.build_hiz_after_basepass_pass1);
+	CHECK_FALSE(no_prepass_steady.build_hiz_at_finalize);
+	CHECK(no_prepass_steady.total_hiz_builds() == 1u);
+
+	HiZCullingRD::HiZFramePlan no_prepass_cut_seeded = HiZCullingRD::plan_hiz_frame_passes(true, false, false, false, true, 4, 20);
+	CHECK(no_prepass_cut_seeded.use_occluder_seeding);
+	CHECK(no_prepass_cut_seeded.run_pass2);
+	CHECK(no_prepass_cut_seeded.build_hiz_after_basepass_pass1);
+	CHECK_FALSE(no_prepass_cut_seeded.build_hiz_at_finalize);
+	CHECK(no_prepass_cut_seeded.total_hiz_builds() == 1u);
+
+	HiZCullingRD::HiZFramePlan no_prepass_cut_no_occluders = HiZCullingRD::plan_hiz_frame_passes(true, false, false, false, true, 0, 20);
+	CHECK_FALSE(no_prepass_cut_no_occluders.use_occluder_seeding);
+	CHECK_FALSE(no_prepass_cut_no_occluders.run_pass2);
+	CHECK_FALSE(no_prepass_cut_no_occluders.build_hiz_after_basepass_pass1);
+	CHECK(no_prepass_cut_no_occluders.build_hiz_at_finalize);
+	CHECK(no_prepass_cut_no_occluders.total_hiz_builds() == 1u);
+
+	// 2. Partial depth prepass on camera cut: Tier 4 seeds Hi-Z in Pass 1 prepass, Pass 2 culls Tiers 1-3 for basepass,
+	// and redundant Pass-2 prepass draw is skipped since all Tier 4 occluders already ran in Pass 1.
+	HiZCullingRD::HiZFramePlan partial_cut = HiZCullingRD::plan_hiz_frame_passes(true, false, true, true, true, 4, 20);
+	CHECK(partial_cut.use_occluder_seeding);
+	CHECK(partial_cut.run_pass2);
+	CHECK(partial_cut.build_hiz_after_prepass_pass1);
+	CHECK_FALSE(partial_cut.run_pass2_depth_prepass);
+	CHECK(partial_cut.build_hiz_at_finalize);
+
+	// 3. Full depth prepass (e.g. SSAO/SSR active) on camera cut: Pass 2 prepass DOES run so visible Tiers 1-3
+	// populate full depth/normal_roughness buffers before _pre_opaque_render.
+	HiZCullingRD::HiZFramePlan full_cut = HiZCullingRD::plan_hiz_frame_passes(true, false, true, false, true, 4, 20);
+	CHECK(full_cut.use_occluder_seeding);
+	CHECK(full_cut.run_pass2);
+	CHECK(full_cut.build_hiz_after_prepass_pass1);
+	CHECK(full_cut.run_pass2_depth_prepass);
+	CHECK(full_cut.build_hiz_at_finalize);
+
+	// 4. All elements in Tier 4 on camera cut: Pass 1 draws everything, Pass 2 is unnecessary.
+	HiZCullingRD::HiZFramePlan all_tier4_cut = HiZCullingRD::plan_hiz_frame_passes(true, false, false, false, true, 20, 20);
+	CHECK_FALSE(all_tier4_cut.use_occluder_seeding);
+	CHECK_FALSE(all_tier4_cut.run_pass2);
+	CHECK(all_tier4_cut.total_hiz_builds() == 1u);
+
+	// 5. Simulate GPU two-pass culling on a camera-cut frame with occluder seeding.
+	Projection proj;
+	proj.set_perspective(90.0f, 1.0f, 0.1f, 100.0f);
+	Projection reverse_z;
+	reverse_z.columns[2][2] = -0.5f;
+	reverse_z.columns[3][2] = 0.5f;
+	Projection view_proj = reverse_z * proj;
+
+	const Size2i hiz_size(16, 16);
+	const float wall_depth = project_reverse_z_depth(view_proj, -5.0f);
+	Vector<float> empty_mip0;
+	empty_mip0.resize(hiz_size.x * hiz_size.y);
+	empty_mip0.fill(0.0f);
+	Vector<Vector<float>> prev_hiz = build_cpu_hiz_pyramid(empty_mip0, hiz_size);
+
+	Vector<float> seeded_mip0;
+	seeded_mip0.resize(hiz_size.x * hiz_size.y);
+	seeded_mip0.fill(wall_depth);
+	Vector<Vector<float>> cur_hiz = build_cpu_hiz_pyramid(seeded_mip0, hiz_size);
+
+	const AABB wall_aabb(Vector3(-5.0f, -5.0f, -5.2f), Vector3(10.0f, 10.0f, 0.4f));
+	const AABB behind_wall(Vector3(-0.5f, -0.5f, -12.0f), Vector3(1.0f, 1.0f, 2.0f));
+	const AABB in_front_of_wall(Vector3(-0.5f, -0.5f, -3.0f), Vector3(1.0f, 1.0f, 1.0f));
+
+	// Tier 4 occluder wall draws in Pass 1 and is not duplicated in Pass 2.
+	HiZCullingRD::TwoPassCullResult wall_res = HiZCullingRD::simulate_two_pass_cull_item(
+			wall_aabb, wall_aabb, view_proj, view_proj, prev_hiz, cur_hiz, hiz_size,
+			false, true, HiZCullingRD::CULL_FLAG_SEED_OCCLUDER);
+	CHECK(wall_res.pass1_visible);
+	CHECK_FALSE(wall_res.pass2_visible);
+
+	// Tier 2 object behind the wall is deferred in Pass 1 and culled against the seeded Hi-Z in Pass 2.
+	HiZCullingRD::TwoPassCullResult occluded_res = HiZCullingRD::simulate_two_pass_cull_item(
+			behind_wall, behind_wall, view_proj, view_proj, prev_hiz, cur_hiz, hiz_size,
+			false, true, 0u);
+	CHECK_FALSE(occluded_res.pass1_visible);
+	CHECK_FALSE(occluded_res.pass2_visible);
+
+	// Tier 2 object in front of the wall is deferred in Pass 1 and recovered in Pass 2.
+	HiZCullingRD::TwoPassCullResult visible_res = HiZCullingRD::simulate_two_pass_cull_item(
+			in_front_of_wall, in_front_of_wall, view_proj, view_proj, prev_hiz, cur_hiz, hiz_size,
+			false, true, 0u);
+	CHECK_FALSE(visible_res.pass1_visible);
+	CHECK(visible_res.pass2_visible);
+
+	// Always-visible skinned/teleported geometry draws in Pass 1 and is not duplicated in Pass 2.
+	HiZCullingRD::TwoPassCullResult skinned_res = HiZCullingRD::simulate_two_pass_cull_item(
+			behind_wall, behind_wall, view_proj, view_proj, prev_hiz, cur_hiz, hiz_size,
+			false, true, HiZCullingRD::CULL_FLAG_ALWAYS_VISIBLE);
+	CHECK(skinned_res.pass1_visible);
+	CHECK_FALSE(skinned_res.pass2_visible);
+}
+
 #ifdef MODULE_GLSLANG_ENABLED
 static String expand_glsl_includes(const String &p_path, int p_depth = 0) {
 	if (p_depth > 8) {
@@ -357,6 +546,7 @@ TEST_CASE("[HiZCulling] SPIR-V compilation of Hi-Z downsample and two-pass cull 
 	check_compute_shader_compiles(dir.path_join("hiz_downsample.glsl"), "#define MODE_ODD_HEIGHT");
 	check_compute_shader_compiles(dir.path_join("hiz_downsample.glsl"), "#define MODE_ODD_WIDTH\n#define MODE_ODD_HEIGHT");
 	check_compute_shader_compiles(dir.path_join("hiz_cull.glsl"));
+	check_compute_shader_compiles(dir.path_join("effects/motion_vectors_store.glsl"));
 }
 #endif
 

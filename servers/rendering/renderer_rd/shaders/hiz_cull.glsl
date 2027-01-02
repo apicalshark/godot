@@ -7,6 +7,7 @@
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 
 #define CULL_FLAG_ALWAYS_VISIBLE (1u << 0)
+#define CULL_FLAG_SEED_OCCLUDER (1u << 1)
 
 struct HiZCullItem {
 	vec3 aabb_min;
@@ -28,7 +29,7 @@ layout(set = 0, binding = 0, std140) uniform CullParams {
 	uint item_count;
 	uint pass_index;
 	uint history_valid;
-	uint pad;
+	uint use_occluder_seeding;
 	ivec2 render_region_min;
 	ivec2 render_region_size;
 }
@@ -148,12 +149,18 @@ void main() {
 
 	HiZCullItem item = cull_items.items[id];
 	bool always_visible = (item.flags & CULL_FLAG_ALWAYS_VISIBLE) != 0u;
+	bool is_seed_occluder = (item.flags & CULL_FLAG_SEED_OCCLUDER) != 0u;
 
 	if (params.pass_index == 0u) {
 		// Pass 1: test against prior-frame Hi-Z pyramid using prior-frame transforms.
+		// On first frame or camera cut (history_valid == 0), if occluder seeding is active,
+		// draw Tier 4 large occluders in Pass 1 to seed the current-frame Hi-Z pyramid and
+		// defer remaining geometry to Pass 2 so occluded geometry is still culled on cut frames.
 		bool visible = false;
-		if (params.history_valid == 0u || always_visible) {
+		if (always_visible) {
 			visible = true;
+		} else if (params.history_valid == 0u) {
+			visible = (params.use_occluder_seeding != 0u) ? is_seed_occluder : true;
 		} else {
 			for (uint v = 0u; v < params.view_count; v++) {
 				// Items offscreen in the prior frame are deferred to Pass 2 so newly turned-in
@@ -168,8 +175,8 @@ void main() {
 		visibility.data[id] = visible ? 1u : 0u;
 		write_indirect_command(id, item.vertex_or_index_count, visible ? item.instance_count : 0u);
 	} else {
-		// Pass 2: retest only instances culled in Pass 1 against the current-frame Hi-Z pyramid.
-		if (params.history_valid == 0u || visibility.data[id] != 0u) {
+		// Pass 2: retest only instances culled/deferred in Pass 1 against the current-frame Hi-Z pyramid.
+		if ((params.history_valid == 0u && params.use_occluder_seeding == 0u) || visibility.data[id] != 0u) {
 			write_indirect_command(id, item.vertex_or_index_count, 0u);
 			return;
 		}
