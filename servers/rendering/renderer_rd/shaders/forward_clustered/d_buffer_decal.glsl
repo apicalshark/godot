@@ -44,7 +44,7 @@ layout(set = 0, binding = 4) uniform texture2D decal_atlas;
 layout(set = 0, binding = 5) uniform texture2D decal_atlas_srgb;
 layout(set = 0, binding = 6) uniform sampler decal_sampler;
 
-layout(rgba8, set = 0, binding = 7) uniform restrict writeonly image2D dbuffer_albedo;
+layout(rgba16f, set = 0, binding = 7) uniform restrict writeonly image2D dbuffer_albedo;
 layout(rgba8, set = 0, binding = 8) uniform restrict writeonly image2D dbuffer_normal;
 layout(rgba8, set = 0, binding = 9) uniform restrict writeonly image2D dbuffer_orm;
 
@@ -86,14 +86,23 @@ void main() {
 
 	vec3 vertex = reconstruct_view_pos(pos, depth);
 
-	// Reconstruct view-space derivatives and geometric normal from neighboring depth samples.
+	// Reconstruct view-space derivatives and geometric normal using 4-tap minimum-depth-delta
+	// neighbors to avoid 1px silhouette normal_fade artifacts across depth discontinuities.
 	ivec2 pos_r = min(pos + ivec2(1, 0), params.screen_size - ivec2(1));
-	ivec2 pos_u = min(pos + ivec2(0, 1), params.screen_size - ivec2(1));
+	ivec2 pos_l = max(pos - ivec2(1, 0), ivec2(0));
+	ivec2 pos_d = min(pos + ivec2(0, 1), params.screen_size - ivec2(1));
+	ivec2 pos_u = max(pos - ivec2(0, 1), ivec2(0));
+
 	float depth_r = texelFetch(depth_tex, pos_r, 0).r;
+	float depth_l = texelFetch(depth_tex, pos_l, 0).r;
+	float depth_d = texelFetch(depth_tex, pos_d, 0).r;
 	float depth_u = texelFetch(depth_tex, pos_u, 0).r;
 
-	vec3 vertex_ddx = (depth_r > 0.0) ? (reconstruct_view_pos(pos_r, depth_r) - vertex) : vec3(0.0);
-	vec3 vertex_ddy = (depth_u > 0.0) ? (reconstruct_view_pos(pos_u, depth_u) - vertex) : vec3(0.0);
+	bool use_r = (depth_r > 0.0) && (depth_l <= 0.0 || abs(depth_r - depth) <= abs(depth - depth_l));
+	bool use_d = (depth_d > 0.0) && (depth_u <= 0.0 || abs(depth_d - depth) <= abs(depth - depth_u));
+
+	vec3 vertex_ddx = use_r ? (reconstruct_view_pos(pos_r, depth_r) - vertex) : ((depth_l > 0.0) ? (vertex - reconstruct_view_pos(pos_l, depth_l)) : vec3(0.0));
+	vec3 vertex_ddy = use_d ? (reconstruct_view_pos(pos_d, depth_d) - vertex) : ((depth_u > 0.0) ? (vertex - reconstruct_view_pos(pos_u, depth_u)) : vec3(0.0));
 
 	vec3 cross_n = cross(vertex_ddy, vertex_ddx);
 	float cross_len = length(cross_n);
@@ -113,13 +122,13 @@ void main() {
 
 	cluster_get_item_range(cluster_decal_offset + params.max_cluster_element_count_div_32 + cluster_z, item_min, item_max, item_from, item_to);
 
-	vec3 out_albedo = vec3(0.0);
+	vec3 accum_albedo = vec3(0.0);
 	float out_albedo_w = 0.0;
 
-	vec3 out_normal = vec3(0.0, 0.0, 1.0);
+	vec3 accum_normal = vec3(0.0);
 	float out_normal_w = 0.0;
 
-	vec3 out_orm = vec3(1.0, 1.0, 0.0);
+	vec3 accum_orm = vec3(0.0);
 	float out_orm_w = 0.0;
 
 	for (uint i = item_from; i < item_to; i++) {
@@ -175,7 +184,7 @@ void main() {
 
 				float a_mix = clamp(decal_albedo.a * normal_fade_albedo_mix.y, 0.0, 1.0);
 				if (a_mix > 0.0) {
-					out_albedo = (out_albedo_w > 0.0) ? mix(out_albedo, decal_albedo.rgb, a_mix) : decal_albedo.rgb;
+					accum_albedo = accum_albedo * (1.0 - a_mix) + decal_albedo.rgb * a_mix;
 					out_albedo_w = 1.0 - (1.0 - out_albedo_w) * (1.0 - a_mix);
 				}
 
@@ -193,7 +202,7 @@ void main() {
 					decal_normal.z = sqrt(max(0.0, 1.0 - dot(decal_normal.xy, decal_normal.xy)));
 					decal_normal = normalize((decal_rot * decal_normal.xzy) * normal_sign);
 
-					out_normal = (out_normal_w > 0.0) ? normalize(mix(out_normal, decal_normal, base_a)) : decal_normal;
+					accum_normal = accum_normal * (1.0 - base_a) + decal_normal * base_a;
 					out_normal_w = 1.0 - (1.0 - out_normal_w) * (1.0 - base_a);
 				}
 
@@ -206,14 +215,20 @@ void main() {
 					} else {
 						decal_orm = textureLod(sampler2D(decal_atlas, decal_sampler), uv_local.xz * orm_rect.zw + orm_rect.xy, 0.0).xyz;
 					}
-					out_orm = (out_orm_w > 0.0) ? mix(out_orm, decal_orm, base_a) : decal_orm;
+					accum_orm = accum_orm * (1.0 - base_a) + decal_orm * base_a;
 					out_orm_w = 1.0 - (1.0 - out_orm_w) * (1.0 - base_a);
 				}
 			}
 		}
 	}
 
-	imageStore(dbuffer_albedo, pos, vec4(clamp(out_albedo, vec3(0.0), vec3(1.0)), clamp(out_albedo_w, 0.0, 1.0)));
-	imageStore(dbuffer_normal, pos, vec4(normalize(out_normal) * 0.5 + 0.5, clamp(out_normal_w, 0.0, 1.0)));
-	imageStore(dbuffer_orm, pos, vec4(clamp(out_orm, vec3(0.0), vec3(1.0)), clamp(out_orm_w, 0.0, 1.0)));
+	// Store premultiplied HDR albedo in RGBA16F (preserves decal_modulate > 1.0 and avoids 8-bit banding).
+	imageStore(dbuffer_albedo, pos, vec4(max(accum_albedo, vec3(0.0)), clamp(out_albedo_w, 0.0, 1.0)));
+
+	float norm_len = length(accum_normal);
+	vec3 final_normal = (norm_len > 1e-5) ? (accum_normal / norm_len) : vec3(0.0, 0.0, 1.0);
+	imageStore(dbuffer_normal, pos, vec4(final_normal * 0.5 + 0.5, clamp(out_normal_w, 0.0, 1.0)));
+
+	vec3 final_orm = (out_orm_w > 1e-5) ? (accum_orm / out_orm_w) : vec3(0.0);
+	imageStore(dbuffer_orm, pos, vec4(clamp(final_orm, vec3(0.0), vec3(1.0)), clamp(out_orm_w, 0.0, 1.0)));
 }

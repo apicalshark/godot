@@ -1576,7 +1576,7 @@ void fragment_shader(in SceneData scene_data) {
 #endif
 		vec4 db_albedo = texelFetch(multiviewSampler(dbuffer_albedo, SAMPLER_NEAREST_CLAMP), db_coord, 0);
 		if (db_albedo.a > 0.0) {
-			albedo = mix(albedo, db_albedo.rgb, db_albedo.a);
+			albedo = albedo * (1.0 - db_albedo.a) + db_albedo.rgb;
 		}
 		vec4 db_normal = texelFetch(multiviewSampler(dbuffer_normal, SAMPLER_NEAREST_CLAMP), db_coord, 0);
 		if (db_normal.a > 0.0) {
@@ -3385,10 +3385,10 @@ void fragment_shader(in SceneData scene_data) {
 	if (any(isnan(wboit_rgb)) || any(isinf(wboit_rgb))) {
 		wboit_rgb = vec3(0.0);
 	}
-	wboit_rgb = clamp(wboit_rgb, vec3(0.0), vec3(512.0));
+	wboit_rgb = max(wboit_rgb, vec3(0.0));
 
-	// McGuire & Bavoil (2013) depth-and-alpha weight clamped safely below RGBA16F limit (65504)
-	// so 30-60 overlapping layers cannot overflow to Inf/NaN.
+	// McGuire & Bavoil (2013) depth-and-alpha weight with uniform vector scaling below RGBA16F
+	// finite ceiling (65504) so 30-60 overlapping layers cannot overflow and HDR hue is preserved.
 	float wboit_abs_z = abs(vertex.z);
 	float wboit_z5 = min(wboit_abs_z * 0.2, 1e4);
 	float wboit_z200 = min(wboit_abs_z * 0.005, 1e2);
@@ -3398,12 +3398,15 @@ void fragment_shader(in SceneData scene_data) {
 	float wboit_weight = wboit_alpha * clamp(10.0 / (1e-5 + wboit_z2 + wboit_z6), 1e-2, 256.0);
 
 #if defined(PREMUL_ALPHA_USED) && !defined(MODE_RENDER_DEPTH)
-	vec3 wboit_premul = wboit_rgb * premul_alpha;
+	vec3 wboit_premul = wboit_rgb * premul_alpha * wboit_alpha;
 #else
 	vec3 wboit_premul = wboit_rgb * wboit_alpha;
 #endif //PREMUL_ALPHA_USED
 
-	wboit_accum = clamp(vec4(wboit_premul * wboit_weight, wboit_alpha * wboit_weight), vec4(0.0), vec4(1024.0));
+	vec4 wboit_raw_accum = vec4(wboit_premul * wboit_weight, wboit_alpha * wboit_weight);
+	float wboit_max_comp = max(max(wboit_raw_accum.r, wboit_raw_accum.g), max(wboit_raw_accum.b, wboit_raw_accum.a));
+	float wboit_scale = (wboit_max_comp > 16384.0) ? (16384.0 / wboit_max_comp) : 1.0;
+	wboit_accum = max(wboit_raw_accum * wboit_scale, vec4(0.0));
 	wboit_revealage = wboit_alpha;
 #else //MODE_WBOIT
 

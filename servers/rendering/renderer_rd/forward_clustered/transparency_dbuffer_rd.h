@@ -53,8 +53,7 @@ public:
 
 	static constexpr float WBOIT_MAX_WEIGHT = 256.0f;
 	static constexpr float WBOIT_MIN_WEIGHT = 1e-2f;
-	static constexpr float WBOIT_MAX_RGB = 512.0f;
-	static constexpr float WBOIT_MAX_ACCUM_PER_FRAG = 1024.0f;
+	static constexpr float WBOIT_MAX_ACCUM_PER_FRAG = 16384.0f;
 	static constexpr float FP16_MAX_FINITE = 65504.0f;
 
 	// Pure deterministic helpers shared with unit tests.
@@ -62,13 +61,17 @@ public:
 	static void compute_wboit_fragment(const Color &p_color, float p_abs_view_z, Vector4 &r_accum, float &r_revealage);
 	static Color resolve_wboit_pixel(const Vector4 &p_accum, float p_revealage, const Color &p_background);
 
+	static void accumulate_dbuffer_channel(Vector3 &r_accum, float &r_weight, const Vector3 &p_value, float p_alpha);
+	static Vector3 apply_dbuffer_premultiplied(const Vector3 &p_surface, const Vector3 &p_accum, float p_weight);
+
 	static Size2i compute_reduced_vfx_size(const Size2i &p_internal_size, ReducedVfxMode p_mode);
 	static int get_reduced_vfx_scale_shift(ReducedVfxMode p_mode);
+	static bool should_recreate_vfx_buffers(bool p_has_existing, const Size2i &p_current_size, const Size2i &p_requested_size);
 	static float compute_bilateral_weight(float p_spatial_dist_sq, float p_depth_diff, float p_spatial_sigma, float p_depth_sigma);
 
 	static bool should_route_to_wboit(bool p_wboit_enabled, bool p_uses_screen_texture, int p_blend_mode, int p_alpha_antialiasing_mode, bool p_uses_depth_prepass_alpha, bool p_depth_draw_always, bool p_stencil_enabled, bool p_is_overdraw_debug);
 	static bool should_route_to_reduced_res_vfx(ReducedVfxMode p_mode, bool p_is_particles, bool p_uses_screen_texture, int p_blend_mode, int p_alpha_antialiasing_mode, bool p_uses_depth_prepass_alpha, bool p_depth_draw_always, bool p_stencil_enabled, bool p_is_overdraw_debug);
-	static bool can_activate_dbuffer_decals(bool p_setting_enabled, bool p_depth_prepass, bool p_partial_prepass, bool p_has_decals, bool p_is_reflection_probe, bool p_has_rb_data);
+	static bool can_activate_dbuffer_decals(bool p_setting_enabled, bool p_depth_prepass, bool p_partial_prepass, bool p_has_decals, bool p_decals_compatible, bool p_is_multiview, bool p_is_reflection_probe, bool p_has_rb_data);
 
 	void init();
 	void cleanup();

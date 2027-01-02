@@ -53,16 +53,15 @@ float TransparencyDBufferRD::compute_wboit_weight(float p_abs_view_z, float p_al
 
 void TransparencyDBufferRD::compute_wboit_fragment(const Color &p_color, float p_abs_view_z, Vector4 &r_accum, float &r_revealage) {
 	float alpha = Math::is_finite(p_color.a) ? CLAMP(p_color.a, 0.0f, 1.0f) : 0.0f;
-	float r = Math::is_finite(p_color.r) ? CLAMP(p_color.r, 0.0f, WBOIT_MAX_RGB) : 0.0f;
-	float g = Math::is_finite(p_color.g) ? CLAMP(p_color.g, 0.0f, WBOIT_MAX_RGB) : 0.0f;
-	float b = Math::is_finite(p_color.b) ? CLAMP(p_color.b, 0.0f, WBOIT_MAX_RGB) : 0.0f;
+	float r = Math::is_finite(p_color.r) ? MAX(p_color.r, 0.0f) : 0.0f;
+	float g = Math::is_finite(p_color.g) ? MAX(p_color.g, 0.0f) : 0.0f;
+	float b = Math::is_finite(p_color.b) ? MAX(p_color.b, 0.0f) : 0.0f;
 
 	float w = compute_wboit_weight(p_abs_view_z, alpha);
-	r_accum = Vector4(
-			CLAMP(r * alpha * w, 0.0f, WBOIT_MAX_ACCUM_PER_FRAG),
-			CLAMP(g * alpha * w, 0.0f, WBOIT_MAX_ACCUM_PER_FRAG),
-			CLAMP(b * alpha * w, 0.0f, WBOIT_MAX_ACCUM_PER_FRAG),
-			CLAMP(alpha * w, 0.0f, WBOIT_MAX_ACCUM_PER_FRAG));
+	Vector4 raw_accum(r * alpha * w, g * alpha * w, b * alpha * w, alpha * w);
+	float max_comp = MAX(MAX(raw_accum.x, raw_accum.y), MAX(raw_accum.z, raw_accum.w));
+	float scale = (max_comp > WBOIT_MAX_ACCUM_PER_FRAG) ? (WBOIT_MAX_ACCUM_PER_FRAG / max_comp) : 1.0f;
+	r_accum = raw_accum * scale;
 	r_revealage = alpha;
 }
 
@@ -84,7 +83,21 @@ Color TransparencyDBufferRD::resolve_wboit_pixel(const Vector4 &p_accum, float p
 			avg_r * one_minus_r + p_background.r * rev,
 			avg_g * one_minus_r + p_background.g * rev,
 			avg_b * one_minus_r + p_background.b * rev,
-			p_background.a);
+			one_minus_r + p_background.a * rev);
+}
+
+void TransparencyDBufferRD::accumulate_dbuffer_channel(Vector3 &r_accum, float &r_weight, const Vector3 &p_value, float p_alpha) {
+	float a = CLAMP(p_alpha, 0.0f, 1.0f);
+	if (a <= 0.0f) {
+		return;
+	}
+	r_accum = r_accum * (1.0f - a) + p_value * a;
+	r_weight = 1.0f - (1.0f - r_weight) * (1.0f - a);
+}
+
+Vector3 TransparencyDBufferRD::apply_dbuffer_premultiplied(const Vector3 &p_surface, const Vector3 &p_accum, float p_weight) {
+	float w = CLAMP(p_weight, 0.0f, 1.0f);
+	return p_surface * (1.0f - w) + p_accum;
 }
 
 int TransparencyDBufferRD::get_reduced_vfx_scale_shift(ReducedVfxMode p_mode) {
@@ -107,6 +120,13 @@ Size2i TransparencyDBufferRD::compute_reduced_vfx_size(const Size2i &p_internal_
 		return p_internal_size;
 	}
 	return Size2i(MAX(1, p_internal_size.x >> shift), MAX(1, p_internal_size.y >> shift));
+}
+
+bool TransparencyDBufferRD::should_recreate_vfx_buffers(bool p_has_existing, const Size2i &p_current_size, const Size2i &p_requested_size) {
+	if (p_requested_size.x <= 0 || p_requested_size.y <= 0) {
+		return false;
+	}
+	return !p_has_existing || p_current_size != p_requested_size;
 }
 
 float TransparencyDBufferRD::compute_bilateral_weight(float p_spatial_dist_sq, float p_depth_diff, float p_spatial_sigma, float p_depth_sigma) {
@@ -147,10 +167,12 @@ bool TransparencyDBufferRD::should_route_to_reduced_res_vfx(ReducedVfxMode p_mod
 	return true;
 }
 
-bool TransparencyDBufferRD::can_activate_dbuffer_decals(bool p_setting_enabled, bool p_depth_prepass, bool p_partial_prepass, bool p_has_decals, bool p_is_reflection_probe, bool p_has_rb_data) {
-	// Strict guardrail: D-Buffer decals activate ONLY when a full depth prepass is already enabled.
-	// Never activate with partial depth prepass or without a depth prepass.
-	return p_setting_enabled && p_depth_prepass && !p_partial_prepass && p_has_decals && !p_is_reflection_probe && p_has_rb_data;
+bool TransparencyDBufferRD::can_activate_dbuffer_decals(bool p_setting_enabled, bool p_depth_prepass, bool p_partial_prepass, bool p_has_decals, bool p_decals_compatible, bool p_is_multiview, bool p_is_reflection_probe, bool p_has_rb_data) {
+	// Strict guardrails: D-Buffer decals activate ONLY when a full depth prepass is already enabled
+	// (never with partial or disabled prepass), in mono viewports (multiview falls back to inline
+	// clustered decals), and only when all active decals are D-Buffer compatible (no emissive decals
+	// and no non-default per-layer cull_mask).
+	return p_setting_enabled && p_depth_prepass && !p_partial_prepass && p_has_decals && p_decals_compatible && !p_is_multiview && !p_is_reflection_probe && p_has_rb_data;
 }
 
 void TransparencyDBufferRD::init() {
@@ -186,8 +208,8 @@ void TransparencyDBufferRD::init() {
 		att.src_color_blend_factor = RD::BLEND_FACTOR_SRC_ALPHA;
 		att.dst_color_blend_factor = RD::BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
 		att.alpha_blend_op = RD::BLEND_OP_ADD;
-		att.src_alpha_blend_factor = RD::BLEND_FACTOR_ZERO;
-		att.dst_alpha_blend_factor = RD::BLEND_FACTOR_ONE;
+		att.src_alpha_blend_factor = RD::BLEND_FACTOR_ONE;
+		att.dst_alpha_blend_factor = RD::BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
 		blend_state.attachments.push_back(att);
 
 		for (int i = 0; i < VARIANT_MAX; i++) {
@@ -238,8 +260,8 @@ void TransparencyDBufferRD::init() {
 		att.src_color_blend_factor = RD::BLEND_FACTOR_ONE;
 		att.dst_color_blend_factor = RD::BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
 		att.alpha_blend_op = RD::BLEND_OP_ADD;
-		att.src_alpha_blend_factor = RD::BLEND_FACTOR_ZERO;
-		att.dst_alpha_blend_factor = RD::BLEND_FACTOR_ONE;
+		att.src_alpha_blend_factor = RD::BLEND_FACTOR_ONE;
+		att.dst_alpha_blend_factor = RD::BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
 		blend_state.attachments.push_back(att);
 
 		for (int i = 0; i < VARIANT_MAX; i++) {

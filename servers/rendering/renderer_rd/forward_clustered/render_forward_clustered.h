@@ -49,6 +49,7 @@
 #endif
 
 #define RB_SCOPE_FORWARD_CLUSTERED SNAME("forward_clustered")
+#define RB_SCOPE_VFX SNAME("forward_clustered_vfx")
 
 #define RB_TEX_SPECULAR SNAME("specular")
 #define RB_TEX_SPECULAR_MSAA SNAME("specular_msaa")
@@ -169,10 +170,10 @@ public:
 
 		Size2i vfx_size = Size2i(0, 0);
 		void ensure_vfx(const Size2i &p_vfx_size);
-		bool has_vfx() const { return render_buffers->has_texture(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_VFX_COLOR); }
-		RID get_vfx_color() const { return render_buffers->get_texture(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_VFX_COLOR); }
-		RID get_vfx_depth() const { return render_buffers->get_texture(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_VFX_DEPTH); }
-		RID get_vfx_linear_depth() const { return render_buffers->get_texture(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_VFX_LINEAR_DEPTH); }
+		bool has_vfx() const { return render_buffers->has_texture(RB_SCOPE_VFX, RB_TEX_VFX_COLOR); }
+		RID get_vfx_color() const { return render_buffers->get_texture(RB_SCOPE_VFX, RB_TEX_VFX_COLOR); }
+		RID get_vfx_depth() const { return render_buffers->get_texture(RB_SCOPE_VFX, RB_TEX_VFX_DEPTH); }
+		RID get_vfx_linear_depth() const { return render_buffers->get_texture(RB_SCOPE_VFX, RB_TEX_VFX_LINEAR_DEPTH); }
 
 		void ensure_dbuffer();
 		bool has_dbuffer() const { return render_buffers->has_texture(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_DBUFFER_ALBEDO); }

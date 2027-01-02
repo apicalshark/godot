@@ -342,10 +342,11 @@ uint16_t SceneShaderForwardClustered::ShaderData::_get_shader_version(PipelineVe
 			}
 
 			if (p_color_pass_flags & PIPELINE_COLOR_PASS_FLAG_WBOIT) {
+				DEV_ASSERT((p_color_pass_flags & (PIPELINE_COLOR_PASS_FLAG_SEPARATE_SPECULAR | PIPELINE_COLOR_PASS_FLAG_MOTION_VECTORS)) == 0);
 				shader_flags |= SHADER_COLOR_PASS_FLAG_WBOIT;
 			}
 
-			return ShaderVersion::SHADER_VERSION_COLOR_PASS * 2 + shader_flags;
+			return ShaderVersion::SHADER_VERSION_COLOR_PASS * 2 + get_color_pass_shader_index(shader_flags);
 		} break;
 		default: {
 			DEV_ASSERT(false && "Unknown pipeline version.");
@@ -712,12 +713,11 @@ void SceneShaderForwardClustered::init(const String p_defines) {
 			"\n#define USE_LIGHTMAP\n", // SHADER_COLOR_PASS_FLAG_LIGHTMAP
 			"\n#define USE_MULTIVIEW\n", // SHADER_COLOR_PASS_FLAG_MULTIVIEW
 			"\n#define MOTION_VECTORS\n", // SHADER_COLOR_PASS_FLAG_MOTION_VECTORS
-			"\n#define MODE_WBOIT\n", // SHADER_COLOR_PASS_FLAG_WBOIT
 		};
 
-		for (int i = 0; i < SHADER_COLOR_PASS_FLAG_COUNT; i++) {
+		for (int i = 0; i < SHADER_COLOR_PASS_BASE_COUNT; i++) {
 			String version = "";
-			for (int j = 0; (1 << j) < SHADER_COLOR_PASS_FLAG_COUNT; j += 1) {
+			for (int j = 0; (1 << j) < SHADER_COLOR_PASS_BASE_COUNT; j += 1) {
 				if ((1 << j) & i) {
 					version += color_pass_flags[j];
 				}
@@ -725,7 +725,7 @@ void SceneShaderForwardClustered::init(const String p_defines) {
 
 			// Assign a group based on what features this pass contains.
 			ShaderGroup group = SHADER_GROUP_BASE;
-			bool advanced_group = (i & SHADER_COLOR_PASS_FLAG_SEPARATE_SPECULAR) || (i & SHADER_COLOR_PASS_FLAG_LIGHTMAP) || (i & SHADER_COLOR_PASS_FLAG_MOTION_VECTORS) || (i & SHADER_COLOR_PASS_FLAG_WBOIT);
+			bool advanced_group = (i & SHADER_COLOR_PASS_FLAG_SEPARATE_SPECULAR) || (i & SHADER_COLOR_PASS_FLAG_LIGHTMAP) || (i & SHADER_COLOR_PASS_FLAG_MOTION_VECTORS);
 			bool multiview_group = i & SHADER_COLOR_PASS_FLAG_MULTIVIEW;
 			if (advanced_group && multiview_group) {
 				group = SHADER_GROUP_ADVANCED_MULTIVIEW;
@@ -735,6 +735,25 @@ void SceneShaderForwardClustered::init(const String p_defines) {
 				group = SHADER_GROUP_MULTIVIEW;
 			}
 
+			shader_versions.push_back(ShaderRD::VariantDefine(group, version, false));
+		}
+
+		// Register only valid WBOIT variants (UBERSHADER, LIGHTMAP, MULTIVIEW);
+		// exclude impossible WBOIT | SEPARATE_SPECULAR and WBOIT | MOTION_VECTORS combinations.
+		for (int w = 0; w < SHADER_COLOR_PASS_WBOIT_COUNT; w++) {
+			String version = "\n#define MODE_WBOIT\n";
+			if (w & 1) {
+				version += "\n#define UBERSHADER\n";
+			}
+			if (w & 2) {
+				version += "\n#define USE_LIGHTMAP\n";
+			}
+			bool multiview_group = (w & 4) != 0;
+			if (multiview_group) {
+				version += "\n#define USE_MULTIVIEW\n";
+			}
+
+			ShaderGroup group = multiview_group ? SHADER_GROUP_ADVANCED_MULTIVIEW : SHADER_GROUP_ADVANCED;
 			shader_versions.push_back(ShaderRD::VariantDefine(group, version, false));
 		}
 

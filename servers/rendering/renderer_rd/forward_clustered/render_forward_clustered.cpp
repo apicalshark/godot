@@ -110,13 +110,17 @@ void RenderForwardClustered::RenderBufferDataForwardClustered::ensure_vfx(const 
 	ERR_FAIL_NULL(render_buffers);
 	ERR_FAIL_COND(p_vfx_size.x <= 0 || p_vfx_size.y <= 0);
 
-	if (!render_buffers->has_texture(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_VFX_COLOR) || vfx_size != p_vfx_size) {
+	const bool has_existing = render_buffers->has_texture(RB_SCOPE_VFX, RB_TEX_VFX_COLOR);
+	if (RendererRD::TransparencyDBufferRD::should_recreate_vfx_buffers(has_existing, vfx_size, p_vfx_size)) {
+		if (has_existing) {
+			render_buffers->clear_context(RB_SCOPE_VFX);
+		}
 		vfx_size = p_vfx_size;
 		uint32_t color_usage = RD::TEXTURE_USAGE_COLOR_ATTACHMENT_BIT | RD::TEXTURE_USAGE_SAMPLING_BIT;
 		uint32_t depth_usage = RD::TEXTURE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | RD::TEXTURE_USAGE_SAMPLING_BIT;
-		render_buffers->create_texture(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_VFX_COLOR, RD::DATA_FORMAT_R16G16B16A16_SFLOAT, color_usage, RD::TEXTURE_SAMPLES_1, p_vfx_size);
-		render_buffers->create_texture(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_VFX_DEPTH, RenderSceneBuffersRD::get_depth_format(false, false, false), depth_usage, RD::TEXTURE_SAMPLES_1, p_vfx_size);
-		render_buffers->create_texture(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_VFX_LINEAR_DEPTH, RD::DATA_FORMAT_R32_SFLOAT, color_usage, RD::TEXTURE_SAMPLES_1, p_vfx_size);
+		render_buffers->create_texture(RB_SCOPE_VFX, RB_TEX_VFX_COLOR, RD::DATA_FORMAT_R16G16B16A16_SFLOAT, color_usage, RD::TEXTURE_SAMPLES_1, p_vfx_size);
+		render_buffers->create_texture(RB_SCOPE_VFX, RB_TEX_VFX_DEPTH, RenderSceneBuffersRD::get_depth_format(false, false, false), depth_usage, RD::TEXTURE_SAMPLES_1, p_vfx_size);
+		render_buffers->create_texture(RB_SCOPE_VFX, RB_TEX_VFX_LINEAR_DEPTH, RD::DATA_FORMAT_R32_SFLOAT, color_usage, RD::TEXTURE_SAMPLES_1, p_vfx_size);
 	}
 }
 
@@ -125,7 +129,7 @@ void RenderForwardClustered::RenderBufferDataForwardClustered::ensure_dbuffer() 
 
 	if (!render_buffers->has_texture(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_DBUFFER_ALBEDO)) {
 		uint32_t usage = RD::TEXTURE_USAGE_STORAGE_BIT | RD::TEXTURE_USAGE_SAMPLING_BIT;
-		render_buffers->create_texture(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_DBUFFER_ALBEDO, RD::DATA_FORMAT_R8G8B8A8_UNORM, usage);
+		render_buffers->create_texture(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_DBUFFER_ALBEDO, RD::DATA_FORMAT_R16G16B16A16_SFLOAT, usage);
 		render_buffers->create_texture(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_DBUFFER_NORMAL, RD::DATA_FORMAT_R8G8B8A8_UNORM, usage);
 		render_buffers->create_texture(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_DBUFFER_ORM, RD::DATA_FORMAT_R8G8B8A8_UNORM, usage);
 	}
@@ -160,12 +164,14 @@ void RenderForwardClustered::RenderBufferDataForwardClustered::free_data() {
 	// JIC, should already have been cleared
 	if (render_buffers) {
 		render_buffers->clear_context(RB_SCOPE_FORWARD_CLUSTERED);
+		render_buffers->clear_context(RB_SCOPE_VFX);
 		render_buffers->clear_context(RB_SCOPE_SSDS);
 		render_buffers->clear_context(RB_SCOPE_SSIL);
 		render_buffers->clear_context(RB_SCOPE_SSAO);
 		render_buffers->clear_context(RB_SCOPE_SSR);
 		render_buffers->clear_context(RB_SCOPE_SSCS);
 	}
+	vfx_size = Size2i(0, 0);
 
 	if (cluster_builder) {
 		memdelete(cluster_builder);
@@ -277,8 +283,8 @@ RID RenderForwardClustered::RenderBufferDataForwardClustered::get_vfx_fb(bool p_
 	ERR_FAIL_NULL_V(render_buffers, RID());
 	int v_count = p_multiview ? render_buffers->get_view_count() : 1;
 
-	RID color = render_buffers->get_texture(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_VFX_COLOR);
-	RID depth = render_buffers->get_texture(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_VFX_DEPTH);
+	RID color = render_buffers->get_texture(RB_SCOPE_VFX, RB_TEX_VFX_COLOR);
+	RID depth = render_buffers->get_texture(RB_SCOPE_VFX, RB_TEX_VFX_DEPTH);
 	return FramebufferCacheRD::get_singleton()->get_cache_multiview(v_count, color, depth);
 }
 
@@ -286,8 +292,8 @@ RID RenderForwardClustered::RenderBufferDataForwardClustered::get_vfx_depth_down
 	ERR_FAIL_NULL_V(render_buffers, RID());
 	int v_count = p_multiview ? render_buffers->get_view_count() : 1;
 
-	RID linear_depth = render_buffers->get_texture(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_VFX_LINEAR_DEPTH);
-	RID depth = render_buffers->get_texture(RB_SCOPE_FORWARD_CLUSTERED, RB_TEX_VFX_DEPTH);
+	RID linear_depth = render_buffers->get_texture(RB_SCOPE_VFX, RB_TEX_VFX_LINEAR_DEPTH);
+	RID depth = render_buffers->get_texture(RB_SCOPE_VFX, RB_TEX_VFX_DEPTH);
 	return FramebufferCacheRD::get_singleton()->get_cache_multiview(v_count, linear_depth, depth);
 }
 
@@ -579,7 +585,7 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 		pipeline_key.framebuffer_format_id = framebuffer_format;
 		pipeline_key.wireframe = p_params->force_wireframe;
 		pipeline_key.ubershader = 0;
-		if constexpr (p_pass_mode == PASS_MODE_COLOR && (p_color_pass_flags & COLOR_PASS_FLAG_TRANSPARENT) == 0) {
+		if constexpr (p_pass_mode == PASS_MODE_COLOR && (p_color_pass_flags & (COLOR_PASS_FLAG_TRANSPARENT | COLOR_PASS_FLAG_WBOIT)) == 0) {
 			pipeline_key.depth_equal_no_write = (p_params->force_depth_equal || (p_params->use_tier4_depth_equal && element_info.basepass_tier == RendererRD::HiZCullingRD::BASEPASS_TIER_PREPASSED_OPAQUE)) ? 1u : 0u;
 		} else {
 			pipeline_key.depth_equal_no_write = 0u;
@@ -2195,7 +2201,8 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 	const bool d_buffer_decals_setting = GLOBAL_GET_CACHED(bool, "rendering/decals/d_buffer/enable");
 
 	const bool use_wboit = wboit_setting && transparency_dbuffer != nullptr && !is_reflection_probe && rb_data.is_valid();
-	const RendererRD::TransparencyDBufferRD::ReducedVfxMode reduced_vfx_mode = (transparency_dbuffer != nullptr && !is_reflection_probe && rb_data.is_valid() && reduced_vfx_setting >= 1 && reduced_vfx_setting <= 2) ? RendererRD::TransparencyDBufferRD::ReducedVfxMode(reduced_vfx_setting) : RendererRD::TransparencyDBufferRD::REDUCED_VFX_DISABLED;
+	// Skip reduced-res VFX when a sub-rect render_region is active so particles render at full resolution with exact region bounds.
+	const RendererRD::TransparencyDBufferRD::ReducedVfxMode reduced_vfx_mode = (transparency_dbuffer != nullptr && !is_reflection_probe && rb_data.is_valid() && !p_render_data->render_region.has_area() && reduced_vfx_setting >= 1 && reduced_vfx_setting <= 2) ? RendererRD::TransparencyDBufferRD::ReducedVfxMode(reduced_vfx_setting) : RendererRD::TransparencyDBufferRD::REDUCED_VFX_DISABLED;
 
 	const bool ce_pre_opaque_depth = _compositor_effects_has_flag(p_render_data, RSE::COMPOSITOR_EFFECT_FLAG_ACCESS_RESOLVED_DEPTH, RSE::COMPOSITOR_EFFECT_CALLBACK_TYPE_PRE_OPAQUE);
 	const bool may_use_partial_depth_prepass = partial_prepass_setting && scene_shader.depth_prepass_enabled && !using_ssao && !using_ssr && !using_sscs && !using_ssil && !ce_pre_opaque_depth && !using_voxelgi && !using_sdfgi && !ce_needs_normal_roughness && get_debug_draw_mode() != RSE::VIEWPORT_DEBUG_DRAW_NORMAL_BUFFER && !is_reflection_probe;
@@ -2438,7 +2445,24 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 	bool depth_pre_pass = (force_depth_pre_pass || scene_shader.depth_prepass_enabled) && depth_framebuffer.is_valid();
 	bool use_partial_depth_prepass = depth_pre_pass && allow_partial_depth_prepass;
 	bool has_decals = p_render_data->decals && p_render_data->decals->size() > 0;
-	bool using_d_buffer_decals = transparency_dbuffer != nullptr && RendererRD::TransparencyDBufferRD::can_activate_dbuffer_decals(d_buffer_decals_setting, depth_pre_pass, use_partial_depth_prepass, has_decals, is_reflection_probe, rb_data.is_valid());
+	bool decals_compatible_with_dbuffer = has_decals;
+	if (has_decals && d_buffer_decals_setting) {
+		// Automatically fall back to inline clustered decals if any visible decal uses emission
+		// or a non-default per-layer cull_mask (since D-Buffer targets do not store emission or per-instance layer masks).
+		RendererRD::TextureStorage *texture_storage = RendererRD::TextureStorage::get_singleton();
+		constexpr uint32_t DEFAULT_DECAL_CULL_MASK = (1u << 20) - 1u;
+		for (uint32_t i = 0; i < p_render_data->decals->size(); i++) {
+			RID decal_base = texture_storage->decal_instance_get_base((*p_render_data->decals)[i]);
+			if (decal_base.is_valid()) {
+				if (texture_storage->decal_get_texture(decal_base, RSE::DECAL_TEXTURE_EMISSION).is_valid() ||
+						(texture_storage->decal_get_cull_mask(decal_base) & DEFAULT_DECAL_CULL_MASK) != DEFAULT_DECAL_CULL_MASK) {
+					decals_compatible_with_dbuffer = false;
+					break;
+				}
+			}
+		}
+	}
+	bool using_d_buffer_decals = transparency_dbuffer != nullptr && RendererRD::TransparencyDBufferRD::can_activate_dbuffer_decals(d_buffer_decals_setting, depth_pre_pass, use_partial_depth_prepass, has_decals, decals_compatible_with_dbuffer, is_multiview, is_reflection_probe, rb_data.is_valid());
 
 	SceneShaderForwardClustered::ShaderSpecialization base_specialization = scene_shader.default_specialization;
 	base_specialization.use_depth_fog = p_render_data->environment.is_valid() && environment_get_fog_mode(p_render_data->environment) == RSE::EnvironmentFogMode::ENV_FOG_MODE_DEPTH;
@@ -2759,7 +2783,7 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 			db_params.cluster_z_offset = p_render_data->cluster_z_offset;
 
 			for (uint32_t v = 0; v < rb->get_view_count(); v++) {
-				db_params.inv_projection = p_render_data->scene_data->view_projection[v].inverse();
+				db_params.inv_projection = p_render_data->scene_data->get_view_projection(v).inverse();
 				transparency_dbuffer->project_dbuffer_decals(
 						rb->get_depth_texture(v),
 						decal_cluster_buffer,

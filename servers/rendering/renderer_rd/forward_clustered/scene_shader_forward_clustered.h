@@ -72,8 +72,20 @@ public:
 		SHADER_COLOR_PASS_FLAG_MULTIVIEW = 1 << 3,
 		SHADER_COLOR_PASS_FLAG_MOTION_VECTORS = 1 << 4,
 		SHADER_COLOR_PASS_FLAG_WBOIT = 1 << 5,
-		SHADER_COLOR_PASS_FLAG_COUNT = 1 << 6
+		SHADER_COLOR_PASS_BASE_COUNT = 1 << 5, // 32 non-WBOIT combinations.
+		SHADER_COLOR_PASS_WBOIT_COUNT = 1 << 3, // 8 valid WBOIT combinations (UBERSHADER, LIGHTMAP, MULTIVIEW only).
+		SHADER_COLOR_PASS_FLAG_COUNT = SHADER_COLOR_PASS_BASE_COUNT + SHADER_COLOR_PASS_WBOIT_COUNT
 	};
+
+	static _FORCE_INLINE_ uint16_t get_color_pass_shader_index(uint32_t p_shader_flags) {
+		if (p_shader_flags & SHADER_COLOR_PASS_FLAG_WBOIT) {
+			uint32_t wboit_idx = ((p_shader_flags & SHADER_COLOR_PASS_FLAG_UBERSHADER) ? 1u : 0u) |
+					((p_shader_flags & SHADER_COLOR_PASS_FLAG_LIGHTMAP) ? 2u : 0u) |
+					((p_shader_flags & SHADER_COLOR_PASS_FLAG_MULTIVIEW) ? 4u : 0u);
+			return uint16_t(SHADER_COLOR_PASS_BASE_COUNT + wboit_idx);
+		}
+		return uint16_t(p_shader_flags & (SHADER_COLOR_PASS_BASE_COUNT - 1));
+	}
 
 	enum PipelineVersion {
 		PIPELINE_VERSION_DEPTH_PASS,

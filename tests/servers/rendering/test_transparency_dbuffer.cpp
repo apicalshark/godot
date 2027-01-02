@@ -103,6 +103,17 @@ TEST_CASE("[TransparencyDBuffer] WBOIT weight clamping and FP16 overflow safety 
 	CHECK(Math::is_finite(nan_accum.z));
 	CHECK(Math::is_finite(nan_accum.w));
 	CHECK(nan_rev == 0.0f);
+
+	// Extreme HDR fragment: uniform scaling preserves exact chromaticity (R:G:B == 20:4:1) with zero hue shift.
+	Vector4 hdr_accum;
+	float hdr_rev = 0.0f;
+	TransparencyDBufferRD::compute_wboit_fragment(Color(1000.0f, 200.0f, 50.0f, 0.8f), 0.1f, hdr_accum, hdr_rev);
+	CHECK(hdr_accum.x <= TransparencyDBufferRD::WBOIT_MAX_ACCUM_PER_FRAG + 1e-3f);
+	Color hdr_resolved = TransparencyDBufferRD::resolve_wboit_pixel(hdr_accum, 1.0f - hdr_rev, Color(0.0f, 0.0f, 0.0f, 0.0f));
+	CHECK(Math::is_equal_approx(hdr_resolved.r / hdr_resolved.g, 5.0f, 1e-3f));
+	CHECK(Math::is_equal_approx(hdr_resolved.g / hdr_resolved.b, 4.0f, 1e-3f));
+	// Transparent background (alpha == 0): Porter-Duff Over preserves alpha = 1.0 - revealage = 0.8.
+	CHECK(Math::is_equal_approx(hdr_resolved.a, 0.8f, 1e-4f));
 }
 
 TEST_CASE("[TransparencyDBuffer] WBOIT is order-independent across arbitrary layer permutations") {
@@ -202,6 +213,15 @@ TEST_CASE("[TransparencyDBuffer] Reduced-res VFX dimensions and joint bilateral 
 	// Small/odd dimensions clamp safely to >= 1.
 	CHECK(TransparencyDBufferRD::compute_reduced_vfx_size(Size2i(3, 1), TransparencyDBufferRD::REDUCED_VFX_QUARTER_RES) == Size2i(1, 1));
 
+	// Runtime VFX resize transitions (Half <-> Quarter <-> resize): stale textures must be cleared and recreated.
+	Size2i half_sz = TransparencyDBufferRD::compute_reduced_vfx_size(Size2i(1920, 1080), TransparencyDBufferRD::REDUCED_VFX_HALF_RES);
+	Size2i quarter_sz = TransparencyDBufferRD::compute_reduced_vfx_size(Size2i(1920, 1080), TransparencyDBufferRD::REDUCED_VFX_QUARTER_RES);
+	CHECK(TransparencyDBufferRD::should_recreate_vfx_buffers(false, Size2i(0, 0), half_sz));
+	CHECK_FALSE(TransparencyDBufferRD::should_recreate_vfx_buffers(true, half_sz, half_sz));
+	CHECK(TransparencyDBufferRD::should_recreate_vfx_buffers(true, half_sz, quarter_sz));
+	CHECK(TransparencyDBufferRD::should_recreate_vfx_buffers(true, quarter_sz, half_sz));
+	CHECK_FALSE(TransparencyDBufferRD::should_recreate_vfx_buffers(true, half_sz, Size2i(0, 0)));
+
 	// Joint bilateral weight: coplanar neighbor has high weight; across foreground silhouette depth jump has ~0 weight.
 	float w_coplanar = TransparencyDBufferRD::compute_bilateral_weight(1.0f, 0.02f, 1.0f, 0.5f);
 	float w_edge_jump = TransparencyDBufferRD::compute_bilateral_weight(1.0f, 10.0f, 1.0f, 0.5f);
@@ -210,21 +230,90 @@ TEST_CASE("[TransparencyDBuffer] Reduced-res VFX dimensions and joint bilateral 
 	CHECK(w_coplanar > w_edge_jump * 1e5f);
 }
 
+TEST_CASE("[TransparencyDBuffer] D-Buffer multi-decal premultiplied blending matches sequential inline mix") {
+	// Audit regression case: a1=0.01, c1=(1,1,1) followed by a2=0.5, c2=(0,0,0) on surface S=(0.2, 0.4, 0.6).
+	const Vector3 surface(0.2f, 0.4f, 0.6f);
+	{
+		Vector3 inline_val = surface.lerp(Vector3(1.0f, 1.0f, 1.0f), 0.01f);
+		inline_val = inline_val.lerp(Vector3(0.0f, 0.0f, 0.0f), 0.5f);
+
+		Vector3 db_accum(0.0f, 0.0f, 0.0f);
+		float db_w = 0.0f;
+		TransparencyDBufferRD::accumulate_dbuffer_channel(db_accum, db_w, Vector3(1.0f, 1.0f, 1.0f), 0.01f);
+		TransparencyDBufferRD::accumulate_dbuffer_channel(db_accum, db_w, Vector3(0.0f, 0.0f, 0.0f), 0.5f);
+		Vector3 db_val = TransparencyDBufferRD::apply_dbuffer_premultiplied(surface, db_accum, db_w);
+
+		CHECK(Math::is_equal_approx(db_val.x, inline_val.x, 1e-5f));
+		CHECK(Math::is_equal_approx(db_val.y, inline_val.y, 1e-5f));
+		CHECK(Math::is_equal_approx(db_val.z, inline_val.z, 1e-5f));
+	}
+
+	// Multi-decal chain (5 overlapping decals, including HDR decal_modulate > 1.0).
+	struct DecalSample {
+		Vector3 color;
+		float alpha;
+	};
+	const DecalSample chain[5] = {
+		{ Vector3(2.5f, 0.5f, 0.1f), 0.15f },
+		{ Vector3(0.1f, 1.8f, 0.3f), 0.40f },
+		{ Vector3(0.8f, 0.2f, 3.0f), 0.05f },
+		{ Vector3(0.0f, 0.0f, 0.0f), 0.60f },
+		{ Vector3(1.4f, 1.2f, 0.9f), 0.25f },
+	};
+
+	Vector3 inline_val = surface;
+	Vector3 db_accum(0.0f, 0.0f, 0.0f);
+	float db_w = 0.0f;
+	for (int i = 0; i < 5; i++) {
+		inline_val = inline_val.lerp(chain[i].color, chain[i].alpha);
+		TransparencyDBufferRD::accumulate_dbuffer_channel(db_accum, db_w, chain[i].color, chain[i].alpha);
+	}
+	Vector3 db_val = TransparencyDBufferRD::apply_dbuffer_premultiplied(surface, db_accum, db_w);
+	CHECK(Math::is_equal_approx(db_val.x, inline_val.x, 1e-5f));
+	CHECK(Math::is_equal_approx(db_val.y, inline_val.y, 1e-5f));
+	CHECK(Math::is_equal_approx(db_val.z, inline_val.z, 1e-5f));
+}
+
+TEST_CASE("[TransparencyDBuffer] Compact WBOIT shader variant table excludes invalid combinations") {
+	// 32 non-WBOIT + 8 valid WBOIT (UBERSHADER, LIGHTMAP, MULTIVIEW) = 40 total (down from 64).
+	CHECK(SceneShaderForwardClustered::SHADER_COLOR_PASS_BASE_COUNT == 32);
+	CHECK(SceneShaderForwardClustered::SHADER_COLOR_PASS_WBOIT_COUNT == 8);
+	CHECK(SceneShaderForwardClustered::SHADER_COLOR_PASS_FLAG_COUNT == 40);
+
+	// All 8 valid WBOIT combinations map bijectively into [32, 39].
+	for (uint32_t u = 0; u < 2; u++) {
+		for (uint32_t l = 0; l < 2; l++) {
+			for (uint32_t m = 0; m < 2; m++) {
+				uint32_t flags = uint32_t(SceneShaderForwardClustered::SHADER_COLOR_PASS_FLAG_WBOIT) |
+						(u ? uint32_t(SceneShaderForwardClustered::SHADER_COLOR_PASS_FLAG_UBERSHADER) : 0u) |
+						(l ? uint32_t(SceneShaderForwardClustered::SHADER_COLOR_PASS_FLAG_LIGHTMAP) : 0u) |
+						(m ? uint32_t(SceneShaderForwardClustered::SHADER_COLOR_PASS_FLAG_MULTIVIEW) : 0u);
+				uint16_t idx = SceneShaderForwardClustered::get_color_pass_shader_index(flags);
+				CHECK(idx == uint16_t(32u + u + (l << 1) + (m << 2)));
+			}
+		}
+	}
+}
+
 TEST_CASE("[TransparencyDBuffer] Prepass-gated D-Buffer decal activation guardrails") {
-	// Activates ONLY when setting enabled + full depth prepass + NOT partial prepass + has decals + normal viewport.
-	CHECK(TransparencyDBufferRD::can_activate_dbuffer_decals(true, true, false, true, false, true));
+	// Activates ONLY when setting enabled + full depth prepass + NOT partial prepass + has decals + compatible decals + mono + normal viewport.
+	CHECK(TransparencyDBufferRD::can_activate_dbuffer_decals(true, true, false, true, true, false, false, true));
 
 	// Must NOT activate when setting disabled.
-	CHECK_FALSE(TransparencyDBufferRD::can_activate_dbuffer_decals(false, true, false, true, false, true));
+	CHECK_FALSE(TransparencyDBufferRD::can_activate_dbuffer_decals(false, true, false, true, true, false, false, true));
 	// Must NOT activate when depth prepass is disabled.
-	CHECK_FALSE(TransparencyDBufferRD::can_activate_dbuffer_decals(true, false, false, true, false, true));
+	CHECK_FALSE(TransparencyDBufferRD::can_activate_dbuffer_decals(true, false, false, true, true, false, false, true));
 	// Must NOT activate when partial depth prepass is active (conflicts.tsv guardrail).
-	CHECK_FALSE(TransparencyDBufferRD::can_activate_dbuffer_decals(true, true, true, true, false, true));
+	CHECK_FALSE(TransparencyDBufferRD::can_activate_dbuffer_decals(true, true, true, true, true, false, false, true));
 	// Must NOT activate when there are no decals in the scene.
-	CHECK_FALSE(TransparencyDBufferRD::can_activate_dbuffer_decals(true, true, false, false, false, true));
+	CHECK_FALSE(TransparencyDBufferRD::can_activate_dbuffer_decals(true, true, false, false, true, false, false, true));
+	// Must NOT activate when emissive or non-default cull_mask decals are present.
+	CHECK_FALSE(TransparencyDBufferRD::can_activate_dbuffer_decals(true, true, false, true, false, false, false, true));
+	// Must NOT activate in multiview (falls back to inline clustered decals).
+	CHECK_FALSE(TransparencyDBufferRD::can_activate_dbuffer_decals(true, true, false, true, true, true, false, true));
 	// Must NOT activate for reflection probes or missing render buffer data.
-	CHECK_FALSE(TransparencyDBufferRD::can_activate_dbuffer_decals(true, true, false, true, true, true));
-	CHECK_FALSE(TransparencyDBufferRD::can_activate_dbuffer_decals(true, true, false, true, false, false));
+	CHECK_FALSE(TransparencyDBufferRD::can_activate_dbuffer_decals(true, true, false, true, true, false, true, true));
+	CHECK_FALSE(TransparencyDBufferRD::can_activate_dbuffer_decals(true, true, false, true, true, false, false, false));
 }
 
 #ifdef MODULE_GLSLANG_ENABLED
@@ -327,12 +416,13 @@ TEST_CASE("[TransparencyDBuffer] SPIR-V compilation of WBOIT, bilateral VFX, and
 			"#define MAX_LIGHTMAPS 8\n"
 			"#define MATERIAL_UNIFORM_SET 2\n";
 
-	const char *scene_variants[3] = {
+	const char *scene_variants[4] = {
 		"",
 		"#define MODE_WBOIT\n#define ALPHA_USED\n",
 		"#define MODE_WBOIT\n#define ALPHA_USED\n#define USE_MULTIVIEW\n",
+		"#define MODE_WBOIT\n#define ALPHA_USED\n#define PREMUL_ALPHA_USED\n#define USE_LIGHTMAP\n",
 	};
-	for (int i = 0; i < 3; i++) {
+	for (int i = 0; i < 4; i++) {
 		String src = scene_frag.replace("#VERSION_DEFINES", scene_base_defines + scene_variants[i]);
 		String err;
 		Vector<uint8_t> spv = compile_glslang_shader(
