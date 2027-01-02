@@ -464,6 +464,7 @@ void TransparencyDBufferRD::project_dbuffer_decals(RID p_depth_texture, RID p_cl
 	pc.decal_use_mipmaps = p_params.decal_use_mipmaps ? 1u : 0u;
 	pc.cluster_z_scale = p_params.cluster_z_scale;
 	pc.cluster_z_offset = p_params.cluster_z_offset;
+	pc.working_color_space = p_params.working_color_space;
 
 	RD::ComputeListID compute_list = rd->compute_list_begin();
 	rd->compute_list_bind_compute_pipeline(compute_list, dbuffer_decal_pipeline);

@@ -4,6 +4,8 @@
 
 #VERSION_DEFINES
 
+#include "../working_color_space_inc.glsl"
+
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 
 layout(set = 0, binding = 0) uniform sampler2D source_color;
@@ -26,11 +28,14 @@ layout(push_constant, std430) uniform Params {
 	float luminance_multiplier;
 	float auto_exposure_scale;
 	float upsample_weight;
+
+	uint working_color_space;
+	uint pad[3];
 }
 params;
 
-float karis_weight(vec3 color) {
-	float luma = dot(max(color, vec3(0.0)), vec3(0.2126, 0.7152, 0.0722));
+float karis_weight(vec3 color, vec3 luma_weights) {
+	float luma = dot(max(color, vec3(0.0)), luma_weights);
 	return 1.0 / (1.0 + luma);
 }
 
@@ -98,11 +103,12 @@ void main() {
 	group4 = cap_hdr_hue_preserving(group4 * scale, params.luminance_cap);
 
 	// Partial Karis luminance weighting w_i = 1 / (1 + luma(b_i)) to suppress single-pixel HDR fireflies.
-	float w0 = 0.5 * karis_weight(group0);
-	float w1 = 0.125 * karis_weight(group1);
-	float w2 = 0.125 * karis_weight(group2);
-	float w3 = 0.125 * karis_weight(group3);
-	float w4 = 0.125 * karis_weight(group4);
+	vec3 luma_weights = working_color_space_luminance_weights(params.working_color_space);
+	float w0 = 0.5 * karis_weight(group0, luma_weights);
+	float w1 = 0.125 * karis_weight(group1, luma_weights);
+	float w2 = 0.125 * karis_weight(group2, luma_weights);
+	float w3 = 0.125 * karis_weight(group3, luma_weights);
+	float w4 = 0.125 * karis_weight(group4, luma_weights);
 	float w_sum = max(w0 + w1 + w2 + w3 + w4, 1e-5);
 
 	vec3 result = (group0 * w0 + group1 * w1 + group2 * w2 + group3 * w3 + group4 * w4) / w_sum;

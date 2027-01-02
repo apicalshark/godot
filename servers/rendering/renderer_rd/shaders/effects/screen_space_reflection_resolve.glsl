@@ -4,6 +4,8 @@
 
 #VERSION_DEFINES
 
+#include "../working_color_space_inc.glsl"
+
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 
 layout(set = 0, binding = 0) uniform sampler2D source_depth;
@@ -16,7 +18,8 @@ layout(rgba16f, set = 0, binding = 6) uniform restrict writeonly image2D output_
 
 layout(push_constant, std430) uniform Params {
 	ivec2 screen_size;
-	ivec2 pad;
+	uint working_color_space;
+	int pad;
 }
 params;
 
@@ -36,8 +39,8 @@ void get_sample(float depth, vec3 normal, float roughness, ivec2 pixel_pos, out 
 	color = textureLod(source_color, uv, mip_level);
 
 	// Invert the tone mapping we applied in the main trace pass.
-	const vec3 rec709_luminance_weights = vec3(0.2126, 0.7152, 0.0722);
-	color.rgb /= 1.0 - dot(color.rgb, rec709_luminance_weights);
+	vec3 ssr_luminance_weights = working_color_space_luminance_weights(params.working_color_space);
+	color.rgb /= 1.0 - dot(color.rgb, ssr_luminance_weights);
 
 	const float DEPTH_FACTOR = 2048.0;
 	const float NORMAL_FACTOR = 32.0;

@@ -1,6 +1,8 @@
 #define FLAG_HORIZONTAL (1 << 0)
 #define FLAG_USE_ORTHOGONAL_PROJECTION (1 << 1)
 #define FLAG_GLOW_FIRST_PASS (1 << 2)
+#define FLAG_WORKING_COLOR_SPACE_SHIFT 3
+#define FLAG_WORKING_COLOR_SPACE_MASK 3U
 
 layout(push_constant, std430) uniform Blur {
 	vec2 dest_pixel_size; // 08 - 08

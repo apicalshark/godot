@@ -80,6 +80,8 @@ private:
 		TONEMAP_FLAG_USE_TPDF_DITHERING = (1 << 7),
 		TONEMAP_FLAG_USE_ICTCP_HIGHLIGHT_MAPPING = (1 << 8),
 		TONEMAP_FLAG_USE_KARIS_BLOOM = (1 << 9),
+		TONEMAP_FLAG_WORKING_COLOR_SPACE_REC2020 = (1 << 10),
+		TONEMAP_FLAG_WORKING_COLOR_SPACE_ACESCG = (1 << 11),
 	};
 
 	enum FlagsMobile {
@@ -108,7 +110,9 @@ private:
 		TONEMAP_MOBILE_FLAG_USE_TPDF_DITHERING = (1 << 19),
 		TONEMAP_MOBILE_FLAG_USE_ICTCP_HIGHLIGHT_MAPPING = (1 << 20),
 		TONEMAP_MOBILE_FLAG_USE_KARIS_BLOOM = (1 << 21),
-		TONEMAP_MOBILE_ADRENO_BUG = (1 << 22), // Needs to be last so we force the pipeline cache to specify specializations for all variants.
+		TONEMAP_MOBILE_FLAG_WORKING_COLOR_SPACE_REC2020 = (1 << 22),
+		TONEMAP_MOBILE_FLAG_WORKING_COLOR_SPACE_ACESCG = (1 << 23),
+		TONEMAP_MOBILE_ADRENO_BUG = (1 << 24), // Needs to be last so we force the pipeline cache to specify specializations for all variants.
 	};
 
 	enum FXAAMode {
@@ -285,6 +289,7 @@ public:
 		bool use_karis_bloom = false;
 		float karis_scatter = 0.05f;
 		uint32_t frame_index = 0;
+		RD::WorkingColorSpace working_color_space = RD::WORKING_COLOR_SPACE_REC709;
 	};
 
 	struct FXAASettings {

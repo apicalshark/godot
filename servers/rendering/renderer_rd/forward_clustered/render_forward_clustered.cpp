@@ -41,6 +41,7 @@
 #include "servers/rendering/rendering_device.h"
 #include "servers/rendering/rendering_server_default.h"
 #include "servers/rendering/storage/ltc_lut.gen.h"
+#include "servers/rendering/working_color_space.h"
 
 #include "modules/modules_enabled.gen.h" // For texture_streaming.
 
@@ -2367,7 +2368,7 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 					RendererRD::MaterialStorage::get_singleton()->material_set_param(sky.sky_scene_state.fog_material, "clear_color", Variant(clear_color));
 				}
 
-				clear_color = clear_color.srgb_to_linear();
+				clear_color = WorkingColorSpaceUtil::srgb_to_working_linear(clear_color);
 				clear_color.r *= bg_energy_multiplier;
 				clear_color.g *= bg_energy_multiplier;
 				clear_color.b *= bg_energy_multiplier;
@@ -2420,10 +2421,10 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 		}
 
 		if (bg_mode != RSE::ENV_BG_CLEAR_COLOR && bg_mode != RSE::ENV_BG_COLOR) {
-			clear_color = clear_color.srgb_to_linear();
+			clear_color = WorkingColorSpaceUtil::srgb_to_working_linear(clear_color);
 		}
 	} else {
-		clear_color = p_default_bg_color.srgb_to_linear();
+		clear_color = WorkingColorSpaceUtil::srgb_to_working_linear(p_default_bg_color);
 	}
 
 	// After this point clear_color has linear encoding.
@@ -2789,6 +2790,7 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 			db_params.decal_use_mipmaps = base_specialization.decal_use_mipmaps;
 			db_params.cluster_z_scale = p_render_data->cluster_z_scale;
 			db_params.cluster_z_offset = p_render_data->cluster_z_offset;
+			db_params.working_color_space = uint32_t(WorkingColorSpaceUtil::get_working_color_space());
 
 			for (uint32_t v = 0; v < rb->get_view_count(); v++) {
 				db_params.inv_projection = p_render_data->scene_data->get_view_projection(v).inverse();

@@ -355,6 +355,18 @@ TEST_CASE("[TransparencyDBuffer] Prepass-gated D-Buffer decal activation guardra
 	CHECK(TransparencyDBufferRD::can_dispatch_dbuffer_decals(true, true));
 	CHECK_FALSE(TransparencyDBufferRD::can_dispatch_dbuffer_decals(true, false));
 	CHECK_FALSE(TransparencyDBufferRD::can_dispatch_dbuffer_decals(false, true));
+
+	// D-Buffer decal push constant defaults to Rec.709 working primaries (0) and shader converts decal_atlas_srgb samples.
+	TransparencyDBufferRD::DBufferDecalParams default_params;
+	CHECK(default_params.working_color_space == 0u);
+	String db_shader_path = "servers/rendering/renderer_rd/shaders/forward_clustered/d_buffer_decal.glsl";
+	if (!FileAccess::exists(db_shader_path)) {
+		db_shader_path = String(__FILE__).get_base_dir().path_join("../../../servers/rendering/renderer_rd/shaders/forward_clustered/d_buffer_decal.glsl").simplify_path();
+	}
+	String db_shader_src = FileAccess::get_file_as_string(db_shader_path);
+	REQUIRE(!db_shader_src.is_empty());
+	CHECK(db_shader_src.contains("#include \"../working_color_space_inc.glsl\""));
+	CHECK(db_shader_src.contains("working_color_space_from_rec709(decal_albedo.rgb, params.working_color_space)"));
 }
 
 #ifdef MODULE_GLSLANG_ENABLED

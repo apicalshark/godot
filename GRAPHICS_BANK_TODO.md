@@ -11,6 +11,9 @@
 > | `RenderingDevice` (compute / indirect / 4.9 HW RT APIs) | Yes | Yes | None |
 > | `SSAO` / `SSIL` / `SSR` / `SSS` | Yes | No (`render_forward_mobile.cpp:906`) | No |
 > | Reverse-Z | Yes | Yes | No |
+> | `DecalData` 64 B + atlas-rect SSBO | Yes (RD, PR #34) | Yes (RD, PR #34) | No (legacy path) |
+> | GPU Hi-Z two-pass culling | Yes (opt-in, default off; PR #36) | No | No |
+> | `BC6H` / HL2 RNM lightmaps | Yes (bake RD `lightmapper_rd`; PR #37) | Decode RNM only | Decode RNM only |
 
 ---
 
@@ -33,7 +36,7 @@ flowchart LR
 
 ### 0.1 Fix built-in FXAA placement & subpixel constant — Done (PR #27, #1)
 - **Priority:** P0 | **Effort:** S | **Risk:** Low | **Depends on:** —
-- **Knowledge bank:** `atlas/post-process/morphological-and-temporal-aa.md`, `vault/derivations/post_process_aa.md#L9-L11`
+- **Knowledge bank:** `atlas/post-process/morphological-and-temporal-aa.md`, `vault/derivations/post_process_aa.md#L9-L17`
 - **Status:** Merged via PR #27 (`6ed015b1`), closes #1. Moved FXAA 3.11 to a dedicated shared post-tonemap sRGB pass (`servers/rendering/renderer_rd/shaders/effects/fxaa.glsl`) with `rendering/anti_aliasing/quality/fxaa_subpixel_quality` (default `0.35`).
 - **Tasks:**
   - [x] Move the `do_fxaa` call after tone mapping / perceptual sRGB-like luminance mapping in `tonemap.glsl`.
@@ -54,8 +57,8 @@ flowchart LR
 
 ### 0.3 Upgrade specular AA roughness limiter — Done (PR #30, #3)
 - **Priority:** P1 | **Effort:** S–M | **Risk:** Low | **Depends on:** —
-- **Knowledge bank:** `atlas/shading/specular-aa.md`, `atlas/shading/pbr-filtering.md`, `vault/derivations/toksvig-kaplanyan-specular-aa.md#L19-L23`
-- **Status:** Merged via PR #30 (`4bc7d636`), closes #3. Removed legacy `effects/roughness_limiter.{h,cpp,glsl}` and implemented inline Tokuyoshi & Kaplanyan (2019) squared linear GGX roughness (`alpha^2`) NDF filtering in Forward+ and Mobile (including vertex-normal `geo_normal` clearcoat filtering), `rendering/anti_aliasing/screen_space_roughness_limiter/mode` (Conservative Eq. 4 `2 * sigma^2` vs. Less Conservative Eq. 5 `1 * sigma^2`), per-material overrides (`disable_specular_aa`, `specular_aa_override`, `specular_aa_variance`, `specular_aa_threshold`, `SPECULAR_AA_VARIANCE`/`SPECULAR_AA_THRESHOLD`/`specular_aa_disabled`), and BC5 Toksvig mipmap baking controls (`roughness/strength`, `roughness/threshold`) in `ResourceImporterTexture` / `Image::generate_mipmap_roughness`.
+- **Knowledge bank:** `atlas/shading/specular-aa.md`, `atlas/shading/pbr-filtering.md`, `vault/derivations/pbr_perceptual_response.md#L66-L73`, `vault/derivations/toksvig-kaplanyan-specular-aa.md#L24-L32`
+- **Status:** Merged via PR #30 (`4bc7d636`), closes #3. Removed legacy `effects/roughness_limiter.{h,cpp,glsl}` and implemented inline Tokuyoshi & Kaplanyan (2019) squared linear GGX roughness (`alpha^2`) NDF filtering in Forward+ and Mobile (including vertex-normal `geo_normal` clearcoat filtering), `rendering/anti_aliasing/screen_space_roughness_limiter/mode` (Conservative Eq. 4 `2 * sigma^2` vs. Less Conservative Eq. 5 `1 * sigma^2`), per-material overrides (`disable_specular_aa`, `specular_aa_override`, `specular_aa_variance`, `specular_aa_threshold`, `SPECULAR_AA_VARIANCE`/`SPECULAR_AA_THRESHOLD`/`specular_aa_disabled`), and BC5 Toksvig mipmap baking controls (`roughness/strength`, `roughness/threshold`) in `ResourceImporterTexture` / `Image::generate_mipmap_roughness`. Bank branch `fix/gemini-audit-followup` superseded the old Kaplanyan-2016-attributed screen-space variance-clamping section (`σ²=max(‖∂n/∂x‖²,‖∂n/∂y‖²)`, `k_v`/`k_max` constants, fp16 `α_min=0.045` floor) in favor of Kaplanyan's slope-space filtering (toksvig §3) and the Tokuyoshi (2019) Eq. 4/5 form (pbr §2.3); PR #30 implements the Tokuyoshi form and does not depend on the dropped `0.045` floor (no such constant in the specular-AA shaders).
 - **Tasks:**
   - [x] Add a variance-driven additive clamping mode (screen-space normal derivatives using unit-disk projection, avoiding `1/h_z^3` grazing divergence).
   - [x] Add an editor import option to pre-bake normal-map variance into roughness mipmaps for static BC5 assets (BC5 destroys `||n_bar|| < 1`).
@@ -76,7 +79,7 @@ flowchart LR
 
 ### 0.5 Upgrade `tonemap.glsl` & core post-processing pipeline — Done (PR #31, #5)
 - **Priority:** P1 | **Effort:** M | **Risk:** Low–Medium | **Depends on:** 0.1
-- **Knowledge bank:** `atlas/post-process/post-processing-and-color.md`, `atlas/post-process/morphological-and-temporal-aa.md`, `vault/derivations/post_processing_and_color.md#L30-L71`
+- **Knowledge bank:** `atlas/post-process/post-processing-and-color.md`, `atlas/post-process/morphological-and-temporal-aa.md`, `vault/derivations/post_processing_and_color.md#L30-L71`, `vault/derivations/gt_hdr_pipeline.md#L5-L9`
 - **Status:** Merged via PR #31 (`e3b32573`), closes #5. Added `TONE_MAPPER_KHRONOS_PBR_NEUTRAL` and `TONE_MAPPER_GT_UCHIMURA`, 6-mip normalized Karis dual-filter bloom (`karis_bloom.glsl`), TPDF dithering (`tpdf_dither_inc.glsl`), three-pass McGuire (2012) tile-based motion blur (`motion_blur.cpp`, `motion_blur_{tile_max,neighbor_max,gather}.glsl` with shutter bias), `VIEWPORT_SCREEN_SPACE_AA_SMAA_S2X` / `SMAA_4X` (2-frame diagonal jitter, finite 2-frame velocity-weighted resolve, YCoCg 3×3 clamp, responsive AA mask, TAA mutual-exclusion guardrail, XR fallback), 5-reference photometric auto-exposure, `ICtCp` highlight display mapping (`tonemap_shared_inc.glsl`), and strictly post-AA chromatic aberration (`chromatic_aberration.glsl`).
 - **Tasks:**
   - [x] Add `KHRONOS_PBR_NEUTRAL` and `GT_UCHIMURA` to `Environment::ToneMapper` enum and `tonemap.glsl`.
@@ -92,7 +95,7 @@ flowchart LR
 
 ### 0.6 Add multiscattering diffuse BRDF modes (`CHAN`, `HAMMON`, `EON`) — Done (PR #33, #26)
 - **Priority:** P1 | **Effort:** S–M | **Risk:** Low | **Depends on:** —
-- **Knowledge bank:** `atlas/shading/pbr-filtering.md`, `vault/derivations/pbr_perceptual_response.md#L143-L167`
+- **Knowledge bank:** `atlas/shading/pbr-filtering.md`, `vault/derivations/pbr_perceptual_response.md#L143-L171`
 - **Status:** Merged via PR #33 (`05c79ff5`), closes #26. Added `DIFFUSE_CHAN` (`diffuse_chan`), `DIFFUSE_HAMMON` (`diffuse_hammon`), and `DIFFUSE_EON` (`diffuse_eon`) to `BaseMaterial3D::DiffuseMode`, `render_mode_defines` (Forward+, Mobile, and GLES3), `scene_forward_lights_inc.glsl`, and `drivers/gles3/shaders/scene.glsl` (with `SHADING_MODE_PER_VERTEX` fallback to `DIFFUSE_LAMBERT` and divide-by-zero/non-negativity guards across `D_GGX`/`V_GGX_anisotropic` and `LIGHT_BACKLIGHT_USED`). Hammon (2017) fast Smith–GGX visibility (`V_GGX`) was already present.
 - **Tasks:**
   - [x] Add `DIFFUSE_CHAN` (`diffuse_chan`), `DIFFUSE_HAMMON` (`diffuse_hammon`), and `DIFFUSE_EON` (`diffuse_eon`) to `BaseMaterial3D::DiffuseMode`, `render_mode_defines` (Forward+ and Mobile), and `scene_forward_lights_inc.glsl`.
@@ -107,53 +110,51 @@ flowchart LR
 
 ## Phase 1 — Moderate Engine Enhancements (Forward+ / Storage / Importers)
 
-### 1.1 Compact `DecalData` struct (240 B -> 64 B)
+### 1.1 Compact `DecalData` struct (240 B -> 64 B) — Done with audit blockers (PR #34, `0f7043e6`; follow-ups #41, #45)
 - **Priority:** P2 | **Effort:** M | **Risk:** Medium | **Depends on:** —
 - **Knowledge bank:** `atlas/pipeline/clustered-decals-and-autodiff.md`, `vault/algorithms/clustered_forward_decals.md#L3-L19`
-- **Current Godot state:**
-  - `servers/rendering/renderer_rd/shaders/decal_data_inc.glsl:1-17` defines `DecalData` at **240 B**.
+- **Status:** Merged via PR #34 (`0f7043e6`). `static_assert(sizeof(DecalData) == 64)` (`texture_storage.h:393`); quaternion + inverse extents + packed half fade/mix in `texture_storage.cpp:4388-4445`, atlas-rect SSBO (binding 21, `scene_forward_clustered_inc.glsl:329`) replacing per-decal UV rects. Wired in Forward+ and Mobile RD shaders; GLES3 keeps the legacy path. **No tests added by the PR** (`tests/scene/test_decal.cpp` is pre-existing getter/setter only).
 - **Tasks:**
-  - [ ] Pack orientation into a quaternion, compress extents/UV rect/modulation/fade into a 64 B cache-line-aligned struct (with CPU packing in `light_storage` / `decal_storage` and unpack in shader).
-  - [ ] Measure clustered decal bandwidth before/after with 256+ overlapping decals.
+  - [x] Pack orientation into a quaternion, compress extents/UV rect/modulation/fade into a 64 B struct (CPU packing in `texture_storage.cpp`, unpack in `decal_data_inc.glsl` / scene shaders).
+  - [ ] **Blocker (audit): fix mirrored-decal regression.** `texture_storage.cpp:4406-4408` flips all axes when `rot_det < 0` while `:4416-4418` stores signed inv extents, so reconstruction negates all local coords: U/V mirrored, upper/lower fade swapped, and shader `normal_sign` corrects Y only. Negative-scale parents were correct under the old `mat4` path.
+  - [ ] **Important (audit): shear discarded.** `orthonormalized()` + `get_scale()` (`texture_storage.cpp:4391,4400`, acknowledged in-code) distorts decals under rotated non-uniformly-scaled parents; tiny extents are also dropped by `is_zero_approx` (`:4395`).
+  - [ ] Measure clustered decal bandwidth before/after with 256+ overlapping decals (no benchmark in PR).
 - **Verification:**
-  - `sizeof(DecalData) == 64` (CPU `static_assert` and GLSL layout check).
-  - Identical visual projection and fade behavior on existing decal scenes.
+  - `sizeof(DecalData) == 64` (CPU `static_assert`) — done. GLSL layout is covered only implicitly by shader compilation.
+  - Identical visual projection and fade behavior on existing decal scenes — **not verified** for mirrored/sheared parents (see blockers above).
 
-### 1.2 Upgrade `ClusterBuilderRD` culling
+### 1.2 Upgrade `ClusterBuilderRD` culling — Done with gating caveats (PR #35, `a0394bbf`; follow-ups #42, #45)
 - **Priority:** P1 | **Effort:** M–L | **Risk:** Medium | **Depends on:** —
 - **Knowledge bank:** `atlas/visibility/clustered-forward-plus.md`, `vault/algorithms/clustered_forward_plus.md#L62-L66`
-- **Current Godot state:**
-  - `servers/rendering/renderer_rd/cluster_builder_rd.h:39-120`, `shaders/cluster_store.glsl:60-105`.
-  - Fixed 32×32 px tiles × 32 Z slices for lights/decals/probes (`render_forward_clustered.cpp:160-167`).
-  - Bounding-sphere clustering floods neighboring clusters for narrow spotlights (`bounding-sphere-spotlight-clustering`).
+- **Status:** Merged via PR #35 (`a0394bbf`). Culling moved to compute mark → compact → indirect-cull (`cluster_builder_rd.cpp:638-782`, `cluster_mark.glsl` / `cluster_compact.glsl` / `cluster_cull.glsl` / `cluster_math_inc.glsl`; legacy `cluster_render.glsl` / `cluster_store.glsl` deleted): analytic spot cone-vs-AABB/sphere sector test, analytic OBB-vs-AABB (3+3 face axes only — conservative, no edge–edge SAT crosses), 1D Drobot Z-bins (packed min/max light id per type × Z slice), sparse occupied-cluster compaction (`MODE_SPARSE`), and 54-bin normal-cone culling (cone cap 1.55 rad, `cluster_math_inc.glsl:56-185`). Forward+ only (`ClusterBuilderRD` unused by Mobile).
 - **Tasks:**
-  - [ ] Replace naive spotlight sphere culling with cone-sphere / conservative proxy rasterization.
-  - [ ] Add Drobot Z-binning to reduce per-pixel light-list iteration.
-  - [ ] Add sparse occupied-cluster compaction (skip empty clusters using depth bounds).
-  - [ ] Add 54-bin normal-cone culling for directional/backface rejection.
+  - [x] Replace naive spotlight sphere culling with cone-sphere / conservative proxy rasterization (analytic cone-sector vs AABB test).
+  - [x] Add Drobot Z-binning to reduce per-pixel light-list iteration (1D bins uploaded in cull state).
+  - [x] Add sparse occupied-cluster compaction (skip empty clusters using depth bounds).
+  - [ ] Add 54-bin normal-cone culling for directional/backface rejection — implemented, but **heavily gated**: cones run only in `MODE_SPARSE`, requiring full depth prepass + normal-roughness texture + no decals + no cone-incompatible material scene-wide (`render_forward_clustered.cpp:2575-2584`); a single decal/RIM/toon/custom-light material disables cones frame-wide. Transparent/fog/multiview/reflection-probe always take the unfiltered path (`:2589`).
+  - [ ] **Important (audit, PR #35×#36 interaction):** enabling the partial Tier-0 prepass silently disables sparse/depth cluster filtering entirely (`render_forward_clustered.cpp:2575`, `!use_partial_depth_prepass`).
 - **Verification:**
-  - GPU timestamp delta on light-dense scenes (100+ spot/omni lights) at 1080p/1440p/4K.
-  - Zero missing light contributions at frustum edges and near-plane boundaries.
+  - GPU timestamp delta on light-dense scenes (100+ spot/omni lights) at 1080p/1440p/4K — **not measured** (no benchmark in PR).
+  - Zero missing light contributions at frustum edges and near-plane boundaries — covered only by CPU analytic tests (`test_cluster_builder.cpp`: 10k-sample cone Monte Carlo, spot/OBB cases) plus SPIR-V compile checks; production-dead C++ mirrors of the shader math are what the tests exercise, and there is no GPU dispatch test. No test binary was run for this audit.
 
-### 1.3 GPU Two-Pass Hi-Z occlusion culling & 4-tier basepass ordering
+### 1.3 GPU Two-Pass Hi-Z occlusion culling & 4-tier basepass ordering — Done with caveats (PR #36, `c789d580`; follow-ups #43, #45; depends on 1.2, satisfied)
 - **Priority:** P1 | **Effort:** L | **Risk:** Medium–High | **Depends on:** 1.2
 - **Knowledge bank:** `atlas/visibility/occlusion-culling.md`, `atlas/pipeline/frame-optimization-methodology.md`, `vault/algorithms/gpu_optimization_methodology.md#L89-L139`
-- **Current Godot state:**
-  - Core occlusion culling is CPU Embree 4 (`renderer_scene_occlusion_cull.h:40-45`, `modules/raycast/SCsub:13-14`).
-  - Existing Hi-Z pyramid (`effects/ss_effects.h:38`) is used only by SSR.
-  - Depth prepass is forced for SSAO/SSR/SSCS/SSIL/stencil (`render_forward_clustered.cpp:2207-2230,2325,5279`); velocity is deferred to basepass (`COLOR_PASS_FLAG_MOTION_VECTORS`).
+- **Status:** Merged via PR #36 (`c789d580`). New `hiz_culling_rd.{cpp,h}` + `hiz_downsample.glsl` / `hiz_cull.glsl` (Reverse-Z min-reduction pyramid), two-pass indirect culling (Pass 1 tests last-frame-visible instances against the prior-frame pyramid/VP; Pass 2 rebuilds Hi-Z from Pass 1 depth and retests culled AABBs, `hiz_cull.glsl:152-188`), camera-cut history invalidation (`hiz_culling_rd.cpp:535-591`), and a 4-tier basepass classifier/sorter (near alpha-test → small opaque → far alpha-test → prepassed `EQUAL` Tier 0). **Opt-in, off by default:** `rendering/occlusion_culling/gpu_hiz_culling/enable=false` (`project_settings.cpp:1853`), Forward+ only, opaque list only (transparent/alpha/motion bypass Hi-Z). CPU Embree culling is unchanged when disabled.
 - **Tasks:**
-  - [ ] Build a reusable per-frame Hi-Z pyramid from the prior frame's depth buffer.
-  - [ ] Implement Two-Pass GPU Hi-Z culling: Phase 1 draws last-frame visible instances → rebuild Hi-Z → Phase 2 tests culled AABBs and draws newly visible instances via `draw_list_draw_indirect`.
-  - [ ] Reorder basepass into 4 tiers: near alpha-test (depth-write ON) → small opaque → far alpha-test → prepassed `EQUAL`.
-  - [ ] Keep velocity output in basepass (never in vertex-only depth prepass; ~28.5% prepass saving).
+  - [x] Build a reusable per-frame Hi-Z pyramid (min-reduced Reverse-Z downsample; Pass 2 rebuilds from Pass 1 depth).
+  - [x] Implement Two-Pass GPU Hi-Z culling: Phase 1 (prior-frame VP/AABB) → rebuild Hi-Z → Phase 2 retests culled AABBs and draws newly visible instances via indirect buffers.
+  - [x] Reorder basepass into 4 tiers: near alpha-test (depth-write ON) → small opaque → far alpha-test → prepassed `EQUAL` — **conditional**: classification/sort run only under `allow_partial_depth_prepass` (`render_forward_clustered.cpp:2093`); the gate at `:2081` collapses tiers whenever SSAO/SSR/SSIL/SSCS/VoxelGI/SDFGI/stencil/normal-texture is used.
+  - [ ] Keep velocity output in basepass (never in vertex-only depth prepass; ~28.5% prepass saving) — **Blocker (audit): claim is false when `using_motion_pass`:** `render_forward_clustered.cpp:2633` strips `COLOR_PASS_FLAG_MOTION_VECTORS` from the opaque pass and velocity is written in a separate direct-draw `RENDER_LIST_MOTION` pass after the basepass (`:2716-2744`) for all motion elements including Hi-Z-culled ones; correctness then relies on the depth test, not Hi-Z.
+  - [ ] Lift tier-collapse gates and the first-frame/camera-cut Pass-2 skip (`render_forward_clustered.cpp:2437`) so tiers/Hi-Z do not silently no-op in common configurations; also drop the double pyramid build in the no-prepass path (rebuild at `:2678`, again at finalize `:2754`).
 - **Verification:**
-  - Zero popping artifacts on fast camera turns / teleportation (reset history on cut).
-  - GPU occlusion + basepass timings beat CPU Embree on high-instance scenes.
+  - Zero popping artifacts on fast camera turns / teleportation (reset history on cut) — history invalidation is implemented and CPU-tested (`test_hiz_culling.cpp`: mipmap count, odd-size 2×2 downsample, two-pass disocclusion, camera-cut, tier classification, SPIR-V compiles); **no popping, GPU indirect-draw, motion-pass, or end-to-end tier test**, and no test binary was run for this audit.
+  - GPU occlusion + basepass timings beat CPU Embree on high-instance scenes — **not measured**.
 
 ### 1.4 Core transparency (OIT) & D-Buffer decal options
 - **Priority:** P2 | **Effort:** M–L | **Risk:** Medium | **Depends on:** 1.3
 - **Knowledge bank:** `atlas/visibility/transparency-and-foliage.md`
+- **Status:** Open PR #39 (unaudited stitch branch, not merged into `custom` HEAD `6225409aed`) implements this section; checkboxes stay open pending audit (same precedent as §1.1–1.3/§1.5).
 - **Current Godot state:**
   - Supports `alpha_to_coverage` / `alpha_to_coverage_and_one` (`shader_types.cpp:201,259-260`) and clustered decals (no D-Buffer penalty).
   - Zero WBOIT / MBOIT / PPLL / k-buffer support.
@@ -164,24 +165,26 @@ flowchart LR
 - **Verification:**
   - No silent fragment drops (avoid unbounded PPLL pools) and stable sorting on dense overlapping foliage/VFX.
 
-### 1.5 Lightmap baking & GI decode upgrades
+### 1.5 Lightmap baking & GI decode upgrades — Partial (PR #37, `a1b375f9`; follow-ups #44, #46)
 - **Priority:** P2 | **Effort:** M | **Risk:** Medium | **Depends on:** —
 - **Knowledge bank:** `atlas/lighting/baked-lighting.md`, `atlas/lighting/global-illumination.md`, `atlas/lighting/cryengine-vendor-agnostic-rt.md`, `vault/derivations/baked_lighting_and_lightmaps.md#L3-L130`
-- **Current Godot state:**
-  - `LightmapGI` stores directional/packed lightmaps, Delaunay tetrahedral probes + BSP (`scene/3d/lightmap_gi.cpp:221-257`), dynamic directional shadowmask (`modules/lightmapper_rd/lightmapper_rd.cpp:911-950,1182-1194,1378-1396`), `FORMAT_RGBAH`/`FORMAT_RGBA8` (`:419,872,911`).
-  - No HL2 RNM, Ambient Dice, or built-in `BC6H` lightmap export.
-  - No clean plugin hook to replace core diffuse/specular GI terms without double-lighting.
+- **Status:** Merged via PR #37 (`a1b375f9`). Genuine: `>= 4 px` UV2 chart gutters scaled by supersampling/denoiser range (`lightmapper_rd.cpp:345-377`); BC6H (`FORMAT_BPTC_RGBFU`) direct encode + `.dds` save (`lightmapper_rd.cpp:2462-2469`, `lightmap_gi.cpp:938-939`) with layered-texture vertical-slice import; HL2 RNM bake (`lm_compute.glsl:109-135,986-994`) and decode in Forward Clustered, Mobile, and GLES3 (`scene.glsl:2897-2924`); RD `VoxelGI` GPU RID getters (octree/data/SDF); `CompositorEffect` `suppress_builtin_gi` / `COMPOSITOR_EFFECT_FLAG_SUPPRESS_BUILTIN_GI`. Caveats: BC6H detection keys on "any compressed" rather than `FORMAT_BPTC_RGBFU` (`lightmap_gi.cpp:877`) with a silent EXR fallback when the encoder is unavailable (`lightmapper_rd.cpp:2463-2465`).
 - **Tasks:**
-  - [ ] Add `BC6H` HDR lightmap export in `lightmapper_rd.cpp` enforcing `>= 4 px` UV2 chart gutters (`unpadded-uv2-bc6h-lightmap`).
-  - [ ] Add optional HL2 RNM / Ambient Dice directional lightmap encoding and decode in `shaders/scene_forward_gi_inc.glsl`.
-  - [ ] Expose read/extension handles for internal `VoxelGI` octree (`environment/gi.h:158-240`) so plugins can add per-voxel triangle refs.
-  - [ ] Add a `CompositorEffect` / environment flag to suppress built-in diffuse/specular GI output when a plugin supplies its own GI (eliminates double-lighting).
+  - [x] Add `BC6H` HDR lightmap export in `lightmapper_rd.cpp` enforcing `>= 4 px` UV2 chart gutters (`unpadded-uv2-bc6h-lightmap`).
+  - [x] Add optional HL2 RNM directional lightmap encoding and decode in `scene_forward_gi_inc.glsl` (+ Mobile/GLES3 decode).
+  - [ ] Add **true** Ambient Dice encoding/decode — enum/API exposed (`DIRECTIONAL_BASIS_AMBIENT_DICE`) but bake warns and falls back to HL2 RNM (`lightmapper_rd.cpp:1111-1114`, remap `lightmap_gi.cpp:1581-1585`; shaders likewise alias Dice to the 3-slice RNM path).
+  - [x] Expose read handles for internal `VoxelGI` octree/data/SDF buffers via `RenderingServer` RID getters (RD; ClassDB-bound).
+  - [ ] Let plugins add per-voxel triangle refs (write path) — **not implemented**; GLES3 RID getters are stubs returning `RID()` (`drivers/gles3/environment/gi.cpp:78-90`).
+  - [x] Add a `CompositorEffect` flag to suppress built-in diffuse/specular GI output when a plugin supplies its own GI (eliminates double-lighting) — Forward Clustered only (`render_forward_clustered.cpp:1870,1904,2022`).
+  - [ ] Extend `SUPPRESS_BUILTIN_GI` to Mobile/GLES3 (currently clustered-only, no-op elsewhere).
+  - [ ] Evaluate mesh distance-field ambient occlusion (DFAO) for dynamic sky occlusion as a VoxelGI/SDFGI complement (`vault/derivations/distance_field_ambient_occlusion.md#L1-L13`, Wright 2015): FP16 mesh SDF atlas + camera-centered clipmaps, 9-cone visibility/bent-normal reconstruction; note thin-feature and moving-geometry update limits (evaluation tracked in #46).
 - **Verification:**
-  - Zero seam bleeding on `BC6H` lightmaps and zero double-lit diffuse on GI override tests.
+  - Zero seam bleeding on `BC6H` lightmaps and zero double-lit diffuse on GI override tests — **not verified end-to-end**: `tests/scene/test_lightmap_gi.cpp` covers enum round-trip, a CPU re-implementation of RNM math (not the shader), BC6H `Image` round-trip, and invalid-RID getters only; no bake/padding integration or visual seam/double-light test. No test binary was run for this audit.
 
 ### 1.6 Working color space upgrade (BT.2020 / ACEScg)
 - **Priority:** P2 | **Effort:** M | **Risk:** Medium | **Depends on:** 0.5
 - **Knowledge bank:** `atlas/shading/pbr-filtering.md`
+- **Status:** Open PR #38 (unaudited stitch branch, not merged into `custom` HEAD `6225409aed`) implements this section; checkboxes stay open pending audit.
 - **Current Godot state:**
   - Shading and `tonemap.glsl` operate in linear sRGB / Rec.709 primaries.
 - **Tasks:**
@@ -193,6 +196,7 @@ flowchart LR
 ### 1.7 Separate diffuse-only SSSS RT / Kulla-Conty `f_ms` / Checkerboard upscaler hooks
 - **Priority:** P2 | **Effort:** M | **Risk:** Low–Medium | **Depends on:** —
 - **Knowledge bank:** `atlas/shading/character-shading-and-perceptual-realism.md`, `atlas/shading/multiple-scattering-microfacet.md`, `atlas/post-process/upsampling-and-reconstruction.md`
+- **Status:** Open PR #40 (unaudited stitch branch, not merged into `custom` HEAD `6225409aed`) implements this section; checkboxes stay open pending audit.
 - **Current Godot state:**
   - SSSS compute pass (`shaders/effects/subsurface_scattering.glsl:9-80`) runs on combined buffers; no separate diffuse-only RT.
   - `integrate_dfg.glsl:97-101` + `scene_forward_clustered_inc.glsl:508-516` uses Turquin split-sum energy compensation, not Kulla-Conty reciprocal `f_ms`.
@@ -203,6 +207,18 @@ flowchart LR
   - [ ] Add optional 2×2 Q-buffer checkerboard mode and plugin hook in `spatial_upscaler.h`.
 - **Verification:**
   - Skin specular remains crisp under SSSS; white-furnace rough metal energy stays ~1.0.
+
+### 1.8 Slope-space detail-normal blending in built-in `BaseMaterial3D` (#51)
+- **Priority:** P2 | **Effort:** S | **Risk:** Low | **Depends on:** —
+- **Knowledge bank:** `atlas/shading/tangent-space-and-normal-blending.md`, `vault/derivations/tangent_space_and_normal_blending.md#L15-L28`
+- **Current Godot state:**
+  - Built-in detail-normal blending linearly mixes unit normals (`scene/resources/material.cpp:2091-2092`: `NORMAL_MAP = mix(NORMAL_MAP, detail_norm, detail_mask_tex.r)`), which attenuates bump amplitude whenever one layer is flat `(0,0,1)`.
+  - Slope-space `(x/z, y/z, 1)` blending is currently only available to custom-shader authors (Plugin matrix, L367), not built-in materials.
+- **Tasks:**
+  - [ ] Replace linear `mix()` detail/base normal blending in `material.cpp` codegen with slope-space blending (division-free additive form `f_add` where applicable), preserving exact flat-layer identity and negative-weight bump inversion.
+  - [ ] Keep tangent handedness `sigma` out of the slope blend (reconstruct `b = sigma * (n x t)` as today); do not use `normalize(lerp(n1, n2, t))` for additive detail layering.
+- **Verification:**
+  - Flat `(0,0,1)` detail layer leaves base-map slopes bit-identical; two non-flat layers blend without the amplitude shrinkage of linear mixing.
 
 ---
 
@@ -311,6 +327,7 @@ flowchart LR
   - [ ] Maintain a single per-frame TLAS in `RendererSceneCull` / `RendererSceneRenderRD` with bindless material/geometry metadata buffers.
   - [ ] Expose TLAS handle via `RenderSceneBuffersRD` / `RenderDataRD` so `CompositorEffect` plugins (ReSTIR GI, SHaRC, DDGI, HWRT shadows/reflections) can trace the live scene without duplicating geometry.
   - [ ] Enforce integer-ULP `offset_ray` along geometric normal (`wavefront-ray-offset` vs `fixed-world-space-ray-epsilon`).
+  - [ ] Add Hanika geometric shadow-terminator origin offset (`Δk` barycentric offset with `min(0, ·)` clamp, coarse tessellation) plus Wald far-field intersection origin shift as a shared RT helper, paired with microfacet shadowing falloff for normal-mapped bump terminators (`vault/algorithms/rt_precision_cones_and_reservoirs.md#L3-L14`) — distinct from `offset_ray` above; raster fragment shaders lack receiver barycentrics, so this lives in the RT path/plugins, not `shadow_normal_bias` (tracked in #21).
   - [ ] Provide merged-SDF fallback path for kitbashed overlapping meshes (`hwrt-kitbashed-overlapping-meshes`).
 - **Verification:**
   - Dynamic/static TLAS updates stay under budget with zero validation hazards; custom RT `CompositorEffect` traces live scene meshes.
@@ -365,12 +382,12 @@ flowchart LR
 | :--- | :--- | :--- | :--- |
 | **Material BRDFs** | Automotive car paint (Beer-Lambert, Belcour 2/3-lobe, orange peel, flakes/glints), dual-lobe skin, Chiang `R/TT/TRT/TRRT+` hair BCSDF, Snell eye, KSK diffuse, Chan (2018) / Hammon (2017) / EON (2025) diffuse (per-material override), Charlie sheen, Ashikhmin velvet, thin-film iridescence (`<= 1 um`), exact Fresnel/TIR/BTDF, slope-space `(x/z, y/z, 1)` detail normals, wet porosity/puddles/ripples/streaks | `SHADER_SPATIAL` (`fragment` / `light`) | Per-material shader override |
 | **Sky / Fog / Math** | Analytic solar disk, volumetric clouds, local fog volumes, Monte Carlo / MIS / QMC helpers, tight cutouts, ordered-dither LODs, oblique near-plane / frustum-extraction math | `SHADER_SKY` / `SHADER_FOG` / GDScript / C# | Standard scene resources |
-| **Asset Pipeline** | Coverage-preserving alpha-mip generator (premultiply/dilate RGB), Texture Sets packer | EditorImportPlugin | Offline import |
+| **Asset Pipeline** | Texture Sets packer (coverage-preserving alpha-mip generation is already core, opt-in: `mipmaps/preserve_alpha_test_coverage` at `resource_importer_texture.cpp:283`, default off, via `Image::generate_mipmaps` `core/io/image.cpp:2269-2299`) | EditorImportPlugin | Offline import |
 | **Adaptive Control** | Closed-loop DRS hysteresis (`Viewport.scaling_3d_scale`), VR 3-rule quality ladder (1.4× cap), amortized 1–2 face/frame cubemap scheduler, geometry clipmaps, headlight volumetric cones | GDScript / C# Addon | Runtime node/controller |
 | **Atmosphere / AO** | Hillaire (2020) `256×64` / `32×32` / `192×108` / `32³` LUTs; custom GTAO | `GDExtension` + `CompositorEffect` | `POST_SKY` / `PRE_TRANSPARENT` / `PRE_OPAQUE` (`needs_normal_roughness`) |
 | **Post-Process** | Post-tonemap FXAA, compute SMAA T2x, tile motion blur, Karis dual-filter bloom, standalone CAS/RCAS, post-AA CA, TPDF dither | `GDExtension` + `CompositorEffect` | `POST_TRANSPARENT` (`access_resolved_color`, `needs_motion_vectors`) |
 | **Reflections / VFX** | Stochastic GGX SSSR + PCC override; standalone WBOIT / half-res bilateral VFX; custom 64 B clustered decals | `GDExtension` + `CompositorEffect` | `POST_OPAQUE` / `PRE_TRANSPARENT` (`needs_normal_roughness`, `needs_separate_specular`) |
-| **Compute / SWRT** | Onesweep radix sort (2 MB ring); standalone TVB 2.0 compute rasterizer / 2-pass HZB (note Metal 64-bit LDS atomic gap); 3D DDA / SVO / SVDAG / `BVH8` SWRT; 2D/screen-space Radiance Cascades (with bilinear start-point fix) | `GDExtension` + `RenderingDevice` | Compute queues + `compute_list_dispatch_indirect` |
+| **Compute / SWRT** | Onesweep radix sort (2 MB ring); standalone TVB 2.0 compute rasterizer / 2-pass HZB (note Metal 64-bit LDS atomic gap); 3D DDA / SVO / SVDAG / `BVH8` SWRT; 2D/screen-space Radiance Cascades (with bilinear start-point fix); SVOGI voxel-cone GI as non-RT dynamic-GI plugin (bank replaces leaky LPV/SH-flux with SVOGI, `vault/algorithms/cryengine_svogi_and_ssdo.md#L15-L52`; depends on §1.5 GI-suppression hooks; evaluation tracked in #52) | `GDExtension` + `RenderingDevice` | Compute queues + `compute_list_dispatch_indirect` |
 | **Standalone HWRT** | Wavefront GPU path tracer, Guo 2018 random-walk BSDF, Heitz/Dupuy VNDF, hero-wavelength spectral (`C=4`), experimental ReSTIR GI / SHaRC / ReGIR / ray cones | `GDExtension` + `RenderingDevice` RT | 4.9 `blas_*` / `tlas_*` / `raytracing_list_*` / `trace_rays` (plugin owns scene sync until **3.1** lands) |
 
 ---
@@ -379,12 +396,12 @@ flowchart LR
 
 | Subsystem | Incompatible Pair | Rule / Mitigation | Primary Key |
 | :--- | :--- | :--- | :--- |
-| **AA / Post** | `morphological-and-temporal-aa` vs `hdr-pre-tonemap-fxaa` | **Resolved in PR #27 (`fxaa.glsl` post-tonemap sRGB pass).** Keep FXAA post-tonemap. | `Lottes2009` |
+| **AA / Post** | `morphological-and-temporal-aa` vs `hdr-pre-tonemap-fxaa` | **Resolved in PR #27 (`fxaa.glsl` post-tonemap sRGB pass).** Keep FXAA post-tonemap. | `Lottes2011` |
 | **AA / Post** | `morphological-and-temporal-aa` vs `unbounded-history-taa` | **Resolved in PR #31 (finite 2-frame SMAA S2x/4x resolve + TAA mutual-exclusion guardrail).** Do not stack SMAA T2x/4x on infinite-history EMA TAA. | `Jimenez2012` |
 | **AA / Post** | `upsampling-and-reconstruction` vs `stacked-sharpening-passes` | Do not stack custom CAS/RCAS on top of FSR 1/2 RCAS. | `AMDFidelityFXCAS` |
 | **AA / Post** | `post-processing-and-color` vs `pre-aa-chromatic-aberration` | **Resolved in PR #31 (`chromatic_aberration.glsl` post-AA pass).** Run CA strictly post-AA. | `Jimenez2014` |
 | **AA / Post** | `post-processing-and-color` vs `raw-additive-bloom` | **Resolved in PR #31 (`karis_bloom.glsl` optional energy-normalized dual-filter bloom).** Use energy-normalized dual-filter bloom. | `Jimenez2014` |
-| **AA / Post** | `stochastic-dither-alpha` vs `native-edge-sharpness-zero-taa` | Dithered foliage requires TAA/FSR2 enabled. | `Karis2014` |
+| **AA / Post** | `stochastic-dither-alpha` vs `native-edge-sharpness-zero-taa` | Stochastic alpha-test introduces screen-space stipple noise; temporal accumulation can itself introduce motion smear — validate dithered foliage against the reconstruction filter (bank `fix/gemini-audit-followup` re-keyed Karis2014 → Yang2020). | `Yang2020` |
 | **AA / Post** | `zero-taa-pipeline` vs `undersampled-stochastic-ssr` | Stochastic SSR requires temporal accumulation. | `Kaplanyan2016` |
 | **Shading** | `specular-aa-ndf-filtering` vs `global-roughness-clamping` | **Resolved in PR #30 (Tokuyoshi Eq. 4/5 inline `alpha^2` filtering).** Use variance-driven additive clamping, not global clamp. | `Kaplanyan2016` |
 | **Shading** | `specular-aa-ndf-filtering` vs `bc5-normal-compression-with-unnormalized-toksvig` | **Resolved in PR #30 (`roughness/strength` + `roughness/threshold` pre-bake in `ResourceImporterTexture`).** Pre-bake variance into roughness mipmaps for static BC5 assets. | `Olano2010` |
@@ -399,13 +416,13 @@ flowchart LR
 | **Lighting / GI** | `naive-bilinear-rc-thin-occluders` vs `radiance-cascades-gi` | Apply bilinear start-point fix across thin walls. | `Osborne2024` |
 | **Lighting / GI** | `unculled-fullscreen-swrt` vs `swrt-compute-dispatch` | Tile-classify and indirect-dispatch to skip sky/matte pixels. | `Aila2009` |
 | **Lighting / GI** | `wavefront-ray-offset` vs `fixed-world-space-ray-epsilon` | Use integer-ULP `offset_ray` along geometric normal. | `Wachter2019` |
-| **Lighting / GI** | `unpadded-uv2-bc6h-lightmap` vs `bc6h-4x4-block-compression` | Enforce UV2 chart gutters `>= 4 px`. | `KhronosDataFormat14` |
+| **Lighting / GI** | `unpadded-uv2-bc6h-lightmap` vs `bc6h-4x4-block-compression` | **Resolved in PR #37 (`lightmapper_rd.cpp:345-377`, `>= 4 px` gutters scaled by supersampling).** Keep gutters for BC6H export. | `KhronosDataFormat14` |
 | **Lighting / GI** | `rgbm-hardware-bilinear` vs `hdr-lightmap-filtering` | Avoid HW bilinear filtering on nonlinear `RGBM`. | `KhronosDataFormat14` |
 | **Lighting / GI** | `ign-volumetric-fog-jitter` vs `conservative-aa-pipeline` | Use spatio-temporal blue noise instead of raw IGN. | `Hillaire2015` |
 | **Lighting / GI** | `baked-solar-disk-in-sky-lut` vs `sky-view-lut-192x108` | Render solar disk analytically outside sky-view LUT. | `Hillaire2020` |
 | **Lighting / GI** | `naive-high-res-froxel-grid` vs `60fps-console-budget` | Stay near `160×90×64` (14.7 MB) rather than `240×135×128+`. | `Hillaire2015` |
-| **Visibility** | `clustered-forward-plus` vs `bounding-sphere-spotlight-clustering` | Use cone-sphere / conservative proxy rasterization. | `Drobot2017` |
-| **Visibility** | `depth-prepass-velocity-output` vs `vertex-only-depth-prepass` | Keep velocity output in basepass (~28.5% faster prepass). | `Vulkan13Spec` |
+| **Visibility** | `clustered-forward-plus` vs `bounding-sphere-spotlight-clustering` | **Resolved in PR #35 (analytic spot cone-sector culling + 54-bin normal cones in compute).** Caveat: cones/sparse filtering are scene-wide gated (full prepass + normal-roughness, no decals/incompatible materials, disabled by partial Tier-0 prepass) — see §1.2. | `Drobot2017` |
+| **Visibility** | `depth-prepass-velocity-output` vs `vertex-only-depth-prepass` | Keep velocity out of the vertex-only depth prepass. **Audit caveat (PR #36):** when `using_motion_pass`, velocity is stripped from the opaque basepass and written in a separate `RENDER_LIST_MOTION` pass (`render_forward_clustered.cpp:2633,2716-2744`) — not "in basepass"; see §1.3 blocker. | `Vulkan13Spec` |
 | **Visibility** | `alpha-test-dual-prepass` vs `basepass-first-alpha-tested-foliage` | Prefer basepass-first with depth-write ON (>=13% faster). | `Vulkan13Spec` |
 | **Visibility** | `vsm-pcf-filtering` vs `single-pixel-page-marking` | Dilate page marking by PCF/PCSS filter radius. | `Fernando2005` |
 | **Visibility** | `uncached-vsm-wpo-foliage` vs `virtual-shadow-map-caching` | Separate/throttle WPO invalidation of 128×128 VSM pages. | `Karis2021` |
