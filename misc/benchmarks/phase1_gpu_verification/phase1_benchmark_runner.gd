@@ -110,7 +110,8 @@ func _reset_scene() -> void:
 func _set_resolution(res_name: String) -> Vector2i:
 	var sz: Vector2i = RESOLUTIONS.get(res_name, Vector2i(1920, 1080))
 	get_viewport().size = sz
-	DisplayServer.window_set_size(sz)
+	if DisplayServer.get_name() != "headless":
+		DisplayServer.window_set_size(sz)
 	return sz
 
 
