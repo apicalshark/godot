@@ -1814,9 +1814,12 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 	bool ce_needs_motion_vectors = _compositor_effects_has_flag(p_render_data, RSE::COMPOSITOR_EFFECT_FLAG_NEEDS_MOTION_VECTORS);
 	bool ce_needs_normal_roughness = _compositor_effects_has_flag(p_render_data, RSE::COMPOSITOR_EFFECT_FLAG_NEEDS_ROUGHNESS);
 	bool ce_needs_separate_specular = _compositor_effects_has_flag(p_render_data, RSE::COMPOSITOR_EFFECT_FLAG_NEEDS_SEPARATE_SPECULAR);
+	bool ce_suppress_builtin_gi = !is_reflection_probe && _compositor_effects_has_flag(p_render_data, RSE::COMPOSITOR_EFFECT_FLAG_SUPPRESS_BUILTIN_GI, RSE::COMPOSITOR_EFFECT_CALLBACK_TYPE_ANY);
 
 	// sdfgi first
-	_update_sdfgi(p_render_data);
+	if (!ce_suppress_builtin_gi) {
+		_update_sdfgi(p_render_data);
+	}
 
 	// assign render indices to voxel_gi_instances
 	for (uint32_t i = 0; i < (uint32_t)p_render_data->voxel_gi_instances->size(); i++) {
@@ -1836,7 +1839,7 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 
 		p_render_data->voxel_gi_count = 0;
 
-		if (rb->has_custom_data(RB_SCOPE_SDFGI)) {
+		if (!ce_suppress_builtin_gi && rb->has_custom_data(RB_SCOPE_SDFGI)) {
 			Ref<RendererRD::GI::SDFGI> sdfgi = rb->get_custom_data(RB_SCOPE_SDFGI);
 			if (sdfgi.is_valid()) {
 				sdfgi->update_cascades();
@@ -1845,7 +1848,9 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 			}
 		}
 
-		gi.setup_voxel_gi_instances(p_render_data, p_render_data->render_buffers, p_render_data->scene_data->cam_transform, *p_render_data->voxel_gi_instances, p_render_data->voxel_gi_count);
+		if (!ce_suppress_builtin_gi) {
+			gi.setup_voxel_gi_instances(p_render_data, p_render_data->render_buffers, p_render_data->scene_data->cam_transform, *p_render_data->voxel_gi_instances, p_render_data->voxel_gi_count);
+		}
 	} else {
 		ERR_PRINT("No render buffer nor reflection atlas, bug"); // Should never happen!
 		current_cluster_builder = nullptr;
@@ -1960,8 +1965,6 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 			// Indicate pipelines for motion vectors are required.
 			global_pipeline_data_required.use_motion_vectors = true;
 		}
-
-		bool ce_suppress_builtin_gi = _compositor_effects_has_flag(p_render_data, RSE::COMPOSITOR_EFFECT_FLAG_SUPPRESS_BUILTIN_GI, RSE::COMPOSITOR_EFFECT_CALLBACK_TYPE_ANY);
 
 		if (!ce_suppress_builtin_gi && p_render_data->voxel_gi_instances->size() > 0) {
 			using_voxelgi = true;

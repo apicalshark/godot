@@ -367,7 +367,15 @@ Error ResourceImporterLayeredTexture::import(ResourceUID::ID p_source_id, const 
 	int slice_w = image->get_width() / hslices;
 	int slice_h = image->get_height() / vslices;
 
-	const bool can_slice_compressed_vertically = image->is_compressed() && hslices == 1 && (slice_h % 4 == 0);
+	const int block_size = Image::get_format_block_size(image->get_format());
+	const bool can_slice_compressed_vertically = image->is_compressed() &&
+			compress_mode == COMPRESS_VRAM_UNCOMPRESSED &&
+			!image->has_mipmaps() && !mipmaps &&
+			mode != MODE_3D &&
+			hslices == 1 &&
+			block_size > 1 &&
+			(slice_w % block_size == 0) &&
+			(slice_h % block_size == 0);
 	const int64_t compressed_slice_bytes = can_slice_compressed_vertically ? Image::get_image_data_size(slice_w, slice_h, image->get_format(), false) : 0;
 	const Vector<uint8_t> compressed_src_data = can_slice_compressed_vertically ? image->get_data() : Vector<uint8_t>();
 

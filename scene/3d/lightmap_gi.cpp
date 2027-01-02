@@ -1762,7 +1762,7 @@ void LightmapGI::_notification(int p_what) {
 		case NOTIFICATION_POST_ENTER_TREE: {
 			if (light_data.is_valid()) {
 				ERR_FAIL_COND_MSG(
-						light_data->is_using_spherical_harmonics() && !light_data->_is_using_packed_directional(),
+						light_data->is_using_spherical_harmonics() && light_data->get_directional_basis() == LightmapGIData::DIRECTIONAL_BASIS_SH_L1 && !light_data->_is_using_packed_directional(),
 						vformat(
 								"%s (%s): The directional lightmap textures are stored in a format that isn't supported anymore. Please bake lightmaps again to make lightmaps display from this node again.",
 								get_light_data()->get_path(), get_name()));

@@ -118,6 +118,48 @@ TEST_CASE("[LightmapGI] HL2 RNM basis orthonormality and squared-dot decoding") 
 	CHECK(aligned_decoded.r == doctest::Approx(0.0f).epsilon(1e-5f));
 	CHECK(aligned_decoded.g == doctest::Approx(0.0f).epsilon(1e-5f));
 	CHECK(aligned_decoded.b == doctest::Approx(9.0f).epsilon(1e-4f));
+
+	// Verify Duff et al. 2017 branchless ONB orthonormality across all cardinal and oblique normals.
+	auto build_duff_onb = [](const Vector3 &p_normal, Vector3 &r_t, Vector3 &r_b, Vector3 &r_n) {
+		r_n = p_normal.normalized();
+		float s = r_n.z >= 0.0f ? 1.0f : -1.0f;
+		float a = -1.0f / (s + r_n.z);
+		float b = r_n.x * r_n.y * a;
+		r_t = Vector3(1.0f + s * r_n.x * r_n.x * a, s * b, -s * r_n.x);
+		r_b = Vector3(b, s + r_n.y * r_n.y * a, -r_n.y);
+	};
+
+	const Vector3 test_normals[] = {
+		Vector3(0, 0, 1),
+		Vector3(0, 0, -1),
+		Vector3(0, 1, 0),
+		Vector3(0, -1, 0),
+		Vector3(1, 0, 0),
+		Vector3(-1, 0, 0),
+		Vector3(0.001f, 0.001f, 0.999999f),
+		Vector3(0.001f, 0.001f, -0.999999f),
+		Vector3(0.57735f, 0.57735f, 0.57735f),
+	};
+	for (const Vector3 &tn : test_normals) {
+		Vector3 t, b, n;
+		build_duff_onb(tn, t, b, n);
+		CHECK(t.length() == doctest::Approx(1.0f).epsilon(1e-5f));
+		CHECK(b.length() == doctest::Approx(1.0f).epsilon(1e-5f));
+		CHECK(n.length() == doctest::Approx(1.0f).epsilon(1e-5f));
+		CHECK(t.dot(b) == doctest::Approx(0.0f).epsilon(1e-5f));
+		CHECK(t.dot(n) == doctest::Approx(0.0f).epsilon(1e-5f));
+		CHECK(b.dot(n) == doctest::Approx(0.0f).epsilon(1e-5f));
+	}
+
+	// Verify RNM dominant directionality: 0 for uniform lighting, 1 for single-lobe directional lighting.
+	auto compute_directionality = [&](float l0, float l1, float l2) -> float {
+		float total = l0 + l1 + l2;
+		Vector3 dom = basis[0] * l0 + basis[1] * l1 + basis[2] * l2;
+		const float inv_sqrt3 = 0.57735027f;
+		return CLAMP((dom.length() / total - inv_sqrt3) / (1.0f - inv_sqrt3), 0.0f, 1.0f);
+	};
+	CHECK(compute_directionality(1.0f, 1.0f, 1.0f) == doctest::Approx(0.0f).epsilon(1e-5f));
+	CHECK(compute_directionality(0.0f, 0.0f, 2.0f) == doctest::Approx(1.0f).epsilon(1e-5f));
 }
 
 TEST_CASE("[LightmapGI] Direct BC6H HDR compression and vertical slice extraction") {
@@ -129,8 +171,8 @@ TEST_CASE("[LightmapGI] Direct BC6H HDR compression and vertical slice extractio
 	slice0->fill(Color(2.5f, 1.0f, 0.25f, 1.0f));
 	slice1->fill(Color(0.5f, 4.0f, 1.5f, 1.0f));
 
-	Error err0 = slice0->compress_from_channels(Image::COMPRESS_BPTC, Image::USED_CHANNELS_RGB);
-	Error err1 = slice1->compress_from_channels(Image::COMPRESS_BPTC, Image::USED_CHANNELS_RGB);
+	Error err0 = slice0->_compress_from_channels(Image::COMPRESS_BPTC, Image::USED_CHANNELS_RGB, Image::COMPRESS_PROFILE_AUTOMATIC, Image::BPTC_FORCE_UNSIGNED);
+	Error err1 = slice1->_compress_from_channels(Image::COMPRESS_BPTC, Image::USED_CHANNELS_RGB, Image::COMPRESS_PROFILE_AUTOMATIC, Image::BPTC_FORCE_UNSIGNED);
 	if (err0 == ERR_UNAVAILABLE || err1 == ERR_UNAVAILABLE) {
 		// BC6H encoder module not compiled in this build; skip compression assertions cleanly.
 		return;

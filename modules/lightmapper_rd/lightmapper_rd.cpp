@@ -342,11 +342,13 @@ Lightmapper::BakeError LightmapperRD::_blit_meshes_into_atlas(int p_max_texture_
 		Vector<int> source_indices;
 		source_sizes.resize(sizes.size());
 		source_indices.resize(sizes.size());
+		const Vector2i chart_padding = Vector2i(4, 4).maxi(p_denoiser_range) * p_supersampling_factor;
+		const Vector3i chart_center_offset = Vector3i(chart_padding.x / 2, chart_padding.y / 2, 0);
 		for (int i = 0; i < source_indices.size(); i++) {
 			// Add padding between lightmaps (minimum 4 px gutter for 4x4 BC6H blocks and 4 px outward dilation).
 			// Scale the padding if the lightmap will be downsampled at the end of the baking process
 			// Otherwise the padding would be insufficient.
-			source_sizes.write[i] = sizes[i] + Vector2i(4, 4).maxi(p_denoiser_range) * p_supersampling_factor;
+			source_sizes.write[i] = sizes[i] + chart_padding;
 			source_indices.write[i] = i;
 		}
 		Vector<Vector3i> atlas_offsets;
@@ -372,7 +374,7 @@ Lightmapper::BakeError LightmapperRD::_blit_meshes_into_atlas(int p_max_texture_
 				if (ofs.z > 0) {
 					//valid
 					ofs.z = slices;
-					atlas_offsets.write[sidx] = ofs + Vector3i(2, 2, 0); // Center lightmap in the reserved oversized region
+					atlas_offsets.write[sidx] = ofs + chart_center_offset; // Center lightmap in the reserved oversized region
 				} else {
 					new_indices.push_back(sidx);
 					new_sources.push_back(source_sizes[i]);
@@ -2419,19 +2421,57 @@ LightmapperRD::BakeError LightmapperRD::bake(BakeQuality p_quality, bool p_use_d
 		Vector<uint8_t> s = rd->texture_get_data(light_accum_tex, i);
 		Ref<Image> img = Image::create_from_data(atlas_size.width, atlas_size.height, false, Image::FORMAT_RGBAH, s);
 		img->convert(Image::FORMAT_RGBH); //remove alpha
-		if (p_export_bc6h) {
-			if (p_supersampling_factor > 1.0f) {
-				int target_w = MAX(4, int(atlas_size.width / p_supersampling_factor));
-				int target_h = MAX(4, int(atlas_size.height / p_supersampling_factor));
-				img->resize(target_w, target_h, Image::INTERPOLATE_TRILINEAR);
-			}
-			// Compress directly to linear HDR 8 bpp BC6H (FORMAT_BPTC_RGBFU/RGBF).
-			Error compress_err = img->compress_from_channels(Image::COMPRESS_BPTC, Image::USED_CHANNELS_RGB);
-			if (compress_err != OK) {
-				WARN_PRINT("Direct BC6H lightmap compression failed or is unavailable; falling back to uncompressed HDR EXR.");
-			}
-		}
 		lightmap_textures.push_back(img);
+	}
+
+	if (p_export_bc6h && !lightmap_textures.is_empty()) {
+		Vector<Ref<Image>> compressed_textures;
+		compressed_textures.reserve(lightmap_textures.size());
+		bool all_compressed = true;
+
+		int target_w = atlas_size.width;
+		int target_h = atlas_size.height;
+		if (p_supersampling_factor > 1.0f) {
+			target_w = MAX(4, ((int(atlas_size.width / p_supersampling_factor) + 3) / 4) * 4);
+			target_h = MAX(4, ((int(atlas_size.height / p_supersampling_factor) + 3) / 4) * 4);
+		} else {
+			target_w = MAX(4, ((target_w + 3) / 4) * 4);
+			target_h = MAX(4, ((target_h + 3) / 4) * 4);
+		}
+
+		for (int i = 0; i < lightmap_textures.size(); i++) {
+			Ref<Image> bc6h_img = lightmap_textures[i]->duplicate();
+			if (bc6h_img->get_width() != target_w || bc6h_img->get_height() != target_h) {
+				bc6h_img->resize(target_w, target_h, Image::INTERPOLATE_TRILINEAR);
+			}
+
+			// Clamp negative denoiser overshoot and NaN/Inf to valid unsigned FP16 [0, 65504] before BC6H encoding.
+			Vector<uint8_t> raw_data = bc6h_img->get_data();
+			uint16_t *half_ptr = reinterpret_cast<uint16_t *>(raw_data.ptrw());
+			const int64_t half_count = raw_data.size() / sizeof(uint16_t);
+			for (int64_t h = 0; h < half_count; h++) {
+				const uint16_t bits = half_ptr[h];
+				if ((bits & 0x8000u) != 0) {
+					half_ptr[h] = 0x0000u; // Negative or -0 -> +0.0
+				} else if ((bits & 0x7C00u) == 0x7C00u) {
+					half_ptr[h] = ((bits & 0x03FFu) != 0) ? 0x0000u : 0x7BFFu; // NaN -> 0.0, +Inf -> 65504.0
+				}
+			}
+			bc6h_img->set_data(bc6h_img->get_width(), bc6h_img->get_height(), false, Image::FORMAT_RGBH, raw_data);
+
+			// Compress uniformly to linear HDR 8 bpp unsigned BC6H (FORMAT_BPTC_RGBFU) across all slices.
+			Error compress_err = bc6h_img->_compress_from_channels(Image::COMPRESS_BPTC, Image::USED_CHANNELS_RGB, Image::COMPRESS_PROFILE_AUTOMATIC, Image::BPTC_FORCE_UNSIGNED);
+			if (compress_err != OK || bc6h_img->get_format() != Image::FORMAT_BPTC_RGBFU) {
+				WARN_PRINT("Direct BC6H lightmap compression failed or is unavailable; falling back to uncompressed HDR EXR.");
+				all_compressed = false;
+				break;
+			}
+			compressed_textures.push_back(bc6h_img);
+		}
+
+		if (all_compressed) {
+			lightmap_textures = compressed_textures;
+		}
 	}
 
 	if (p_bake_shadowmask) {

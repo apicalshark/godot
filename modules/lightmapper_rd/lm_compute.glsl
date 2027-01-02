@@ -113,20 +113,16 @@ const vec3 HL2_RNM_BASIS[3] = vec3[](
 		vec3(-0.408248290463863, -0.7071067811865475, 0.5773502691896257) // (-1/sqrt(6), -1/sqrt(2), 1/sqrt(3))
 );
 
-mat3 rnm_build_tangent_frame(vec3 n) {
-	vec3 up = abs(n.z) < 0.999 ? vec3(0.0, 0.0, 1.0) : vec3(0.0, 1.0, 0.0);
-	vec3 t = normalize(cross(up, n));
-	vec3 b = cross(n, t);
-	return mat3(t, b, n);
-}
-
-vec3 rnm_project_weights(mat3 tbn, vec3 dir) {
-	vec3 w = vec3(
-			max(0.0, dot(tbn * HL2_RNM_BASIS[0], dir)),
-			max(0.0, dot(tbn * HL2_RNM_BASIS[1], dir)),
-			max(0.0, dot(tbn * HL2_RNM_BASIS[2], dir)));
-	float avg = (w.x + w.y + w.z) * (1.0 / 3.0);
-	return avg > 1e-6 ? (w / avg) : vec3(1.0);
+// Duff et al. 2017, "Building an Orthonormal Basis, Revisited" (JCGT).
+// Matches scene_forward_gi_inc.glsl and avoids polar discontinuities on ±Z walls.
+mat3 rnm_build_tangent_frame(vec3 p_normal) {
+	vec3 n = normalize(p_normal);
+	float s = n.z >= 0.0 ? 1.0 : -1.0;
+	float a = -1.0 / (s + n.z);
+	float b = n.x * n.y * a;
+	vec3 t = vec3(1.0 + s * n.x * n.x * a, s * b, -s * n.x);
+	vec3 bitan = vec3(b, s + n.y * n.y * a, -n.y);
+	return mat3(t, bitan, n);
 }
 #endif
 
@@ -977,11 +973,15 @@ void main() {
 				sh_accum[j].rgb += light * c[j] * bake_params.exposure_normalization;
 			}
 #elif defined(USE_HL2_RNM_LIGHTMAPS)
-			vec3 w = rnm_project_weights(rnm_tbn, light_dir);
-			vec3 scaled_light = max(light, vec3(0.0)) * bake_params.exposure_normalization;
-			rnm_accum[0].rgb += scaled_light * w.x;
-			rnm_accum[1].rgb += scaled_light * w.y;
-			rnm_accum[2].rgb += scaled_light * w.z;
+			float ndotl = dot(normal, light_dir);
+			if (ndotl > 0.0001) {
+				// trace_direct_light() already attenuates by dot(normal, light_dir); recover
+				// unattenuated incident radiance and project directly onto each RNM basis lobe.
+				vec3 incident_light = max(light, vec3(0.0)) / ndotl * bake_params.exposure_normalization;
+				rnm_accum[0].rgb += incident_light * max(0.0, dot(rnm_tbn * HL2_RNM_BASIS[0], light_dir));
+				rnm_accum[1].rgb += incident_light * max(0.0, dot(rnm_tbn * HL2_RNM_BASIS[1], light_dir));
+				rnm_accum[2].rgb += incident_light * max(0.0, dot(rnm_tbn * HL2_RNM_BASIS[2], light_dir));
+			}
 #endif
 		}
 
@@ -1051,7 +1051,17 @@ void main() {
 	float texel_size_world_space = distance(position, neighbor_position);
 	uint noise = random_seed(ivec3(params.ray_from, atlas_pos));
 	for (uint i = params.ray_from; i < params.ray_to; i++) {
+#ifdef USE_HL2_RNM_LIGHTMAPS
+		// Uniform hemisphere sampling (PDF = 1 / (2 * PI)) for unbiased, firefly-free
+		// integration of each HL2 RNM cosine lobe: (1/PI) * int L_i * max(0, dot(B_k, w)) dw
+		// = E[ 2.0 * L_i * max(0, dot(B_k, w)) ].
+		float u_z = randomize(noise);
+		float u_r = sqrt(max(0.0, 1.0 - u_z * u_z));
+		float u_phi = 2.0 * PI * randomize(noise);
+		vec3 ray_dir = rnm_tbn * vec3(u_r * cos(u_phi), u_r * sin(u_phi), u_z);
+#else
 		vec3 ray_dir = generate_ray_dir_from_normal(normal, noise);
+#endif
 		vec3 light = trace_indirect_light(position, ray_dir, noise, texel_size_world_space);
 
 #ifdef USE_SH_LIGHTMAPS
@@ -1071,11 +1081,10 @@ void main() {
 			sh_accum[j].rgb += light * c[j];
 		}
 #elif defined(USE_HL2_RNM_LIGHTMAPS)
-		vec3 w = rnm_project_weights(rnm_tbn, ray_dir);
-		vec3 positive_light = max(light, vec3(0.0));
-		rnm_accum[0].rgb += positive_light * w.x;
-		rnm_accum[1].rgb += positive_light * w.y;
-		rnm_accum[2].rgb += positive_light * w.z;
+		vec3 positive_light = max(light, vec3(0.0)) * 2.0;
+		rnm_accum[0].rgb += positive_light * max(0.0, dot(rnm_tbn * HL2_RNM_BASIS[0], ray_dir));
+		rnm_accum[1].rgb += positive_light * max(0.0, dot(rnm_tbn * HL2_RNM_BASIS[1], ray_dir));
+		rnm_accum[2].rgb += positive_light * max(0.0, dot(rnm_tbn * HL2_RNM_BASIS[2], ray_dir));
 #else
 		light_accum += light;
 #endif

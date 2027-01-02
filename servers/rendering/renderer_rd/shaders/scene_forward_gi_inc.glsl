@@ -8,11 +8,16 @@ const vec3 LIGHTMAP_HL2_RNM_BASIS[3] = vec3[](
 		vec3(-0.408248290463863, -0.7071067811865475, 0.5773502691896257) // (-1/sqrt(6), -1/sqrt(2), 1/sqrt(3))
 );
 
+// Duff et al. 2017, "Building an Orthonormal Basis, Revisited" (JCGT).
+// Avoids polar discontinuities on ±Z walls and FP16 precision threshold mismatches.
 mat3 lightmap_rnm_build_tangent_frame(vec3 p_geo_normal) {
-	vec3 up = abs(p_geo_normal.z) < 0.999 ? vec3(0.0, 0.0, 1.0) : vec3(0.0, 1.0, 0.0);
-	vec3 t = normalize(cross(up, p_geo_normal));
-	vec3 b = cross(p_geo_normal, t);
-	return mat3(t, b, p_geo_normal);
+	vec3 n = normalize(p_geo_normal);
+	float s = n.z >= 0.0 ? 1.0 : -1.0;
+	float a = -1.0 / (s + n.z);
+	float b = n.x * n.y * a;
+	vec3 t = vec3(1.0 + s * n.x * n.x * a, s * b, -s * n.x);
+	vec3 bitan = vec3(b, s + n.y * n.y * a, -n.y);
+	return mat3(t, bitan, n);
 }
 
 // Reconstructs strictly non-negative diffuse irradiance from 3 HL2 RNM RGB slices
@@ -38,6 +43,37 @@ vec3 lightmap_decode_hl2_rnm(vec3 p_geo_normal, vec3 p_shading_normal, vec3 p_l0
 	vec3 c2 = max(p_l2, vec3(0.0));
 
 	return (w0 * c0 + w1 * c1 + w2 * c2) / (w_sum + 1e-5);
+}
+
+// Reconstructs a dominant light direction (in lightmap space) and normalized directionality [0, 1]
+// from the 3 HL2 RNM irradiance lobes for directional lightmap specular approximation.
+bool lightmap_rnm_dominant_direction(vec3 p_geo_normal, vec3 p_l0, vec3 p_l1, vec3 p_l2, out vec3 r_lightmap_dir, out float r_directionality) {
+	const vec3 luminance_weights = vec3(0.2126, 0.7152, 0.0722);
+	float l0_luma = dot(max(p_l0, vec3(0.0)), luminance_weights);
+	float l1_luma = dot(max(p_l1, vec3(0.0)), luminance_weights);
+	float l2_luma = dot(max(p_l2, vec3(0.0)), luminance_weights);
+	float total_luma = l0_luma + l1_luma + l2_luma;
+
+	if (total_luma <= 1e-5) {
+		r_lightmap_dir = p_geo_normal;
+		r_directionality = 0.0;
+		return false;
+	}
+
+	vec3 dom_dir_t = l0_luma * LIGHTMAP_HL2_RNM_BASIS[0] + l1_luma * LIGHTMAP_HL2_RNM_BASIS[1] + l2_luma * LIGHTMAP_HL2_RNM_BASIS[2];
+	float dom_len = length(dom_dir_t);
+	if (dom_len <= 1e-5) {
+		r_lightmap_dir = p_geo_normal;
+		r_directionality = 0.0;
+		return false;
+	}
+
+	mat3 tbn = lightmap_rnm_build_tangent_frame(p_geo_normal);
+	r_lightmap_dir = normalize(tbn * (dom_dir_t / dom_len));
+	// Uniform lighting yields dom_len / total_luma = 1 / sqrt(3); a single lobe yields 1.0.
+	const float inv_sqrt3 = 0.5773502691896257;
+	r_directionality = clamp((dom_len / total_luma - inv_sqrt3) / (1.0 - inv_sqrt3), 0.0, 1.0);
+	return r_directionality > 1e-5;
 }
 
 #ifndef FORWARD_MOBILE_LIGHTMAP_ONLY

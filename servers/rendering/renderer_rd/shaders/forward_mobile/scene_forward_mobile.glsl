@@ -1817,7 +1817,7 @@ void main() {
 		uvw.z = float(slice);
 
 		if (uses_sh) {
-			uint lm_basis = (lightmaps.data[ofs].flags & LIGHTMAP_FLAG_DIRECTIONAL_BASIS_MASK) >> LIGHTMAP_FLAG_DIRECTIONAL_BASIS_SHIFT;
+			uint lm_basis = (lightmaps.data[ofs].flags >> LIGHTMAP_FLAG_DIRECTIONAL_BASIS_SHIFT) & LIGHTMAP_FLAG_DIRECTIONAL_BASIS_MASK;
 			if (lm_basis == LIGHTMAP_DIRECTIONAL_BASIS_HL2_RNM) {
 				uvw.z *= 3.0; // HL2 RNM uses 3 orthonormal tangent-space basis slices.
 				vec3 lm_rnm_0;
@@ -1837,9 +1837,49 @@ void main() {
 				mat3 normal_xform = mat3(lightmaps.data[ofs].normal_xform_and_specular_intensity);
 				vec3 geo_n = normalize(normal_xform * vec3(geo_normal));
 				vec3 shading_n = normalize(normal_xform * indirect_normal);
-				vec3 rnm_light = lightmap_decode_hl2_rnm(lm_rnm_0, lm_rnm_1, lm_rnm_2, geo_n, shading_n);
+				vec3 rnm_light = lightmap_decode_hl2_rnm(geo_n, shading_n, lm_rnm_0, lm_rnm_1, lm_rnm_2);
 				rnm_light *= lightmaps.data[ofs].exposure_normalization;
 				ambient_light += hvec3(rnm_light);
+
+				if (sc_use_lightmap_specular()) {
+					vec3 lightmap_direction;
+					float directionality;
+					if (lightmap_rnm_dominant_direction(geo_n, lm_rnm_0, lm_rnm_1, lm_rnm_2, lightmap_direction, directionality)) {
+						vec3 L_view_highp = normalize(lightmap_direction * normal_xform);
+						float NdotL = max(dot(vec3(normal), L_view_highp), 0.0);
+
+						if (NdotL > 1e-4) {
+							vec3 specular_lightmap_normal = normalize(normal_xform * vec3(normal));
+							vec3 specular_irradiance = lightmap_decode_hl2_rnm(geo_n, specular_lightmap_normal, lm_rnm_0, lm_rnm_1, lm_rnm_2);
+							specular_irradiance *= lightmaps.data[ofs].exposure_normalization;
+							hvec3 specular_light_color = hvec3(max(specular_irradiance, vec3(0.0)) / max(NdotL, 0.1));
+
+							hvec3 f0 = F0(metallic, specular, albedo);
+							hvec3 diffuse_light_discarded = diffuse_light;
+							float specular_intensity = directionality * lightmaps.data[ofs].normal_xform_and_specular_intensity[0][3] * 2.0;
+
+							light_compute(normal, hvec3(L_view_highp), view, saturateHalf(0.0), specular_light_color, true, half(1.0), f0, roughness, metallic, half(specular_intensity), albedo, alpha,
+									screen_uv, hvec3(1.0),
+#ifdef LIGHT_BACKLIGHT_USED
+									backlight,
+#endif
+#ifdef LIGHT_RIM_USED
+									rim, rim_tint,
+#endif
+#ifdef LIGHT_CLEARCOAT_USED
+									clearcoat, clearcoat_roughness, geo_normal,
+#ifdef LIGHT_CLEARCOAT_ABSORPTION_USED
+									clearcoat_tint, clearcoat_thickness,
+#endif
+#endif
+#ifdef LIGHT_ANISOTROPY_USED
+									binormal, tangent, anisotropy,
+#endif
+									diffuse_light_discarded,
+									direct_specular_light);
+						}
+					}
+				}
 			} else {
 				uvw.z *= 4.0; //SH textures use 4 times more data
 				hvec3 lm_light_l0;

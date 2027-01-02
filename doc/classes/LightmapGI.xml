@@ -56,6 +56,7 @@
 		</member>
 		<member name="export_format" type="int" setter="set_export_format" getter="get_export_format" enum="LightmapGI.BakeExportFormat" default="0">
 			The image format used when saving baked lightmap atlas textures. [constant BAKE_EXPORT_FORMAT_EXR] saves uncompressed linear HDR [code].exr[/code] files, while [constant BAKE_EXPORT_FORMAT_BC6H] compresses the linear HDR lightmap directly to BC6H ([constant Image.FORMAT_BPTC_RGBFU], 8 bpp) in a [code].dds[/code] container.
+			[b]Note:[/b] [constant BAKE_EXPORT_FORMAT_BC6H] stores pre-compressed BPTC textures without generating mobile ASTC HDR platform variants. Use [constant BAKE_EXPORT_FORMAT_EXR] when targeting mobile or GLES devices that lack hardware BPTC support.
 		</member>
 		<member name="generate_probes_subdiv" type="int" setter="set_generate_probes" getter="get_generate_probes" enum="LightmapGI.GenerateProbes" default="2">
 			The level of subdivision to use when automatically generating [LightmapProbe]s for dynamic object lighting. Higher values result in more accurate indirect lighting on dynamic objects, at the cost of longer bake times and larger file sizes.
@@ -192,6 +193,7 @@
 		</constant>
 		<constant name="BAKE_EXPORT_FORMAT_BC6H" value="1" enum="BakeExportFormat">
 			Directly compress baked lightmap textures to linear HDR BC6H (8 bpp, [constant Image.FORMAT_BPTC_RGBFU]) and save them as [code].dds[/code] files without intermediate nonlinear encoding.
+			[b]Note:[/b] Because the texture is imported as pre-compressed BPTC ([code]compress/mode = 3[/code]) without generating ASTC HDR platform variants, this format is intended for desktop/console targets with hardware BPTC support. Use [constant BAKE_EXPORT_FORMAT_EXR] for mobile or GLES exports.
 		</constant>
 	</constants>
 </class>
