@@ -306,6 +306,7 @@ private:
 		bool used_depth_texture = false;
 		bool used_lightmap = false;
 		bool used_opaque_stencil = false;
+		bool suppress_builtin_gi = false;
 
 		struct ShadowPass {
 			uint32_t element_from;

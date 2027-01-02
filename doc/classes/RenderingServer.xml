@@ -4698,8 +4698,8 @@
 			<return type="RID" />
 			<param index="0" name="voxel_gi" type="RID" />
 			<description>
-				Returns the read-only [RenderingDevice] storage buffer [RID] containing the voxel GI data cells for the specified [param voxel_gi] instance, without performing any GPU-to-CPU readback. Returns an invalid [RID] if the voxel GI has not been allocated or on non-RenderingDevice backends.
-				[b]Lifetime:[/b] The returned [RID] is owned by the [code]VoxelGI[/code] resource and remains valid only until the next [method voxel_gi_allocate_data] call or until [param voxel_gi] is freed. Callers must not free or mutate the returned [RID].
+				Returns the read-only [RenderingDevice] storage buffer [RID] containing the voxel GI data cells for the specified [param voxel_gi] instance, without performing any GPU-to-CPU readback. Returns an invalid [RID] if the voxel GI has not been allocated, and logs an error on the Compatibility (GLES3) backend where [RenderingDevice] is unavailable.
+				[b]Lifetime:[/b] The returned [RID] is owned by the [VoxelGI] resource and remains valid only until the next [method voxel_gi_allocate_data] call or until [param voxel_gi] is freed. Callers must not free or mutate the returned [RID].
 			</description>
 		</method>
 		<method name="voxel_gi_get_data_cells" qualifiers="const">
@@ -4727,8 +4727,8 @@
 			<return type="RID" />
 			<param index="0" name="voxel_gi" type="RID" />
 			<description>
-				Returns the read-only [RenderingDevice] storage buffer [RID] containing the voxel GI octree cells for the specified [param voxel_gi] instance, without performing any GPU-to-CPU readback. Returns an invalid [RID] if the voxel GI has not been allocated or on non-RenderingDevice backends.
-				[b]Lifetime:[/b] The returned [RID] is owned by the [code]VoxelGI[/code] resource and remains valid only until the next [method voxel_gi_allocate_data] call or until [param voxel_gi] is freed. Callers must not free or mutate the returned [RID].
+				Returns the read-only [RenderingDevice] storage buffer [RID] containing the voxel GI octree cells for the specified [param voxel_gi] instance, without performing any GPU-to-CPU readback. Returns an invalid [RID] if the voxel GI has not been allocated, and logs an error on the Compatibility (GLES3) backend where [RenderingDevice] is unavailable.
+				[b]Lifetime:[/b] The returned [RID] is owned by the [VoxelGI] resource and remains valid only until the next [method voxel_gi_allocate_data] call or until [param voxel_gi] is freed. Callers must not free or mutate the returned [RID].
 			</description>
 		</method>
 		<method name="voxel_gi_get_octree_cells" qualifiers="const">
@@ -4749,8 +4749,8 @@
 			<return type="RID" />
 			<param index="0" name="voxel_gi" type="RID" />
 			<description>
-				Returns the read-only [RenderingDevice] 3D texture [RID] containing the voxel GI signed distance field for the specified [param voxel_gi] instance, without performing any GPU-to-CPU readback. Returns an invalid [RID] if the voxel GI has not been allocated or on non-RenderingDevice backends.
-				[b]Lifetime:[/b] The returned [RID] is owned by the [code]VoxelGI[/code] resource and remains valid only until the next [method voxel_gi_allocate_data] call or until [param voxel_gi] is freed. Callers must not free or mutate the returned [RID].
+				Returns the read-only [RenderingDevice] 3D texture [RID] containing the voxel GI signed distance field for the specified [param voxel_gi] instance, without performing any GPU-to-CPU readback. Returns an invalid [RID] if the voxel GI has not been allocated, and logs an error on the Compatibility (GLES3) backend where [RenderingDevice] is unavailable.
+				[b]Lifetime:[/b] The returned [RID] is owned by the [VoxelGI] resource and remains valid only until the next [method voxel_gi_allocate_data] call or until [param voxel_gi] is freed. Callers must not free or mutate the returned [RID].
 			</description>
 		</method>
 		<method name="voxel_gi_get_to_cell_xform" qualifiers="const">
@@ -5840,7 +5840,7 @@
 			The rendering effect requires specular data to be separated out (Forward+ only).
 		</constant>
 		<constant name="COMPOSITOR_EFFECT_FLAG_SUPPRESS_BUILTIN_GI" value="32" enum="CompositorEffectFlags">
-			Suppresses Godot's built-in VoxelGI and SDFGI passes and buffer mixing so a custom [CompositorEffect] GI pass can replace them without double-lighting (Forward+ only).
+			Suppresses Godot's built-in GI passes and indirect lighting output (VoxelGI and SDFGI in Forward+, and LightmapGI, lightmap captures, and environment ambient GI in Mobile) so a custom [CompositorEffect] GI pass can replace them without double-lighting. Has no effect in Compatibility (GLES3), where [CompositorEffect] is unsupported.
 		</constant>
 		<constant name="LIGHTMAP_DIRECTIONAL_BASIS_SH_L1" value="0" enum="LightmapDirectionalBasis">
 			Order-1 spherical harmonics directional basis (4 slices per atlas layer).
@@ -5849,7 +5849,7 @@
 			Half-Life 2 Radiosity Normal Map directional basis (3 strictly non-negative tangent-space slices per atlas layer).
 		</constant>
 		<constant name="LIGHTMAP_DIRECTIONAL_BASIS_AMBIENT_DICE" value="2" enum="LightmapDirectionalBasis">
-			Reserved for future Ambient Dice directional basis support.
+			Ambient Dice directional basis (6 strictly non-negative upper-hemisphere icosahedron slices per atlas layer, reconstructed via a normalized [code]cos^2/cos^4[/code] radial basis function partition of unity).
 		</constant>
 		<constant name="COMPOSITOR_EFFECT_CALLBACK_TYPE_PRE_OPAQUE" value="0" enum="CompositorEffectCallbackType">
 			The callback is called before our opaque rendering pass, but after depth prepass (if applicable).

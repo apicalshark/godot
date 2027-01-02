@@ -73,7 +73,7 @@
 			If [code]true[/code] this triggers specular data being rendered to a separate buffer and combined after effects have been applied, only applicable for the Forward+ renderer.
 		</member>
 		<member name="suppress_builtin_gi" type="bool" setter="set_suppress_builtin_gi" getter="get_suppress_builtin_gi">
-			If [code]true[/code], suppresses Godot's built-in VoxelGI and SDFGI passes and buffer mixing in the Forward+ renderer so a custom [CompositorEffect] GI pass can replace them without double-lighting.
+			If [code]true[/code], suppresses Godot's built-in GI passes and indirect lighting output (VoxelGI and SDFGI in Forward+, and LightmapGI, lightmap captures, and environment ambient GI in Mobile) so a custom [CompositorEffect] GI pass can replace them without double-lighting. Has no effect in the Compatibility (GLES3) renderer, which does not execute [CompositorEffect] callbacks.
 		</member>
 	</members>
 	<constants>

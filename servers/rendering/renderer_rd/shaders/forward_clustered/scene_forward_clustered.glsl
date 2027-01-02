@@ -1630,8 +1630,15 @@ void fragment_shader(in SceneData scene_data) {
 				vec4 decal_quat = decal_unpack_quat(decal);
 				vec3 decal_pos = decal_get_position(decal);
 				vec3 decal_inv_extents = decal_get_inv_extents(decal);
+				vec3 decal_shear = decal_get_shear(decal);
 
-				vec3 uv_local = decal_quat_inv_rotate(decal_quat, vertex - decal_pos) * decal_inv_extents + vec3(0.5, 0.0, 0.5);
+				vec3 decal_local = decal_quat_inv_rotate(decal_quat, vertex - decal_pos);
+				vec3 uv_local = vec3(
+										decal_local.x + decal_shear.x * decal_local.y + decal_shear.y * decal_local.z,
+										decal_local.y + decal_shear.z * decal_local.z,
+										decal_local.z) *
+								decal_inv_extents +
+						vec3(0.5, 0.0, 0.5);
 				if (any(lessThan(uv_local, vec3(0.0, -1.0, 0.0))) || any(greaterThan(uv_local, vec3(1.0)))) {
 					continue; //out of decal
 				}
@@ -1640,17 +1647,19 @@ void fragment_shader(in SceneData scene_data) {
 				vec2 upper_lower_fade = unpackHalf2x16(decal.upper_lower_fade);
 				float fade = pow(1.0 - (uv_local.y > 0.0 ? uv_local.y : -uv_local.y), uv_local.y > 0.0 ? upper_lower_fade.x : upper_lower_fade.y);
 
-				vec2 normal_fade_albedo_mix = unpackHalf2x16(decal.packed_normal_fade_albedo_mix);
-				float normal_sign = decal_inv_extents.y < 0.0 ? -1.0 : 1.0;
+				vec2 normal_fade_albedo_mix = decal_get_normal_fade_albedo_mix(decal);
+				float normal_sign = decal_get_normal_sign(decal);
 
 				if (normal_fade_albedo_mix.x > 0.0) {
-					vec3 decal_up = decal_rot[1] * normal_sign;
-					fade *= smoothstep(min(normal_fade_albedo_mix.x, 0.9995), 1.0, dot(geo_normal, decal_up) * 0.5 + 0.5);
+					vec3 decal_up = normalize(decal_rot[1] - decal_shear.x * decal_rot[0]) * normal_sign;
+					fade *= smoothstep(normal_fade_albedo_mix.x, 1.0, dot(geo_normal, decal_up) * 0.5 + 0.5);
 				}
 
 				//we need ddx/ddy for mipmaps, so simulate them
-				vec2 ddx = vec2(dot(decal_rot[0], vertex_ddx), dot(decal_rot[2], vertex_ddx)) * decal_inv_extents.xz;
-				vec2 ddy = vec2(dot(decal_rot[0], vertex_ddy), dot(decal_rot[2], vertex_ddy)) * decal_inv_extents.xz;
+				vec3 ddx_local = vertex_ddx * decal_rot;
+				vec3 ddy_local = vertex_ddy * decal_rot;
+				vec2 ddx = vec2(ddx_local.x + decal_shear.x * ddx_local.y + decal_shear.y * ddx_local.z, ddx_local.z) * decal_inv_extents.xz;
+				vec2 ddy = vec2(ddy_local.x + decal_shear.x * ddy_local.y + decal_shear.y * ddy_local.z, ddy_local.z) * decal_inv_extents.xz;
 
 				vec4 decal_modulate = decal_get_modulate(decal);
 				uint decal_working_color_space = (scene_data.flags >> SCENE_DATA_FLAGS_WORKING_COLOR_SPACE_SHIFT) & SCENE_DATA_FLAGS_WORKING_COLOR_SPACE_MASK;
@@ -1705,13 +1714,14 @@ void fragment_shader(in SceneData scene_data) {
 				if (emission_rect_idx != 0u) {
 					//emission is additive, so its independent from albedo
 					vec4 emission_rect = decal_atlas_rects.data[emission_rect_idx];
+					float decal_emission_energy = decal_get_emission_energy(decal);
 					vec3 decal_emission;
 					if (sc_decal_use_mipmaps()) {
 						decal_emission = textureGrad(sampler2D(decal_atlas_srgb, decal_sampler), uv_local.xz * emission_rect.zw + emission_rect.xy, ddx * emission_rect.zw, ddy * emission_rect.zw).xyz;
 					} else {
 						decal_emission = textureLod(sampler2D(decal_atlas_srgb, decal_sampler), uv_local.xz * emission_rect.zw + emission_rect.xy, 0.0).xyz;
 					}
-					emission += working_color_space_from_rec709(decal_emission, decal_working_color_space) * decal_modulate.rgb * decal.emission_energy * fade;
+					emission += working_color_space_from_rec709(decal_emission, decal_working_color_space) * decal_modulate.rgb * decal_emission_energy * fade;
 				}
 			}
 		}
@@ -1947,8 +1957,84 @@ void fragment_shader(in SceneData scene_data) {
 			uint directional_basis = (lightmaps.data[ofs].flags >> LIGHTMAP_FLAG_DIRECTIONAL_BASIS_SHIFT) & LIGHTMAP_FLAG_DIRECTIONAL_BASIS_MASK;
 			mat3 normal_xform = mat3(lightmaps.data[ofs].normal_xform_and_specular_intensity);
 
-			if (directional_basis != LIGHTMAP_DIRECTIONAL_BASIS_SH_L1) {
-				uvw.z *= 3.0; // HL2 RNM (and AMBIENT_DICE fallback) uses 3 orthonormal RGB slices.
+			if (directional_basis == LIGHTMAP_DIRECTIONAL_BASIS_AMBIENT_DICE) {
+				uvw.z *= 6.0; // Ambient Dice uses 6 upper-hemisphere icosahedron RGB slices.
+				vec3 lm_dice_0;
+				vec3 lm_dice_1;
+				vec3 lm_dice_2;
+				vec3 lm_dice_3;
+				vec3 lm_dice_4;
+				vec3 lm_dice_5;
+
+				if (sc_use_lightmap_bicubic_filter()) {
+					lm_dice_0 = texture_array_bicubic(lightmap_textures[ofs], uvw + vec3(0.0, 0.0, 0.0), lightmaps.data[ofs].light_texture_size).rgb;
+					lm_dice_1 = texture_array_bicubic(lightmap_textures[ofs], uvw + vec3(0.0, 0.0, 1.0), lightmaps.data[ofs].light_texture_size).rgb;
+					lm_dice_2 = texture_array_bicubic(lightmap_textures[ofs], uvw + vec3(0.0, 0.0, 2.0), lightmaps.data[ofs].light_texture_size).rgb;
+					lm_dice_3 = texture_array_bicubic(lightmap_textures[ofs], uvw + vec3(0.0, 0.0, 3.0), lightmaps.data[ofs].light_texture_size).rgb;
+					lm_dice_4 = texture_array_bicubic(lightmap_textures[ofs], uvw + vec3(0.0, 0.0, 4.0), lightmaps.data[ofs].light_texture_size).rgb;
+					lm_dice_5 = texture_array_bicubic(lightmap_textures[ofs], uvw + vec3(0.0, 0.0, 5.0), lightmaps.data[ofs].light_texture_size).rgb;
+				} else {
+					lm_dice_0 = textureLod(sampler2DArray(lightmap_textures[ofs], SAMPLER_LINEAR_CLAMP), uvw + vec3(0.0, 0.0, 0.0), 0.0).rgb;
+					lm_dice_1 = textureLod(sampler2DArray(lightmap_textures[ofs], SAMPLER_LINEAR_CLAMP), uvw + vec3(0.0, 0.0, 1.0), 0.0).rgb;
+					lm_dice_2 = textureLod(sampler2DArray(lightmap_textures[ofs], SAMPLER_LINEAR_CLAMP), uvw + vec3(0.0, 0.0, 2.0), 0.0).rgb;
+					lm_dice_3 = textureLod(sampler2DArray(lightmap_textures[ofs], SAMPLER_LINEAR_CLAMP), uvw + vec3(0.0, 0.0, 3.0), 0.0).rgb;
+					lm_dice_4 = textureLod(sampler2DArray(lightmap_textures[ofs], SAMPLER_LINEAR_CLAMP), uvw + vec3(0.0, 0.0, 4.0), 0.0).rgb;
+					lm_dice_5 = textureLod(sampler2DArray(lightmap_textures[ofs], SAMPLER_LINEAR_CLAMP), uvw + vec3(0.0, 0.0, 5.0), 0.0).rgb;
+				}
+
+				vec3 geo_n = normalize(normal_xform * geo_normal);
+				vec3 n = normalize(normal_xform * indirect_normal);
+				vec3 dice_light = lightmap_decode_ambient_dice(geo_n, n, lm_dice_0, lm_dice_1, lm_dice_2, lm_dice_3, lm_dice_4, lm_dice_5);
+				ambient_light += dice_light * lightmaps.data[ofs].exposure_normalization;
+
+				if (sc_use_lightmap_specular()) {
+					vec3 lightmap_direction;
+					float directionality;
+					vec3 dice_luminance_weights = working_color_space_luminance_weights((scene_data.flags >> SCENE_DATA_FLAGS_WORKING_COLOR_SPACE_SHIFT) & SCENE_DATA_FLAGS_WORKING_COLOR_SPACE_MASK);
+					if (lightmap_ambient_dice_dominant_direction(geo_n, lm_dice_0, lm_dice_1, lm_dice_2, lm_dice_3, lm_dice_4, lm_dice_5, dice_luminance_weights, lightmap_direction, directionality)) {
+						vec3 L_view = normalize(lightmap_direction * normal_xform);
+						float NdotL = max(dot(normal, L_view), 0.0);
+
+						if (NdotL > 1e-4) {
+							vec3 specular_lightmap_normal = normalize(normal_xform * normal);
+							vec3 specular_irradiance = lightmap_decode_ambient_dice(geo_n, specular_lightmap_normal, lm_dice_0, lm_dice_1, lm_dice_2, lm_dice_3, lm_dice_4, lm_dice_5);
+							specular_irradiance *= lightmaps.data[ofs].exposure_normalization;
+							vec3 specular_light_color = max(specular_irradiance, vec3(0.0)) / max(NdotL, 0.1);
+
+							vec3 f0 = F0(metallic, specular, albedo);
+							vec3 diffuse_light_discarded = diffuse_light;
+							float specular_intensity = directionality * lightmaps.data[ofs].normal_xform_and_specular_intensity[0][3] * 2.0;
+
+							light_compute(normal, L_view, view, 0.0, specular_light_color, true, 1.0, f0, roughness, metallic, specular_intensity, albedo, alpha, screen_uv, energy_compensation,
+#ifdef LIGHT_BACKLIGHT_USED
+									backlight,
+#endif
+#ifdef LIGHT_TRANSMITTANCE_USED
+									transmittance_color,
+									transmittance_depth,
+									transmittance_boost,
+									0.0,
+#endif
+#ifdef LIGHT_RIM_USED
+									rim, rim_tint,
+#endif
+#ifdef LIGHT_CLEARCOAT_USED
+									clearcoat, clearcoat_roughness, geo_normal,
+#ifdef LIGHT_CLEARCOAT_ABSORPTION_USED
+									clearcoat_tint, clearcoat_thickness,
+#endif
+#endif // LIGHT_CLEARCOAT_USED
+#ifdef LIGHT_ANISOTROPY_USED
+									binormal,
+									tangent, anisotropy,
+#endif
+									diffuse_light_discarded,
+									direct_specular_light);
+						}
+					}
+				}
+			} else if (directional_basis == LIGHTMAP_DIRECTIONAL_BASIS_HL2_RNM) {
+				uvw.z *= 3.0; // HL2 RNM uses 3 orthonormal RGB slices.
 				vec3 lm_rnm_0;
 				vec3 lm_rnm_1;
 				vec3 lm_rnm_2;
