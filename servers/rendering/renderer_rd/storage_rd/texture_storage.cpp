@@ -37,6 +37,7 @@
 #include "servers/rendering/renderer_rd/storage_rd/material_storage.h"
 #include "servers/rendering/renderer_rd/uniform_set_cache_rd.h"
 #include "servers/rendering/rendering_server_globals.h"
+#include "servers/rendering/working_color_space.h"
 
 using namespace RendererRD;
 
@@ -4556,7 +4557,7 @@ void TextureStorage::update_decal_buffer(const PagedArray<RID> &p_decals, const 
 				r_candidate.orm_idx = orm_tex.is_valid() ? decal_atlas_get_texture_rect_index(orm_tex) : 0;
 				r_candidate.emission_idx = emission_tex.is_valid() ? decal_atlas_get_texture_rect_index(emission_tex) : 0;
 				r_candidate.cull_mask = decal->cull_mask;
-				r_candidate.modulate_linear = decal->modulate.srgb_to_linear();
+				r_candidate.modulate_linear = WorkingColorSpaceUtil::srgb_to_working_linear(decal->modulate);
 				r_candidate.fade = fade;
 				r_candidate.upper_fade = decal->upper_fade;
 				r_candidate.lower_fade = decal->lower_fade;

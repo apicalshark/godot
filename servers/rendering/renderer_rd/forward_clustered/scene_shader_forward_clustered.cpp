@@ -955,6 +955,7 @@ void SceneShaderForwardClustered::init(const String p_defines) {
 		actions.instance_uniform_index_variable = "instances.data[instance_index_interp].instance_uniforms_ofs";
 
 		actions.check_multiview_samplers = true;
+		actions.convert_source_color_textures = true;
 
 		compiler.initialize(actions);
 	}

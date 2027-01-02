@@ -42,6 +42,7 @@
 #include "scene/main/scene_tree.h"
 #include "scene/resources/texture.h"
 #include "servers/rendering/rendering_server.h"
+#include "servers/rendering/working_color_space.h"
 
 #include "modules/modules_enabled.gen.h" // For texture_streaming.
 
@@ -665,7 +666,11 @@ void BaseMaterial3D::_update_shader() {
 		_mark_ready();
 	}
 
+	const RenderingDeviceCommons::WorkingColorSpace working_color_space = WorkingColorSpaceUtil::get_working_color_space();
 	MaterialKey mk = _compute_key();
+	if (flags[FLAG_ALBEDO_FROM_VERTEX_COLOR]) {
+		mk.working_color_space = uint64_t(working_color_space);
+	}
 	if (mk == current_key) {
 		return; //no update required in the end
 	}
@@ -1230,6 +1235,14 @@ void vertex() {)";
 				lessThan(COLOR.rgb, vec3(0.04045)));
 	}
 )";
+	}
+	if (flags[FLAG_ALBEDO_FROM_VERTEX_COLOR]) {
+		const char *wcs_mat3 = WorkingColorSpaceUtil::get_rec709_to_working_glsl_mat3(working_color_space);
+		if (wcs_mat3 != nullptr) {
+			code += "\n\t// Vertex Color Working Primaries Conversion\n\tif (!OUTPUT_IS_SRGB) {\n\t\tCOLOR.rgb = ";
+			code += wcs_mat3;
+			code += " * COLOR.rgb;\n\t}\n";
+		}
 	}
 	if (flags[FLAG_USE_POINT_SIZE]) {
 		code += R"(

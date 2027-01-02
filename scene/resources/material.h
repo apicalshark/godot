@@ -393,6 +393,7 @@ private:
 		uint64_t proximity_fade : 1;
 		uint64_t orm : 1;
 		uint64_t clearcoat_absorption : 1;
+		uint64_t working_color_space : 2;
 
 		// flag bitfield
 		uint32_t feature_mask;

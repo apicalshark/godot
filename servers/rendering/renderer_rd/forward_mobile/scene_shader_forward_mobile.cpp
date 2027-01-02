@@ -872,6 +872,7 @@ void SceneShaderForwardMobile::init(const String p_defines) {
 
 		actions.apply_luminance_multiplier = true; // apply luminance multiplier to screen texture
 		actions.check_multiview_samplers = true;
+		actions.convert_source_color_textures = true;
 
 		compiler.initialize(actions);
 	}
