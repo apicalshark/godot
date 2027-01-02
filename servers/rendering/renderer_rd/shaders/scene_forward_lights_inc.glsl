@@ -418,7 +418,17 @@ void light_compute(hvec3 N, hvec3 L, hvec3 V, half A, hvec3 light_color, bool is
 		// https://google.github.io/filament/Filament.html#lighting/occlusion/specularocclusion
 		half f90 = clamp(dot(f0, hvec3(50.0 * 0.33)), metallic, half(1.0));
 		hvec3 F = f0 + (f90 - f0) * cLdotH5;
+#ifdef USE_KULLA_CONTY_MS_HELPER
+		hvec3 specular_brdf_NL;
+		if (sc_use_kulla_conty_ms()) {
+			hvec3 f_ms = hvec3(eval_kulla_conty_f_ms(vec3(f0), float(cNdotL), float(cNdotV), float(alpha_ggx)));
+			specular_brdf_NL = (D * F * G + f_ms) * cNdotL;
+		} else {
+			specular_brdf_NL = energy_compensation * cNdotL * D * F * G;
+		}
+#else
 		hvec3 specular_brdf_NL = energy_compensation * cNdotL * D * F * G;
+#endif
 		specular_light += specular_brdf_NL * light_color * attenuation * cc_attenuation * specular_amount;
 #endif
 

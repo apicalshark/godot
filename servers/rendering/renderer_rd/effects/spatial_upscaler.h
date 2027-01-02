@@ -30,15 +30,38 @@
 
 #pragma once
 
+#include "core/math/vector2.h"
 #include "core/object/ref_counted.h"
+#include "servers/rendering/rendering_server_enums.h"
 
 class RenderSceneBuffersRD;
 
 class SpatialUpscaler {
 public:
+	struct Context {
+		Ref<RenderSceneBuffersRD> render_buffers;
+		RID source_texture;
+		RID destination_texture;
+		RID depth_texture;
+		RID velocity_texture;
+		uint32_t view_index = 0;
+		uint32_t frame_index = 0;
+		Vector2 jitter;
+		bool is_temporal = false;
+	};
+
 	virtual const Span<char> get_label() const = 0;
 	virtual void ensure_context(Ref<RenderSceneBuffersRD> p_render_buffers) = 0;
 	virtual void process(Ref<RenderSceneBuffersRD> p_render_buffers, RID p_source_rd_texture, RID p_destination_texture) = 0;
+
+	virtual bool is_temporal() const { return false; }
+	virtual void process_with_context(const Context &p_context);
+
+	static void register_plugin(RSE::ViewportScaling3DMode p_mode, SpatialUpscaler *p_upscaler);
+	static void unregister_plugin(RSE::ViewportScaling3DMode p_mode, SpatialUpscaler *p_upscaler = nullptr);
+	static SpatialUpscaler *get_plugin(RSE::ViewportScaling3DMode p_mode);
+	static bool has_plugin(RSE::ViewportScaling3DMode p_mode);
+	static void clear_plugins();
 
 	SpatialUpscaler() = default;
 	virtual ~SpatialUpscaler() = default;
