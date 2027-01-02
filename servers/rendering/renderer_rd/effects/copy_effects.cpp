@@ -34,6 +34,7 @@
 #include "servers/rendering/renderer_rd/renderer_compositor_rd.h"
 #include "servers/rendering/renderer_rd/storage_rd/material_storage.h"
 #include "servers/rendering/renderer_rd/uniform_set_cache_rd.h"
+#include "servers/rendering/working_color_space.h"
 
 #include <thirdparty/misc/cubemap_coeffs.h>
 
@@ -998,6 +999,7 @@ void CopyEffects::karis_bloom_downsample(RID p_source_rd_texture, RID p_dest_tex
 	karis_bloom.push_constant.exposure = p_exposure;
 	karis_bloom.push_constant.luminance_multiplier = p_luminance_multiplier;
 	karis_bloom.push_constant.auto_exposure_scale = p_auto_exposure_scale;
+	karis_bloom.push_constant.working_color_space = uint32_t(WorkingColorSpaceUtil::get_working_color_space());
 
 	RID default_sampler = material_storage->sampler_rd_get_default(RSE::CANVAS_ITEM_TEXTURE_FILTER_LINEAR, RSE::CANVAS_ITEM_TEXTURE_REPEAT_DISABLED);
 	RD::Uniform u_source_rd_texture(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 0, Vector<RID>({ default_sampler, p_source_rd_texture }));
@@ -1075,6 +1077,7 @@ void CopyEffects::karis_bloom_downsample_raster(RID p_source_rd_texture, RID p_d
 	blur_raster.push_constant.glow_luminance_cap = p_luminance_cap;
 	blur_raster.push_constant.luminance_multiplier = p_luminance_multiplier;
 	blur_raster.push_constant.glow_auto_exposure_scale = p_auto_exposure_scale;
+	blur_raster.push_constant.flags = (uint32_t(WorkingColorSpaceUtil::get_working_color_space()) & 3u) << BLUR_FLAG_WORKING_COLOR_SPACE_SHIFT;
 
 	RID default_sampler = material_storage->sampler_rd_get_default(RSE::CANVAS_ITEM_TEXTURE_FILTER_LINEAR, RSE::CANVAS_ITEM_TEXTURE_REPEAT_DISABLED);
 	RD::Uniform u_source_rd_texture(RD::UNIFORM_TYPE_SAMPLER_WITH_TEXTURE, 0, Vector<RID>({ default_sampler, p_source_rd_texture }));

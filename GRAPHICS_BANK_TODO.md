@@ -154,6 +154,7 @@ flowchart LR
 ### 1.4 Core transparency (OIT) & D-Buffer decal options
 - **Priority:** P2 | **Effort:** M–L | **Risk:** Medium | **Depends on:** 1.3
 - **Knowledge bank:** `atlas/visibility/transparency-and-foliage.md`
+- **Status:** Open PR #39 (unaudited stitch branch, not merged into `custom` HEAD `6225409aed`) implements this section; checkboxes stay open pending audit (same precedent as §1.1–1.3/§1.5).
 - **Current Godot state:**
   - Supports `alpha_to_coverage` / `alpha_to_coverage_and_one` (`shader_types.cpp:201,259-260`) and clustered decals (no D-Buffer penalty).
   - Zero WBOIT / MBOIT / PPLL / k-buffer support.
@@ -183,6 +184,7 @@ flowchart LR
 ### 1.6 Working color space upgrade (BT.2020 / ACEScg)
 - **Priority:** P2 | **Effort:** M | **Risk:** Medium | **Depends on:** 0.5
 - **Knowledge bank:** `atlas/shading/pbr-filtering.md`
+- **Status:** Open PR #38 (unaudited stitch branch, not merged into `custom` HEAD `6225409aed`) implements this section; checkboxes stay open pending audit.
 - **Current Godot state:**
   - Shading and `tonemap.glsl` operate in linear sRGB / Rec.709 primaries.
 - **Tasks:**
@@ -194,6 +196,7 @@ flowchart LR
 ### 1.7 Separate diffuse-only SSSS RT / Kulla-Conty `f_ms` / Checkerboard upscaler hooks
 - **Priority:** P2 | **Effort:** M | **Risk:** Low–Medium | **Depends on:** —
 - **Knowledge bank:** `atlas/shading/character-shading-and-perceptual-realism.md`, `atlas/shading/multiple-scattering-microfacet.md`, `atlas/post-process/upsampling-and-reconstruction.md`
+- **Status:** Open PR #40 (unaudited stitch branch, not merged into `custom` HEAD `6225409aed`) implements this section; checkboxes stay open pending audit.
 - **Current Godot state:**
   - SSSS compute pass (`shaders/effects/subsurface_scattering.glsl:9-80`) runs on combined buffers; no separate diffuse-only RT.
   - `integrate_dfg.glsl:97-101` + `scene_forward_clustered_inc.glsl:508-516` uses Turquin split-sum energy compensation, not Kulla-Conty reciprocal `f_ms`.
@@ -204,6 +207,18 @@ flowchart LR
   - [ ] Add optional 2×2 Q-buffer checkerboard mode and plugin hook in `spatial_upscaler.h`.
 - **Verification:**
   - Skin specular remains crisp under SSSS; white-furnace rough metal energy stays ~1.0.
+
+### 1.8 Slope-space detail-normal blending in built-in `BaseMaterial3D` (#51)
+- **Priority:** P2 | **Effort:** S | **Risk:** Low | **Depends on:** —
+- **Knowledge bank:** `atlas/shading/tangent-space-and-normal-blending.md`, `vault/derivations/tangent_space_and_normal_blending.md#L15-L28`
+- **Current Godot state:**
+  - Built-in detail-normal blending linearly mixes unit normals (`scene/resources/material.cpp:2091-2092`: `NORMAL_MAP = mix(NORMAL_MAP, detail_norm, detail_mask_tex.r)`), which attenuates bump amplitude whenever one layer is flat `(0,0,1)`.
+  - Slope-space `(x/z, y/z, 1)` blending is currently only available to custom-shader authors (Plugin matrix, L367), not built-in materials.
+- **Tasks:**
+  - [ ] Replace linear `mix()` detail/base normal blending in `material.cpp` codegen with slope-space blending (division-free additive form `f_add` where applicable), preserving exact flat-layer identity and negative-weight bump inversion.
+  - [ ] Keep tangent handedness `sigma` out of the slope blend (reconstruct `b = sigma * (n x t)` as today); do not use `normalize(lerp(n1, n2, t))` for additive detail layering.
+- **Verification:**
+  - Flat `(0,0,1)` detail layer leaves base-map slopes bit-identical; two non-flat layers blend without the amplitude shrinkage of linear mixing.
 
 ---
 
@@ -312,6 +327,7 @@ flowchart LR
   - [ ] Maintain a single per-frame TLAS in `RendererSceneCull` / `RendererSceneRenderRD` with bindless material/geometry metadata buffers.
   - [ ] Expose TLAS handle via `RenderSceneBuffersRD` / `RenderDataRD` so `CompositorEffect` plugins (ReSTIR GI, SHaRC, DDGI, HWRT shadows/reflections) can trace the live scene without duplicating geometry.
   - [ ] Enforce integer-ULP `offset_ray` along geometric normal (`wavefront-ray-offset` vs `fixed-world-space-ray-epsilon`).
+  - [ ] Add Hanika geometric shadow-terminator origin offset (`Δk` barycentric offset with `min(0, ·)` clamp, coarse tessellation) plus Wald far-field intersection origin shift as a shared RT helper, paired with microfacet shadowing falloff for normal-mapped bump terminators (`vault/algorithms/rt_precision_cones_and_reservoirs.md#L3-L14`) — distinct from `offset_ray` above; raster fragment shaders lack receiver barycentrics, so this lives in the RT path/plugins, not `shadow_normal_bias` (tracked in #21).
   - [ ] Provide merged-SDF fallback path for kitbashed overlapping meshes (`hwrt-kitbashed-overlapping-meshes`).
 - **Verification:**
   - Dynamic/static TLAS updates stay under budget with zero validation hazards; custom RT `CompositorEffect` traces live scene meshes.
@@ -366,12 +382,12 @@ flowchart LR
 | :--- | :--- | :--- | :--- |
 | **Material BRDFs** | Automotive car paint (Beer-Lambert, Belcour 2/3-lobe, orange peel, flakes/glints), dual-lobe skin, Chiang `R/TT/TRT/TRRT+` hair BCSDF, Snell eye, KSK diffuse, Chan (2018) / Hammon (2017) / EON (2025) diffuse (per-material override), Charlie sheen, Ashikhmin velvet, thin-film iridescence (`<= 1 um`), exact Fresnel/TIR/BTDF, slope-space `(x/z, y/z, 1)` detail normals, wet porosity/puddles/ripples/streaks | `SHADER_SPATIAL` (`fragment` / `light`) | Per-material shader override |
 | **Sky / Fog / Math** | Analytic solar disk, volumetric clouds, local fog volumes, Monte Carlo / MIS / QMC helpers, tight cutouts, ordered-dither LODs, oblique near-plane / frustum-extraction math | `SHADER_SKY` / `SHADER_FOG` / GDScript / C# | Standard scene resources |
-| **Asset Pipeline** | Coverage-preserving alpha-mip generator (premultiply/dilate RGB), Texture Sets packer | EditorImportPlugin | Offline import |
+| **Asset Pipeline** | Texture Sets packer (coverage-preserving alpha-mip generation is already core, opt-in: `mipmaps/preserve_alpha_test_coverage` at `resource_importer_texture.cpp:283`, default off, via `Image::generate_mipmaps` `core/io/image.cpp:2269-2299`) | EditorImportPlugin | Offline import |
 | **Adaptive Control** | Closed-loop DRS hysteresis (`Viewport.scaling_3d_scale`), VR 3-rule quality ladder (1.4× cap), amortized 1–2 face/frame cubemap scheduler, geometry clipmaps, headlight volumetric cones | GDScript / C# Addon | Runtime node/controller |
 | **Atmosphere / AO** | Hillaire (2020) `256×64` / `32×32` / `192×108` / `32³` LUTs; custom GTAO | `GDExtension` + `CompositorEffect` | `POST_SKY` / `PRE_TRANSPARENT` / `PRE_OPAQUE` (`needs_normal_roughness`) |
 | **Post-Process** | Post-tonemap FXAA, compute SMAA T2x, tile motion blur, Karis dual-filter bloom, standalone CAS/RCAS, post-AA CA, TPDF dither | `GDExtension` + `CompositorEffect` | `POST_TRANSPARENT` (`access_resolved_color`, `needs_motion_vectors`) |
 | **Reflections / VFX** | Stochastic GGX SSSR + PCC override; standalone WBOIT / half-res bilateral VFX; custom 64 B clustered decals | `GDExtension` + `CompositorEffect` | `POST_OPAQUE` / `PRE_TRANSPARENT` (`needs_normal_roughness`, `needs_separate_specular`) |
-| **Compute / SWRT** | Onesweep radix sort (2 MB ring); standalone TVB 2.0 compute rasterizer / 2-pass HZB (note Metal 64-bit LDS atomic gap); 3D DDA / SVO / SVDAG / `BVH8` SWRT; 2D/screen-space Radiance Cascades (with bilinear start-point fix) | `GDExtension` + `RenderingDevice` | Compute queues + `compute_list_dispatch_indirect` |
+| **Compute / SWRT** | Onesweep radix sort (2 MB ring); standalone TVB 2.0 compute rasterizer / 2-pass HZB (note Metal 64-bit LDS atomic gap); 3D DDA / SVO / SVDAG / `BVH8` SWRT; 2D/screen-space Radiance Cascades (with bilinear start-point fix); SVOGI voxel-cone GI as non-RT dynamic-GI plugin (bank replaces leaky LPV/SH-flux with SVOGI, `vault/algorithms/cryengine_svogi_and_ssdo.md#L15-L52`; depends on §1.5 GI-suppression hooks; evaluation tracked in #52) | `GDExtension` + `RenderingDevice` | Compute queues + `compute_list_dispatch_indirect` |
 | **Standalone HWRT** | Wavefront GPU path tracer, Guo 2018 random-walk BSDF, Heitz/Dupuy VNDF, hero-wavelength spectral (`C=4`), experimental ReSTIR GI / SHaRC / ReGIR / ray cones | `GDExtension` + `RenderingDevice` RT | 4.9 `blas_*` / `tlas_*` / `raytracing_list_*` / `trace_rays` (plugin owns scene sync until **3.1** lands) |
 
 ---

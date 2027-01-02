@@ -82,6 +82,10 @@ layout(constant_id = 18) const bool tonemapper_gt_uchimura = false;
 layout(constant_id = 19) const bool use_tpdf_dithering = false;
 layout(constant_id = 20) const bool use_ictcp_highlight_mapping = false;
 layout(constant_id = 21) const bool use_karis_bloom = false;
+layout(constant_id = 22) const bool working_color_space_rec2020 = false;
+layout(constant_id = 23) const bool working_color_space_acescg = false;
+
+#include "../working_color_space_inc.glsl"
 
 layout(push_constant, std430) uniform Params {
 	vec3 bcs;
@@ -131,9 +135,18 @@ vec3 tonemap_filmic(vec3 color) {
 	return color_tonemapped / params.tonemapper_params.x;
 }
 
+uint get_working_color_space() {
+	if (working_color_space_rec2020) {
+		return WORKING_COLOR_SPACE_REC2020;
+	} else if (working_color_space_acescg) {
+		return WORKING_COLOR_SPACE_ACESCG;
+	}
+	return WORKING_COLOR_SPACE_REC709;
+}
+
 // Adapted from https://github.com/TheRealMJP/BakingLab/blob/master/BakingLab/ACES.hlsl
 // (MIT License).
-vec3 tonemap_aces(vec3 color) {
+vec3 tonemap_aces(vec3 color, uint working_color_space) {
 	// These constants must match the those in the C++ code that calculates the parameters.
 	const float exposure_bias = 1.8f;
 	const float A = 0.0245786f;
@@ -142,11 +155,25 @@ vec3 tonemap_aces(vec3 color) {
 	const float D = 0.432951f;
 	const float E = 0.238081f;
 
-	// Exposure bias baked into transform to save shader instructions. Equivalent to `color *= exposure_bias`
-	const mat3 rgb_to_rrt = mat3(
-			vec3(0.59719f * exposure_bias, 0.35458f * exposure_bias, 0.04823f * exposure_bias),
-			vec3(0.07600f * exposure_bias, 0.90834f * exposure_bias, 0.01566f * exposure_bias),
-			vec3(0.02840f * exposure_bias, 0.13383f * exposure_bias, 0.83777f * exposure_bias));
+	// Exposure bias baked into transform to save shader instructions. Equivalent to `color *= exposure_bias`.
+	// Note: `color *= M` uses row-vector multiplication, so each vec3 is a row of the linear transform.
+	mat3 rgb_to_rrt;
+	if (working_color_space == WORKING_COLOR_SPACE_REC2020) {
+		rgb_to_rrt = mat3(
+				vec3(0.946590f * exposure_bias, 0.045919f * exposure_bias, 0.007491f * exposure_bias),
+				vec3(0.012779f * exposure_bias, 0.982823f * exposure_bias, 0.004399f * exposure_bias),
+				vec3(0.015283f * exposure_bias, 0.050665f * exposure_bias, 0.934052f * exposure_bias));
+	} else if (working_color_space == WORKING_COLOR_SPACE_ACESCG) {
+		rgb_to_rrt = mat3(
+				vec3(0.970895f * exposure_bias, 0.026958f * exposure_bias, 0.002146f * exposure_bias),
+				vec3(0.010891f * exposure_bias, 0.986963f * exposure_bias, 0.002146f * exposure_bias),
+				vec3(0.010882f * exposure_bias, 0.026969f * exposure_bias, 0.962149f * exposure_bias));
+	} else {
+		rgb_to_rrt = mat3(
+				vec3(0.59719f * exposure_bias, 0.35458f * exposure_bias, 0.04823f * exposure_bias),
+				vec3(0.07600f * exposure_bias, 0.90834f * exposure_bias, 0.01566f * exposure_bias),
+				vec3(0.02840f * exposure_bias, 0.13383f * exposure_bias, 0.83777f * exposure_bias));
+	}
 
 	const mat3 odt_to_rgb = mat3(
 			vec3(1.60475f, -0.53108f, -0.07367f),
@@ -193,30 +220,35 @@ vec3 allenwp_curve(vec3 x) {
 // This code is based off of the script that generates the AgX_Base_sRGB.cube LUT that Blender uses.
 // Source: https://github.com/EaryChow/AgX_LUT_Gen/blob/main/AgXBasesRGB.py
 // Colorspace transformation source: https://www.colour-science.org:8010/apps/rgb_colourspace_transformation_matrix
-vec3 tonemap_agx(vec3 color) {
+vec3 tonemap_agx(vec3 color, uint working_color_space) {
 	// Input color should be non-negative!
 	// Large negative values in one channel and large positive values in other
 	// channels can result in a colour that appears darker and more saturated than
 	// desired after passing it through the inset matrix. For this reason, it is
 	// best to prevent negative input values.
-	// This is done before the Rec. 2020 transform to allow the Rec. 2020
-	// transform to be combined with the AgX inset matrix. This results in a loss
-	// of color information that could be correctly interpreted within the
-	// Rec. 2020 color space as positive RGB values, but is often not worth
-	// the performance cost of an additional matrix multiplication.
-	//
-	// Additionally, this AgX configuration was created subjectively based on
-	// output appearance in the Rec. 709 color gamut, so it is possible that these
-	// matrices will not perform well with non-Rec. 709 output (more testing with
-	// future wide-gamut displays is be needed).
 	// See this comment from the author on the decisions made to create the matrices:
 	// https://github.com/godotengine/godot-proposals/issues/12317#issuecomment-2835824250
 
-	// Combined Rec. 709 to Rec. 2020 and Blender AgX inset matrices:
-	const mat3 rec709_to_rec2020_agx_inset_matrix = mat3(
-			0.544814746488245, 0.140416948464053, 0.0888104196149096,
-			0.373787398372697, 0.754137554567394, 0.178871756420858,
-			0.0813978551390581, 0.105445496968552, 0.732317823964232);
+	mat3 working_to_agx_inset_matrix;
+	if (working_color_space == WORKING_COLOR_SPACE_REC2020) {
+		// Pure Blender AgX Rec.2020 inset matrix (column-major).
+		working_to_agx_inset_matrix = mat3(
+				0.85662715, 0.13731897, 0.11189821,
+				0.09512124, 0.76124199, 0.07679942,
+				0.04825161, 0.10143904, 0.81130237);
+	} else if (working_color_space == WORKING_COLOR_SPACE_ACESCG) {
+		// Combined ACEScg -> Rec.2020 and Blender AgX inset matrices (column-major).
+		working_to_agx_inset_matrix = mat3(
+				0.87829490, 0.13865576, 0.11054901,
+				0.07715912, 0.75941434, 0.05438985,
+				0.04454598, 0.10192990, 0.83506114);
+	} else {
+		// Combined Rec. 709 to Rec. 2020 and Blender AgX inset matrices:
+		working_to_agx_inset_matrix = mat3(
+				0.544814746488245, 0.140416948464053, 0.0888104196149096,
+				0.373787398372697, 0.754137554567394, 0.178871756420858,
+				0.0813978551390581, 0.105445496968552, 0.732317823964232);
+	}
 
 	// Combined inverse AgX outset matrix and Rec. 2020 to Rec. 709 matrices.
 	const mat3 agx_outset_rec2020_to_rec709_matrix = mat3(
@@ -225,7 +257,7 @@ vec3 tonemap_agx(vec3 color) {
 			-0.108898916004672, -0.0270845997150571, 1.40253671195648);
 
 	// Apply inset matrix.
-	color = rec709_to_rec2020_agx_inset_matrix * color;
+	color = working_to_agx_inset_matrix * color;
 
 	// Use the allenwp tonemapping curve to match the Blender AgX curve while
 	// providing stability across all variable dyanimc range (SDR, HDR, EDR).
@@ -235,12 +267,12 @@ vec3 tonemap_agx(vec3 color) {
 	// with very bright inputs.
 	color = min(vec3(params.output_max_value), color);
 
-	// Apply outset to make the result more chroma-laden and then go back to Rec. 709.
+	// Apply outset to make the result more chroma-laden and then go back to Rec. 709 (scRGB).
 	color = agx_outset_rec2020_to_rec709_matrix * color;
 
 	// Blender's lusRGB.compensate_low_side is too complex for this shader, so
 	// simply return the color, even if it has negative components. These negative
-	// components may be useful for subsequent color adjustments.
+	// components may be useful for subsequent color adjustments and wide-gamut scRGB output.
 	return color;
 }
 
@@ -248,41 +280,48 @@ vec3 tonemap_agx(vec3 color) {
 
 vec3 linear_to_srgb(vec3 color) {
 	const vec3 a = vec3(0.055f);
-	return mix((vec3(1.0f) + a) * pow(color.rgb, vec3(1.0f / 2.4f)) - a, 12.92f * color.rgb, lessThan(color.rgb, vec3(0.0031308f)));
+	return mix((vec3(1.0f) + a) * pow(max(color.rgb, vec3(0.0f)), vec3(1.0f / 2.4f)) - a, 12.92f * color.rgb, lessThan(color.rgb, vec3(0.0031308f)));
 }
 
 vec3 srgb_to_linear(vec3 color) {
 	const vec3 a = vec3(0.055f);
-	return mix(pow((color.rgb + a) * (1.0f / (vec3(1.0f) + a)), vec3(2.4f)), color.rgb * (1.0f / 12.92f), lessThan(color.rgb, vec3(0.04045f)));
+	return mix(pow(max((color.rgb + a) * (1.0f / (vec3(1.0f) + a)), vec3(0.0f)), vec3(2.4f)), color.rgb * (1.0f / 12.92f), lessThan(color.rgb, vec3(0.04045f)));
 }
 
-vec3 apply_tonemapping(vec3 color) { // inputs are LINEAR
+vec3 apply_tonemapping(vec3 color) { // inputs are LINEAR in active working primaries
+	uint working_space = get_working_color_space();
 	if (tonemapper_linear) {
-		return color;
+		return (working_space != WORKING_COLOR_SPACE_REC709) ? working_color_space_to_rec709(color, working_space) : color;
 	}
 
 	// Ensure color values passed to tonemappers are positive.
 	// They can be negative in the case of negative lights, which leads to undesired behavior.
 	color = max(vec3(0.0), color);
-	vec3 mapped;
+	if (tonemapper_aces) {
+		return tonemap_aces(color, working_space);
+	}
+	if (tonemapper_agx) {
+		return tonemap_agx(color, working_space);
+	}
 
+	vec3 mapped;
 	if (tonemapper_reinhard) {
 		mapped = tonemap_reinhard(color);
 	} else if (tonemapper_filmic) {
 		mapped = tonemap_filmic(color);
-	} else if (tonemapper_aces) {
-		mapped = tonemap_aces(color);
 	} else if (tonemapper_khronos_pbr_neutral) {
 		mapped = tonemap_khronos_pbr_neutral(color);
-	} else if (tonemapper_gt_uchimura) {
+	} else { // tonemapper_gt_uchimura
 		mapped = tonemap_gt_uchimura(color);
-	} else { // tonemapper_agx
-		mapped = tonemap_agx(color);
 	}
 
 	// ACES and AgX already perform perceptual highlight desaturation; skip ICtCp mapping for them to avoid double-desaturation.
-	if (use_ictcp_highlight_mapping && !tonemapper_aces && !tonemapper_agx) {
-		mapped = apply_ictcp_highlight_mapping(color, mapped);
+	if (use_ictcp_highlight_mapping) {
+		mapped = apply_ictcp_highlight_mapping(color, mapped, working_space);
+	}
+
+	if (working_space != WORKING_COLOR_SPACE_REC709) {
+		mapped = working_color_space_to_rec709(mapped, working_space);
 	}
 
 	return mapped;
@@ -399,14 +438,14 @@ void main() {
 		if (use_karis_bloom) {
 			vec3 glow = gather_glow();
 			if (use_glow_map) {
-				glow = mix(glow, texture(glow_map, uv_interp).rgb * glow, params.glow_map_strength);
+				glow = mix(glow, working_color_space_from_rec709(texture(glow_map, uv_interp).rgb, get_working_color_space()) * glow, params.glow_map_strength);
 			}
 			float beta = clamp(params.karis_scatter, 0.03, 0.08);
 			color.rgb = mix(color.rgb, glow, beta);
 		} else if (!glow_mode_softlight) {
 			vec3 glow = gather_glow() * params.glow_intensity;
 			if (use_glow_map) {
-				glow = mix(glow, texture(glow_map, uv_interp).rgb * glow, params.glow_map_strength);
+				glow = mix(glow, working_color_space_from_rec709(texture(glow_map, uv_interp).rgb, get_working_color_space()) * glow, params.glow_map_strength);
 			}
 
 			if (glow_mode_mix) {
@@ -431,7 +470,7 @@ void main() {
 		// can exceed a 1.0 output value.
 		vec3 glow = gather_glow() * params.glow_intensity;
 		if (use_glow_map) {
-			glow = mix(glow, texture(glow_map, uv_interp).rgb * glow, params.glow_map_strength);
+			glow = mix(glow, working_color_space_from_rec709(texture(glow_map, uv_interp).rgb, get_working_color_space()) * glow, params.glow_map_strength);
 		}
 		glow = apply_tonemapping(glow);
 		color.rgb = apply_glow(color.rgb, glow, params.white);

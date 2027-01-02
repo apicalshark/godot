@@ -3756,6 +3756,11 @@ void RenderingServer::init() {
 	GLOBAL_DEF("rendering/driver/depth_prepass/partial_prepass", true);
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/driver/depth_prepass/prepass_min_screen_coverage", PROPERTY_HINT_RANGE, "0.0,1.0,0.01"), 0.10f);
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/driver/depth_prepass/near_alpha_test_screen_coverage", PROPERTY_HINT_RANGE, "0.0,1.0,0.01"), 0.08f);
+	GLOBAL_DEF("rendering/transparency/wboit/enable", false);
+	GLOBAL_DEF(PropertyInfo(Variant::INT, "rendering/transparency/reduced_res_vfx/mode", PROPERTY_HINT_ENUM, "Disabled,Half Resolution,Quarter Resolution"), 0);
+	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/transparency/reduced_res_vfx/bilateral_depth_sigma", PROPERTY_HINT_RANGE, "0.01,10.0,0.01,or_greater"), 0.5f);
+	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/transparency/reduced_res_vfx/bilateral_spatial_sigma", PROPERTY_HINT_RANGE, "0.1,4.0,0.05"), 1.0f);
+	GLOBAL_DEF("rendering/decals/d_buffer/enable", false);
 	GLOBAL_DEF("rendering/renderer/mobile/warn_on_subpass_break", false);
 
 	GLOBAL_DEF_RST("rendering/textures/default_filters/use_nearest_mipmap_filter", false);

@@ -43,6 +43,7 @@
 #include "servers/rendering/rendering_server_enums.h"
 #include "servers/rendering/shader_include_db.h"
 #include "servers/rendering/storage/camera_attributes_storage.h"
+#include "servers/rendering/working_color_space.h"
 
 void get_vogel_disk(float *r_kernel, int p_sample_count) {
 	const float golden_angle = 2.4;
@@ -124,13 +125,14 @@ Ref<Image> RendererSceneRenderRD::environment_bake_panorama(RID p_env, bool p_ba
 	}
 	use_octmap = use_octmap || (environment_background == RSE::ENV_BG_SKY && environment_get_sky(p_env).is_valid());
 
+	const RD::WorkingColorSpace working_color_space = WorkingColorSpaceUtil::get_working_color_space();
 	Color ambient_color;
 	float ambient_color_sky_mix = 0.0;
 	if (use_ambient_light) {
 		ambient_color_sky_mix = environment_get_ambient_sky_contribution(p_env);
 		const float ambient_energy = environment_get_ambient_light_energy(p_env);
 		ambient_color = environment_get_ambient_light(p_env);
-		ambient_color = ambient_color.srgb_to_linear();
+		ambient_color = WorkingColorSpaceUtil::srgb_to_working_linear(ambient_color, working_color_space);
 		ambient_color.r *= ambient_energy;
 		ambient_color.g *= ambient_energy;
 		ambient_color.b *= ambient_energy;
@@ -149,7 +151,7 @@ Ref<Image> RendererSceneRenderRD::environment_bake_panorama(RID p_env, bool p_ba
 	} else {
 		const float bg_energy_multiplier = environment_get_bg_energy_multiplier(p_env);
 		Color panorama_color = ((environment_background == RSE::ENV_BG_CLEAR_COLOR) ? RSG::texture_storage->get_default_clear_color() : environment_get_bg_color(p_env));
-		panorama_color = panorama_color.srgb_to_linear();
+		panorama_color = WorkingColorSpaceUtil::srgb_to_working_linear(panorama_color, working_color_space);
 		panorama_color.r *= bg_energy_multiplier;
 		panorama_color.g *= bg_energy_multiplier;
 		panorama_color.b *= bg_energy_multiplier;
@@ -867,6 +869,7 @@ void RendererSceneRenderRD::_render_buffers_post_process_and_tonemap(const Rende
 		tonemap.use_1d_color_correction = false;
 		tonemap.color_correction_texture = texture_storage->texture_rd_get_default(RendererRD::TextureStorage::DEFAULT_RD_TEXTURE_3D_WHITE);
 		tonemap.convert_to_srgb = !using_hdr;
+		tonemap.working_color_space = WorkingColorSpaceUtil::get_working_color_space();
 
 		if (can_use_effects && p_render_data->environment.is_valid()) {
 			tonemap.use_bcs = environment_get_adjustments_enabled(p_render_data->environment);
@@ -1184,6 +1187,7 @@ void RendererSceneRenderRD::_post_process_subpass(RID p_source_texture, RID p_fr
 	tonemap.use_1d_color_correction = false;
 	tonemap.color_correction_texture = texture_storage->texture_rd_get_default(RendererRD::TextureStorage::DEFAULT_RD_TEXTURE_3D_WHITE);
 	tonemap.convert_to_srgb = !using_hdr;
+	tonemap.working_color_space = WorkingColorSpaceUtil::get_working_color_space();
 
 	if (can_use_effects && p_render_data->environment.is_valid()) {
 		tonemap.use_bcs = environment_get_adjustments_enabled(p_render_data->environment);
