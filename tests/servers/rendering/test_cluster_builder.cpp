@@ -320,6 +320,188 @@ TEST_CASE("[ClusterBuilder] Analytic OBB-vs-AABB SAT culling") {
 	CHECK_FALSE(ClusterBuilderRD::test_obb_aabb(center, bound_r, ax, ay, az, ext, Vector3(-2.0f, 1.5f, -10.2f), Vector3(-1.5f, 2.0f, -9.8f)));
 }
 
+TEST_CASE("[ClusterBuilder] Per-cluster decal normal-modification encoding") {
+	// Albedo/ORM/emission-only decal keeps non-negative bound radius and does not disable normal cones.
+	const float enc_no_normal = ClusterBuilderRD::encode_decal_bound_radius(3.5f, false);
+	CHECK_FALSE(ClusterBuilderRD::decal_bound_radius_modifies_normal(enc_no_normal));
+	CHECK(Math::is_equal_approx(Math::abs(enc_no_normal), 3.5f));
+
+	// Normal-modifying decal encodes negative sign bit while preserving magnitude for OBB bounding-sphere test.
+	const float enc_normal = ClusterBuilderRD::encode_decal_bound_radius(3.5f, true);
+	CHECK(ClusterBuilderRD::decal_bound_radius_modifies_normal(enc_normal));
+	CHECK(Math::is_equal_approx(Math::abs(enc_normal), 3.5f));
+
+	// Even a degenerate zero-radius normal-modifying decal encodes strictly negative so shader sign check holds.
+	const float enc_tiny = ClusterBuilderRD::encode_decal_bound_radius(0.0f, true);
+	CHECK(ClusterBuilderRD::decal_bound_radius_modifies_normal(enc_tiny));
+	CHECK(enc_tiny < 0.0f);
+}
+
+TEST_CASE("[ClusterBuilder] Narrowed normal-cone, per-material, and partial-prepass gating") {
+	auto make_standard_full_prepass_cfg = []() {
+		ClusterBuilderRD::ClusterFilterConfig cfg;
+		cfg.has_depth_prepass = true;
+		cfg.has_render_buffer_data = true;
+		cfg.has_normal_roughness = true;
+		cfg.has_opaque_normal_cone_compatible = true;
+		cfg.has_opaque_non_vertex_lighting = true;
+		return cfg;
+	};
+
+	// Standard mono opaque scene with full depth + normal-roughness prepass (including scenes with decals):
+	// both sparse depth filtering and 54-bin normal-cone culling stay active without building unfiltered clusters.
+	{
+		ClusterBuilderRD::ClusterFilterConfig cfg = make_standard_full_prepass_cfg();
+		ClusterBuilderRD::ClusterFilterDecision d = ClusterBuilderRD::resolve_filter_decision(cfg);
+		CHECK(d.use_depth_cluster_filtering);
+		CHECK(d.use_normal_cone_culling);
+		CHECK_FALSE(d.opaque_needs_unfiltered_fallback);
+		CHECK_FALSE(d.build_unfiltered_clusters);
+	}
+
+	// Mixed scene: standard PBR opaque + RIM/toon/SSS/clearcoat/custom-light opaque material.
+	// Normal-cone culling remains ON for compatible opaque surfaces; incompatible surfaces fall back per-material.
+	{
+		ClusterBuilderRD::ClusterFilterConfig cfg = make_standard_full_prepass_cfg();
+		cfg.has_opaque_normal_cone_incompatible = true;
+		ClusterBuilderRD::ClusterFilterDecision d = ClusterBuilderRD::resolve_filter_decision(cfg);
+		CHECK(d.use_depth_cluster_filtering);
+		CHECK(d.use_normal_cone_culling);
+		CHECK(d.opaque_needs_unfiltered_fallback);
+		CHECK(d.fallback_for_normal_cone_incompatible);
+		CHECK_FALSE(d.fallback_for_vertex_lighting);
+		CHECK_FALSE(d.fallback_for_non_tier0);
+		CHECK(d.build_unfiltered_clusters);
+	}
+
+	// All-incompatible scene (e.g. 100% toon-shaded): skip normal-cone pass, keep sparse depth filtering with no fallback needed.
+	{
+		ClusterBuilderRD::ClusterFilterConfig cfg = make_standard_full_prepass_cfg();
+		cfg.has_opaque_normal_cone_compatible = false;
+		cfg.has_opaque_normal_cone_incompatible = true;
+		ClusterBuilderRD::ClusterFilterDecision d = ClusterBuilderRD::resolve_filter_decision(cfg);
+		CHECK(d.use_depth_cluster_filtering);
+		CHECK_FALSE(d.use_normal_cone_culling);
+		CHECK_FALSE(d.opaque_needs_unfiltered_fallback);
+		CHECK_FALSE(d.fallback_for_normal_cone_incompatible);
+		CHECK_FALSE(d.build_unfiltered_clusters);
+	}
+
+	// Mixed fragment-lit + per-material vertex-lit opaque surfaces: sparse depth + normal cones remain ON for fragment-lit
+	// surfaces while vertex-lit surfaces fall back per-material to unfiltered clusters.
+	{
+		ClusterBuilderRD::ClusterFilterConfig cfg = make_standard_full_prepass_cfg();
+		cfg.has_opaque_vertex_lighting = true;
+		ClusterBuilderRD::ClusterFilterDecision d = ClusterBuilderRD::resolve_filter_decision(cfg);
+		CHECK(d.use_depth_cluster_filtering);
+		CHECK(d.use_normal_cone_culling);
+		CHECK(d.opaque_needs_unfiltered_fallback);
+		CHECK(d.fallback_for_vertex_lighting);
+		CHECK(d.build_unfiltered_clusters);
+	}
+
+	// Global force_vertex_shading or all-vertex-lit opaque disables sparse depth filtering cleanly.
+	{
+		ClusterBuilderRD::ClusterFilterConfig cfg = make_standard_full_prepass_cfg();
+		cfg.force_vertex_shading = true;
+		ClusterBuilderRD::ClusterFilterDecision d = ClusterBuilderRD::resolve_filter_decision(cfg);
+		CHECK_FALSE(d.use_depth_cluster_filtering);
+		CHECK_FALSE(d.use_normal_cone_culling);
+		CHECK(d.build_unfiltered_clusters);
+	}
+	{
+		ClusterBuilderRD::ClusterFilterConfig cfg = make_standard_full_prepass_cfg();
+		cfg.has_opaque_non_vertex_lighting = false;
+		cfg.has_opaque_normal_cone_compatible = false;
+		cfg.has_opaque_vertex_lighting = true;
+		ClusterBuilderRD::ClusterFilterDecision d = ClusterBuilderRD::resolve_filter_decision(cfg);
+		CHECK_FALSE(d.use_depth_cluster_filtering);
+		CHECK_FALSE(d.use_normal_cone_culling);
+		CHECK(d.build_unfiltered_clusters);
+	}
+
+	// Partial Tier-0 depth prepass (PR #36) + sparse cluster filtering (PR #35) coexistence:
+	// Case A: Tier 0 + Tiers 1-3 both present -> Tier 0 uses sparse depth clusters, Tiers 1-3 fall back to unfiltered.
+	{
+		ClusterBuilderRD::ClusterFilterConfig cfg = make_standard_full_prepass_cfg();
+		cfg.use_partial_depth_prepass = true;
+		cfg.has_normal_roughness = false;
+		cfg.has_tier0_prepass_elements = true;
+		cfg.has_non_tier0_opaque_elements = true;
+		ClusterBuilderRD::ClusterFilterDecision d = ClusterBuilderRD::resolve_filter_decision(cfg);
+		CHECK(d.use_depth_cluster_filtering);
+		CHECK_FALSE(d.use_normal_cone_culling);
+		CHECK(d.opaque_needs_unfiltered_fallback);
+		CHECK(d.fallback_for_non_tier0);
+		CHECK(d.build_unfiltered_clusters);
+	}
+
+	// Case B: Partial prepass where all opaque surfaces qualify for Tier 0 -> sparse depth clusters only, no unfiltered needed.
+	{
+		ClusterBuilderRD::ClusterFilterConfig cfg = make_standard_full_prepass_cfg();
+		cfg.use_partial_depth_prepass = true;
+		cfg.has_normal_roughness = false;
+		cfg.has_tier0_prepass_elements = true;
+		cfg.has_non_tier0_opaque_elements = false;
+		ClusterBuilderRD::ClusterFilterDecision d = ClusterBuilderRD::resolve_filter_decision(cfg);
+		CHECK(d.use_depth_cluster_filtering);
+		CHECK_FALSE(d.opaque_needs_unfiltered_fallback);
+		CHECK_FALSE(d.fallback_for_non_tier0);
+		CHECK_FALSE(d.build_unfiltered_clusters);
+	}
+
+	// Case C: Partial prepass with zero Tier-0 opaque consumers -> skip sparse compaction cleanly, use unfiltered clusters.
+	{
+		ClusterBuilderRD::ClusterFilterConfig cfg = make_standard_full_prepass_cfg();
+		cfg.use_partial_depth_prepass = true;
+		cfg.has_normal_roughness = false;
+		cfg.has_tier0_prepass_elements = false;
+		cfg.has_non_tier0_opaque_elements = true;
+		ClusterBuilderRD::ClusterFilterDecision d = ClusterBuilderRD::resolve_filter_decision(cfg);
+		CHECK_FALSE(d.use_depth_cluster_filtering);
+		CHECK_FALSE(d.use_normal_cone_culling);
+		CHECK(d.build_unfiltered_clusters);
+	}
+
+	// Transparent / volumetric fog require unfiltered clusters while keeping sparse + normal cones active for opaque.
+	{
+		ClusterBuilderRD::ClusterFilterConfig cfg = make_standard_full_prepass_cfg();
+		cfg.has_alpha_elements = true;
+		ClusterBuilderRD::ClusterFilterDecision d = ClusterBuilderRD::resolve_filter_decision(cfg);
+		CHECK(d.use_depth_cluster_filtering);
+		CHECK(d.use_normal_cone_culling);
+		CHECK_FALSE(d.opaque_needs_unfiltered_fallback);
+		CHECK(d.build_unfiltered_clusters);
+	}
+	{
+		ClusterBuilderRD::ClusterFilterConfig cfg = make_standard_full_prepass_cfg();
+		cfg.using_volumetric_fog = true;
+		ClusterBuilderRD::ClusterFilterDecision d = ClusterBuilderRD::resolve_filter_decision(cfg);
+		CHECK(d.use_depth_cluster_filtering);
+		CHECK(d.use_normal_cone_culling);
+		CHECK_FALSE(d.opaque_needs_unfiltered_fallback);
+		CHECK(d.build_unfiltered_clusters);
+	}
+
+	// Multiview and reflection probes always take the unfiltered path.
+	{
+		ClusterBuilderRD::ClusterFilterConfig cfg = make_standard_full_prepass_cfg();
+		cfg.is_multiview = true;
+		ClusterBuilderRD::ClusterFilterDecision d = ClusterBuilderRD::resolve_filter_decision(cfg);
+		CHECK_FALSE(d.use_depth_cluster_filtering);
+		CHECK_FALSE(d.use_normal_cone_culling);
+		CHECK(d.build_unfiltered_clusters);
+	}
+	{
+		ClusterBuilderRD::ClusterFilterConfig cfg = make_standard_full_prepass_cfg();
+		cfg.is_reflection_probe = true;
+		ClusterBuilderRD::ClusterFilterDecision d = ClusterBuilderRD::resolve_filter_decision(cfg);
+		CHECK_FALSE(d.use_depth_cluster_filtering);
+		CHECK_FALSE(d.use_normal_cone_culling);
+		CHECK(d.build_unfiltered_clusters);
+	}
+}
+
 #ifdef MODULE_GLSLANG_ENABLED
 static String expand_glsl_includes(const String &p_path, int p_depth = 0) {
 	if (p_depth > 8) {

@@ -150,7 +150,35 @@ public:
 		ELEMENT_TYPE_MAX,
 	};
 
-	// Pure math helpers exposed for unit testing and shared CPU/GPU parity.
+	struct ClusterFilterConfig {
+		bool is_multiview = false;
+		bool is_reflection_probe = false;
+		bool has_depth_prepass = false;
+		bool use_partial_depth_prepass = false;
+		bool has_render_buffer_data = false;
+		bool has_normal_roughness = false;
+		bool force_vertex_shading = false;
+		bool has_opaque_normal_cone_compatible = false;
+		bool has_opaque_normal_cone_incompatible = false;
+		bool has_opaque_vertex_lighting = false;
+		bool has_opaque_non_vertex_lighting = false;
+		bool has_tier0_prepass_elements = false;
+		bool has_non_tier0_opaque_elements = false;
+		bool has_alpha_elements = false;
+		bool using_volumetric_fog = false;
+	};
+
+	struct ClusterFilterDecision {
+		bool use_depth_cluster_filtering = false;
+		bool use_normal_cone_culling = false;
+		bool build_unfiltered_clusters = false;
+		bool opaque_needs_unfiltered_fallback = false;
+		bool fallback_for_normal_cone_incompatible = false;
+		bool fallback_for_vertex_lighting = false;
+		bool fallback_for_non_tier0 = false;
+	};
+
+	// Pure math & gating helpers exposed for unit testing and shared CPU/GPU parity.
 	static void compute_slice_params(float p_z_near, float p_z_far, bool p_orthogonal, float &r_z_scale, float &r_z_offset, bool &r_use_exponential);
 	static uint32_t compute_z_slice(float p_depth, float p_z_scale, float p_z_offset, bool p_use_exponential);
 	static float compute_depth_from_slice(uint32_t p_slice, float p_z_scale, float p_z_offset, float p_z_far, bool p_use_exponential);
@@ -159,6 +187,9 @@ public:
 	static bool test_spot_cone_aabb(const Vector3 &p_apex, const Vector3 &p_dir, float p_range, float p_cos_half_angle, float p_sin_half_angle, const Vector3 &p_aabb_min, const Vector3 &p_aabb_max);
 	static bool test_obb_aabb(const Vector3 &p_center, float p_bound_radius, const Vector3 &p_ax, const Vector3 &p_ay, const Vector3 &p_az, const Vector3 &p_extents, const Vector3 &p_aabb_min, const Vector3 &p_aabb_max);
 	static bool test_light_behind_normal_cone(const Vector3 &p_light_pos, float p_proj_bias, float p_dist_bias, const Vector3 &p_aabb_min, const Vector3 &p_aabb_max, const Vector3 &p_cone_axis, float p_cone_sin_half_angle);
+	static float encode_decal_bound_radius(float p_bound_radius, bool p_modifies_normal);
+	static bool decal_bound_radius_modifies_normal(float p_encoded_radius);
+	static ClusterFilterDecision resolve_filter_decision(const ClusterFilterConfig &p_config);
 
 private:
 	ClusterBuilderSharedDataRD *shared = nullptr;
@@ -402,7 +433,7 @@ public:
 		render_element_count++;
 	}
 
-	_FORCE_INLINE_ void add_box(BoxType p_box_type, const Transform3D &p_transform, const Vector3 &p_half_size) {
+	_FORCE_INLINE_ void add_box(BoxType p_box_type, const Transform3D &p_transform, const Vector3 &p_half_size, bool p_modifies_normal = false) {
 		ElementType elem_type = (p_box_type == BOX_TYPE_DECAL) ? ELEMENT_TYPE_DECAL : ELEMENT_TYPE_REFLECTION_PROBE;
 		uint32_t orig_index = cluster_count_by_type[elem_type];
 		if (orig_index == max_elements_by_type) {
@@ -428,7 +459,7 @@ public:
 		e.pos_radius[0] = xform.origin.x;
 		e.pos_radius[1] = xform.origin.y;
 		e.pos_radius[2] = xform.origin.z;
-		e.pos_radius[3] = bound_radius;
+		e.pos_radius[3] = (p_box_type == BOX_TYPE_DECAL) ? encode_decal_bound_radius(bound_radius, p_modifies_normal) : bound_radius;
 
 		e.dir_cos_or_axis_x[0] = ax.x;
 		e.dir_cos_or_axis_x[1] = ax.y;

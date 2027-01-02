@@ -4439,7 +4439,9 @@ void TextureStorage::update_decal_buffer(const PagedArray<RID> &p_decals, const 
 		dd.emission_energy = decal->emission_energy * fade;
 
 		// hook for subclass to do further processing.
-		RendererSceneRenderRD::get_singleton()->setup_added_decal(xform, decal_extents);
+		// In scene_forward_clustered.glsl, decal normal maps are only sampled when both albedo and normal atlas rects are non-zero.
+		const bool modifies_normal = (albedo_idx != 0 && normal_idx != 0);
+		RendererSceneRenderRD::get_singleton()->setup_added_decal(xform, decal_extents, modifies_normal);
 	}
 
 	if (decal_count > 0) {

@@ -179,7 +179,7 @@ private:
 
 	void _update_render_base_uniform_set();
 	RID _setup_sdfgi_render_pass_uniform_set(RID p_albedo_texture, RID p_emission_texture, RID p_emission_aniso_texture, RID p_geom_facing_texture, const RendererRD::MaterialStorage::Samplers &p_samplers, uint32_t p_uniform_buffer_index);
-	RID _setup_render_pass_uniform_set(RenderListType p_render_list, const RenderDataRD *p_render_data, bool p_is_multiview, RID p_radiance_texture, const RendererRD::MaterialStorage::Samplers &p_samplers, uint32_t p_uniform_buffer_index, bool p_use_directional_shadow_atlas = false);
+	RID _setup_render_pass_uniform_set(RenderListType p_render_list, const RenderDataRD *p_render_data, bool p_is_multiview, RID p_radiance_texture, const RendererRD::MaterialStorage::Samplers &p_samplers, uint32_t p_uniform_buffer_index, bool p_use_directional_shadow_atlas = false, bool p_use_unfiltered_cluster_buffer = false);
 
 	struct BestFitNormal {
 		BestFitNormalShaderRD shader;
@@ -246,6 +246,9 @@ private:
 		bool force_depth_equal = false;
 		bool use_tier4_depth_equal = false;
 		bool skip_non_indirect_draws = false;
+		RID unfiltered_render_pass_uniform_set;
+		uint32_t unfiltered_cluster_flags_mask = 0;
+		bool unfiltered_non_tier4_clusters = false;
 
 		RenderListParameters(GeometryInstanceSurfaceDataCache **p_elements, RenderElementInfo *p_element_info, int p_element_count, bool p_reverse_cull, PassMode p_pass_mode, uint32_t p_color_pass_flags, bool p_no_gi, bool p_use_directional_soft_shadows, RID p_render_pass_uniform_set, bool p_force_wireframe = false, const Vector2 &p_uv_offset = Vector2(), float p_lod_distance_multiplier = 0.0, float p_screen_mesh_lod_threshold = 0.0, uint32_t p_view_count = 1, uint32_t p_element_offset = 0, SceneShaderForwardClustered::ShaderSpecialization p_base_specialization = {}, bool p_use_material_feedback = false, RID p_indirect_command_buffer = RID(), uint32_t p_indirect_command_offset = 0, bool p_force_depth_equal = false, bool p_use_tier4_depth_equal = false) {
 			elements = p_elements;
@@ -453,8 +456,10 @@ private:
 		bool used_sss = false;
 		bool used_lightmap = false;
 		bool used_opaque_stencil = false;
+		bool used_opaque_normal_cone_compatible = false;
 		bool used_opaque_normal_cone_incompatible = false;
 		bool used_opaque_vertex_lighting = false;
+		bool used_opaque_non_vertex_lighting = false;
 
 		struct ShadowPass {
 			uint32_t element_from;
@@ -879,7 +884,7 @@ public:
 	/* callback from updating our lighting UBOs, used to populate cluster builder */
 	virtual void setup_added_reflection_probe(const Transform3D &p_transform, const Vector3 &p_half_size) override;
 	virtual void setup_added_light(const RSE::LightType p_type, const Transform3D &p_transform, float p_radius, float p_spot_aperture, const Vector2 &p_area_size, float p_light_size = 0.0f) override;
-	virtual void setup_added_decal(const Transform3D &p_transform, const Vector3 &p_half_size) override;
+	virtual void setup_added_decal(const Transform3D &p_transform, const Vector3 &p_half_size, bool p_modifies_normal = false) override;
 
 	virtual void base_uniforms_changed() override;
 
