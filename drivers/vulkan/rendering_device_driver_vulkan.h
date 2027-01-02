@@ -135,6 +135,12 @@ class RenderingDeviceDriverVulkan : public RenderingDeviceDriver {
 		PFN_vkCreateRayTracingPipelinesKHR CreateRaytracingPipelinesKHR = nullptr;
 		PFN_vkGetRayTracingShaderGroupHandlesKHR GetRayTracingShaderGroupHandlesKHR = nullptr;
 		PFN_vkCmdTraceRaysKHR CmdTraceRaysKHR = nullptr;
+
+		// Synchronization2.
+		PFN_vkCmdPipelineBarrier2 CmdPipelineBarrier2 = nullptr;
+		PFN_vkCmdSetEvent2 CmdSetEvent2 = nullptr;
+		PFN_vkCmdWaitEvents2 CmdWaitEvents2 = nullptr;
+		PFN_vkCmdResetEvent2 CmdResetEvent2 = nullptr;
 	};
 	// Debug marker extensions.
 	VkDebugReportObjectTypeEXT _convert_to_debug_report_objectType(VkObjectType p_object_type);
@@ -166,6 +172,7 @@ class RenderingDeviceDriverVulkan : public RenderingDeviceDriver {
 	bool ray_query_support = false;
 	RaytracingCapabilities raytracing_capabilities;
 	bool pipeline_cache_control_support = false;
+	bool synchronization2_support = false;
 	bool device_fault_support = false;
 	bool framebuffer_depth_resolve = false;
 #if defined(VK_TRACK_DEVICE_MEMORY)
@@ -340,7 +347,9 @@ public:
 			VectorView<MemoryAccessBarrier> p_memory_barriers,
 			VectorView<BufferBarrier> p_buffer_barriers,
 			VectorView<TextureBarrier> p_texture_barriers,
-			VectorView<AccelerationStructureBarrier> p_acceleration_structure_barriers) override final;
+			VectorView<AccelerationStructureBarrier> p_acceleration_structure_barriers,
+			BarrierPhase p_phase = BARRIER_PHASE_FULL,
+			uint32_t p_split_barrier_token = 0) override final;
 
 	/****************/
 	/**** FENCES ****/
@@ -411,6 +420,9 @@ private:
 		VkCommandBuffer vk_command_buffer = VK_NULL_HANDLE;
 		Framebuffer *active_framebuffer = nullptr;
 		RenderPassInfo *active_render_pass = nullptr;
+		LocalVector<VkEvent> split_barrier_event_pool;
+		uint32_t split_barrier_events_used = 0;
+		LocalVector<Pair<uint32_t, VkEvent>> active_split_barrier_events;
 	};
 
 public:

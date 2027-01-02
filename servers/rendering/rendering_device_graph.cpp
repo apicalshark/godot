@@ -40,6 +40,7 @@
 
 RenderingDeviceGraph::RenderingDeviceGraph() {
 	driver_honors_barriers = false;
+	driver_supports_split_barriers = false;
 	driver_buffer_clears_with_copy_engine = false;
 	driver_texture_clears_with_copy_engine = false;
 	driver_buffers_require_transitions = false;
@@ -608,7 +609,31 @@ void RenderingDeviceGraph::_add_command_to_graph(ResourceTracker **p_resource_tr
 					resource_tracker->usage_access = RDD::BARRIER_ACCESS_MEMORY_WRITE_BIT;
 				}
 
-				_add_texture_barrier_to_command(resource_tracker->texture_driver_id, resource_tracker->usage_access, new_usage_access, resource_tracker->usage, new_resource_usage, resource_tracker->texture_subresources, command_transition_barriers, r_command->transition_barrier_index, r_command->transition_barrier_count);
+				int32_t producer_command_index = -1;
+				BitField<RDD::PipelineStageBits> barrier_src_stages = {};
+				BitField<RDD::PipelineStageBits> barrier_dst_stages = {};
+				if (resource_tracker->usage != RESOURCE_USAGE_NONE && !resource_has_parent && !search_tracker->write_command_list_enabled && search_tracker->read_slice_command_list_index < 0) {
+					if (search_tracker->read_full_command_list_index >= 0) {
+						const RecordedCommandListNode &read_node = command_list_nodes[search_tracker->read_full_command_list_index];
+						if (read_node.next_list_index < 0) {
+							producer_command_index = read_node.command_index;
+						}
+					} else if (search_tracker->write_command_or_list_index >= 0) {
+						producer_command_index = search_tracker->write_command_or_list_index;
+					}
+					if (producer_command_index >= 0 && producer_command_index != p_command_index) {
+						const RecordedCommand *producer_command = reinterpret_cast<const RecordedCommand *>(&command_data[command_data_offsets[producer_command_index]]);
+						barrier_src_stages = producer_command->self_stages;
+						barrier_dst_stages = r_command->self_stages;
+					} else {
+						producer_command_index = -1;
+					}
+				}
+
+				_add_texture_barrier_to_command(resource_tracker->texture_driver_id, resource_tracker->usage_access, new_usage_access, resource_tracker->usage, new_resource_usage, resource_tracker->texture_subresources, command_transition_barriers, r_command->transition_barrier_index, r_command->transition_barrier_count, barrier_src_stages, barrier_dst_stages);
+				if (driver_honors_barriers) {
+					command_transition_barrier_producers.push_back(producer_command_index);
+				}
 			} else if (resource_tracker->buffer_driver_id.id != 0) {
 #if USE_BUFFER_BARRIERS
 				_add_buffer_barrier_to_command(resource_tracker->buffer_driver_id, resource_tracker->usage_access, new_usage_access, r_command->buffer_barrier_index, r_command->buffer_barrier_count);
@@ -770,7 +795,7 @@ void RenderingDeviceGraph::_add_command_to_graph(ResourceTracker **p_resource_tr
 	}
 }
 
-void RenderingDeviceGraph::_add_texture_barrier_to_command(RDD::TextureID p_texture_id, BitField<RDD::BarrierAccessBits> p_src_access, BitField<RDD::BarrierAccessBits> p_dst_access, ResourceUsage p_prev_usage, ResourceUsage p_next_usage, RDD::TextureSubresourceRange p_subresources, LocalVector<RDD::TextureBarrier> &r_barrier_vector, int32_t &r_barrier_index, int32_t &r_barrier_count) {
+void RenderingDeviceGraph::_add_texture_barrier_to_command(RDD::TextureID p_texture_id, BitField<RDD::BarrierAccessBits> p_src_access, BitField<RDD::BarrierAccessBits> p_dst_access, ResourceUsage p_prev_usage, ResourceUsage p_next_usage, RDD::TextureSubresourceRange p_subresources, LocalVector<RDD::TextureBarrier> &r_barrier_vector, int32_t &r_barrier_index, int32_t &r_barrier_count, BitField<RDD::PipelineStageBits> p_src_stages, BitField<RDD::PipelineStageBits> p_dst_stages) {
 	if (!driver_honors_barriers) {
 		return;
 	}
@@ -781,6 +806,8 @@ void RenderingDeviceGraph::_add_texture_barrier_to_command(RDD::TextureID p_text
 
 	RDD::TextureBarrier texture_barrier;
 	texture_barrier.texture = p_texture_id;
+	texture_barrier.src_stages = p_src_stages;
+	texture_barrier.dst_stages = p_dst_stages;
 	texture_barrier.src_access = p_src_access;
 	texture_barrier.dst_access = p_dst_access;
 	texture_barrier.prev_layout = _usage_to_image_layout(p_prev_usage);
@@ -1263,6 +1290,17 @@ void RenderingDeviceGraph::_run_render_commands(int32_t p_level, const RecordedC
 				return;
 			}
 		}
+
+		// Emit BEGIN_ONLY split barriers for transitions produced by this command.
+		if (!command_split_barrier_begin_head.is_empty()) {
+			int32_t sb_idx = command_split_barrier_begin_head[command_index];
+			while (sb_idx >= 0) {
+				const SplitBarrier &sb = scheduled_split_barriers[sb_idx];
+				const RDD::TextureBarrier &tb = command_transition_barriers[sb.transition_barrier_index];
+				driver->command_pipeline_barrier(r_command_buffer, tb.src_stages, tb.dst_stages, VectorView<RDD::MemoryAccessBarrier>(), VectorView<RDD::BufferBarrier>(), tb, VectorView<RDD::AccelerationStructureBarrier>(), RDD::BARRIER_PHASE_BEGIN_ONLY, sb.token);
+				sb_idx = split_barrier_begin_next[sb_idx];
+			}
+		}
 	}
 	driver->command_group_end(r_command_buffer);
 }
@@ -1394,6 +1432,104 @@ void RenderingDeviceGraph::_boost_priority_for_render_commands(RecordedCommandSo
 	}
 }
 
+void RenderingDeviceGraph::_schedule_split_barriers(const RecordedCommandSort *p_sorted_commands, uint32_t p_sorted_commands_count, bool p_reorder_commands, bool p_full_barriers) {
+	scheduled_split_barriers.clear();
+	command_split_barrier_begin_head.clear();
+	split_barrier_begin_next.clear();
+	transition_barrier_split_token.clear();
+
+	if (!driver_honors_barriers || !driver_supports_split_barriers || p_full_barriers || command_transition_barriers.is_empty() || p_sorted_commands_count < 3) {
+		return;
+	}
+
+	transition_barrier_split_token.resize(command_transition_barriers.size());
+	memset(transition_barrier_split_token.ptr(), 0, transition_barrier_split_token.size() * sizeof(uint32_t));
+
+	command_split_barrier_begin_head.resize(command_count);
+	for (uint32_t i = 0; i < command_count; i++) {
+		command_split_barrier_begin_head[i] = -1;
+	}
+
+	thread_local LocalVector<uint32_t> cmd_exec_pos;
+	thread_local LocalVector<uint32_t> cmd_barrier_pos;
+	thread_local LocalVector<uint32_t> cmd_buf_epoch;
+	cmd_exec_pos.resize(command_count);
+	cmd_barrier_pos.resize(command_count);
+	cmd_buf_epoch.resize(command_count);
+
+	uint32_t current_epoch = 0;
+	bool sim_draw_list_found = false;
+	uint32_t current_level = p_sorted_commands[0].level;
+	uint32_t current_level_start = 0;
+
+	for (uint32_t i = 0; i < p_sorted_commands_count; i++) {
+		if (p_reorder_commands && p_sorted_commands[i].level != current_level) {
+			current_level = p_sorted_commands[i].level;
+			current_level_start = i;
+		}
+		const uint32_t cmd_idx = p_sorted_commands[i].index;
+		const RecordedCommand *cmd = reinterpret_cast<const RecordedCommand *>(&command_data[command_data_offsets[cmd_idx]]);
+		if (cmd->type == RecordedCommand::TYPE_COMPUTE_LIST) {
+			if (driver_workarounds.avoid_compute_after_draw && sim_draw_list_found) {
+				sim_draw_list_found = false;
+				current_epoch++;
+			}
+		} else if (cmd->type == RecordedCommand::TYPE_DRAW_LIST) {
+			if (driver_workarounds.avoid_compute_after_draw) {
+				sim_draw_list_found = true;
+			}
+			const RecordedDrawListCommand *draw_cmd = reinterpret_cast<const RecordedDrawListCommand *>(cmd);
+			if (draw_cmd->split_cmd_buffer) {
+				current_epoch++;
+			}
+		}
+
+		cmd_exec_pos[cmd_idx] = i;
+		cmd_barrier_pos[cmd_idx] = p_reorder_commands ? current_level_start : i;
+		cmd_buf_epoch[cmd_idx] = current_epoch;
+	}
+
+	for (uint32_t i = 0; i < p_sorted_commands_count; i++) {
+		const int32_t consumer_idx = p_sorted_commands[i].index;
+		const RecordedCommand *consumer = reinterpret_cast<const RecordedCommand *>(&command_data[command_data_offsets[consumer_idx]]);
+		if (consumer->transition_barrier_count == 0 || consumer->normalization_barrier_count > 0) {
+			continue;
+		}
+
+		for (int32_t j = 0; j < consumer->transition_barrier_count; j++) {
+			const int32_t tb_idx = consumer->transition_barrier_index + j;
+			const int32_t producer_idx = command_transition_barrier_producers[tb_idx];
+			if (producer_idx < 0) {
+				continue;
+			}
+
+			const RDD::TextureBarrier &tb = command_transition_barriers[tb_idx];
+			if (tb.prev_layout == RDD::TEXTURE_LAYOUT_UNDEFINED || tb.src_stages.is_empty() || tb.dst_stages.is_empty()) {
+				continue;
+			}
+			if (cmd_buf_epoch[producer_idx] != cmd_buf_epoch[consumer_idx]) {
+				continue;
+			}
+			if (cmd_barrier_pos[consumer_idx] <= cmd_exec_pos[producer_idx] + 1) {
+				continue;
+			}
+
+			const uint32_t token = scheduled_split_barriers.size() + 1;
+			transition_barrier_split_token[tb_idx] = token;
+
+			SplitBarrier sb;
+			sb.token = token;
+			sb.transition_barrier_index = tb_idx;
+			sb.producer_command_index = producer_idx;
+			sb.consumer_command_index = consumer_idx;
+			const int32_t sb_idx = scheduled_split_barriers.size();
+			scheduled_split_barriers.push_back(sb);
+			split_barrier_begin_next.push_back(command_split_barrier_begin_head[producer_idx]);
+			command_split_barrier_begin_head[producer_idx] = sb_idx;
+		}
+	}
+}
+
 void RenderingDeviceGraph::_group_barriers_for_render_commands(RDD::CommandBufferID p_command_buffer, const RecordedCommandSort *p_sorted_commands, uint32_t p_sorted_commands_count, bool p_full_memory_barrier) {
 	if (!driver_honors_barriers) {
 		return;
@@ -1430,7 +1566,12 @@ void RenderingDeviceGraph::_group_barriers_for_render_commands(RDD::CommandBuffe
 		}
 
 		for (int32_t j = 0; j < command->transition_barrier_count; j++) {
-			const RDD::TextureBarrier &recorded_barrier = command_transition_barriers[command->transition_barrier_index + j];
+			const int32_t tb_idx = command->transition_barrier_index + j;
+			const RDD::TextureBarrier &recorded_barrier = command_transition_barriers[tb_idx];
+			if (tb_idx < int32_t(transition_barrier_split_token.size()) && transition_barrier_split_token[tb_idx] != 0) {
+				driver->command_pipeline_barrier(p_command_buffer, recorded_barrier.src_stages, recorded_barrier.dst_stages, VectorView<RDD::MemoryAccessBarrier>(), VectorView<RDD::BufferBarrier>(), recorded_barrier, VectorView<RDD::AccelerationStructureBarrier>(), RDD::BARRIER_PHASE_END_ONLY, transition_barrier_split_token[tb_idx]);
+				continue;
+			}
 			barrier_group.transition_barriers.push_back(recorded_barrier);
 #if PRINT_COMMAND_RECORDING
 			print_line(vformat("Transition Barrier #%d", barrier_group.transition_barriers.size() - 1));
@@ -1776,6 +1917,7 @@ void RenderingDeviceGraph::initialize(RDD *p_driver, RenderPassCreationFunction 
 	}
 
 	driver_honors_barriers = driver->api_trait_get(RDD::API_TRAIT_HONORS_PIPELINE_BARRIERS);
+	driver_supports_split_barriers = driver->api_trait_get(RDD::API_TRAIT_SPLIT_BARRIERS_SUPPORTED);
 	driver_buffer_clears_with_copy_engine = driver->api_trait_get(RDD::API_TRAIT_BUFFER_CLEARS_WITH_COPY_ENGINE);
 	driver_texture_clears_with_copy_engine = driver->api_trait_get(RDD::API_TRAIT_TEXTURE_CLEARS_WITH_COPY_ENGINE);
 	driver_buffers_require_transitions = driver->api_trait_get(RDD::API_TRAIT_BUFFERS_REQUIRE_TRANSITIONS);
@@ -1803,8 +1945,13 @@ void RenderingDeviceGraph::begin() {
 	command_data_offsets.clear();
 	command_normalization_barriers.clear();
 	command_transition_barriers.clear();
+	command_transition_barrier_producers.clear();
 	command_buffer_barriers.clear();
 	command_acceleration_structure_barriers.clear();
+	scheduled_split_barriers.clear();
+	command_split_barrier_begin_head.clear();
+	split_barrier_begin_next.clear();
+	transition_barrier_split_token.clear();
 	command_label_chars.clear();
 	command_label_colors.clear();
 	command_label_offsets.clear();
@@ -2788,6 +2935,20 @@ void RenderingDeviceGraph::end(bool p_reorder_commands, bool p_full_barriers, RD
 					RecordedCommandSort *level_command_ptr = &commands_sorted[current_level_start];
 					uint32_t level_command_count = i - current_level_start;
 					_boost_priority_for_render_commands(level_command_ptr, level_command_count, boosted_priority);
+					current_level = commands_sorted[i].level;
+					current_level_start = i;
+				}
+			}
+			_boost_priority_for_render_commands(&commands_sorted[current_level_start], command_count - current_level_start, boosted_priority);
+
+			_schedule_split_barriers(commands_sorted.ptr(), command_count, true, p_full_barriers);
+
+			current_level = commands_sorted[0].level;
+			current_level_start = 0;
+			for (uint32_t i = 0; i < command_count; i++) {
+				if (current_level != commands_sorted[i].level) {
+					RecordedCommandSort *level_command_ptr = &commands_sorted[current_level_start];
+					uint32_t level_command_count = i - current_level_start;
 					_group_barriers_for_render_commands(r_command_buffer, level_command_ptr, level_command_count, p_full_barriers);
 					_run_render_commands(current_level, level_command_ptr, level_command_count, r_command_buffer, r_command_buffer_pool, current_label_index, current_label_level);
 					current_level = commands_sorted[i].level;
@@ -2797,7 +2958,6 @@ void RenderingDeviceGraph::end(bool p_reorder_commands, bool p_full_barriers, RD
 
 			RecordedCommandSort *level_command_ptr = &commands_sorted[current_level_start];
 			uint32_t level_command_count = command_count - current_level_start;
-			_boost_priority_for_render_commands(level_command_ptr, level_command_count, boosted_priority);
 			_group_barriers_for_render_commands(r_command_buffer, level_command_ptr, level_command_count, p_full_barriers);
 			_run_render_commands(current_level, level_command_ptr, level_command_count, r_command_buffer, r_command_buffer_pool, current_label_index, current_label_level);
 
@@ -2805,6 +2965,7 @@ void RenderingDeviceGraph::end(bool p_reorder_commands, bool p_full_barriers, RD
 			print_line("COMMANDS", command_count, "LEVELS", current_level + 1);
 #endif
 		} else {
+			_schedule_split_barriers(commands_sorted.ptr(), command_count, false, p_full_barriers);
 			for (uint32_t i = 0; i < command_count; i++) {
 				_group_barriers_for_render_commands(r_command_buffer, &commands_sorted[i], 1, p_full_barriers);
 				_run_render_commands(i, &commands_sorted[i], 1, r_command_buffer, r_command_buffer_pool, current_label_index, current_label_level);

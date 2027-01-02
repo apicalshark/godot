@@ -2439,7 +2439,9 @@ void RenderingDeviceDriverD3D12::command_pipeline_barrier(CommandBufferID p_cmd_
 		VectorView<RDD::MemoryAccessBarrier> p_memory_barriers,
 		VectorView<RDD::BufferBarrier> p_buffer_barriers,
 		VectorView<RDD::TextureBarrier> p_texture_barriers,
-		VectorView<AccelerationStructureBarrier> p_acceleration_structure_barriers) {
+		VectorView<AccelerationStructureBarrier> p_acceleration_structure_barriers,
+		BarrierPhase p_phase,
+		uint32_t p_split_barrier_token) {
 	if (!barrier_capabilities.enhanced_barriers_supported) {
 		// Enhanced barriers are a requirement for this function.
 		return;
@@ -2460,24 +2462,31 @@ void RenderingDeviceDriverD3D12::command_pipeline_barrier(CommandBufferID p_cmd_
 	buffer_barriers.clear();
 	texture_barriers.clear();
 
-	D3D12_GLOBAL_BARRIER global_barrier = {};
-	for (uint32_t i = 0; i < p_memory_barriers.size(); i++) {
-		const MemoryAccessBarrier &memory_barrier = p_memory_barriers[i];
-		_rd_stages_and_access_to_d3d12(p_src_stages, RDD::TEXTURE_LAYOUT_MAX, memory_barrier.src_access, global_barrier.SyncBefore, global_barrier.AccessBefore);
-		_rd_stages_and_access_to_d3d12(p_dst_stages, RDD::TEXTURE_LAYOUT_MAX, memory_barrier.dst_access, global_barrier.SyncAfter, global_barrier.AccessAfter);
-		global_barriers.push_back(global_barrier);
-	}
+	// D3D12_BARRIER_SYNC_SPLIT is only supported for texture barriers; emit global/buffer barriers on FULL and END_ONLY.
+	if (p_phase != BARRIER_PHASE_BEGIN_ONLY) {
+		D3D12_GLOBAL_BARRIER global_barrier = {};
+		for (uint32_t i = 0; i < p_memory_barriers.size(); i++) {
+			const MemoryAccessBarrier &memory_barrier = p_memory_barriers[i];
+			const BitField<PipelineStageBits> src_stages = !memory_barrier.src_stages.is_empty() ? memory_barrier.src_stages : p_src_stages;
+			const BitField<PipelineStageBits> dst_stages = !memory_barrier.dst_stages.is_empty() ? memory_barrier.dst_stages : p_dst_stages;
+			_rd_stages_and_access_to_d3d12(src_stages, RDD::TEXTURE_LAYOUT_MAX, memory_barrier.src_access, global_barrier.SyncBefore, global_barrier.AccessBefore);
+			_rd_stages_and_access_to_d3d12(dst_stages, RDD::TEXTURE_LAYOUT_MAX, memory_barrier.dst_access, global_barrier.SyncAfter, global_barrier.AccessAfter);
+			global_barriers.push_back(global_barrier);
+		}
 
-	D3D12_BUFFER_BARRIER buffer_barrier_d3d12 = {};
-	buffer_barrier_d3d12.Offset = 0;
-	buffer_barrier_d3d12.Size = UINT64_MAX; // The specification says this must be the size of the buffer barrier.
-	for (uint32_t i = 0; i < p_buffer_barriers.size(); i++) {
-		const BufferBarrier &buffer_barrier_rd = p_buffer_barriers[i];
-		const BufferInfo *buffer_info = (const BufferInfo *)(buffer_barrier_rd.buffer.id);
-		_rd_stages_and_access_to_d3d12(p_src_stages, RDD::TEXTURE_LAYOUT_MAX, buffer_barrier_rd.src_access, buffer_barrier_d3d12.SyncBefore, buffer_barrier_d3d12.AccessBefore);
-		_rd_stages_and_access_to_d3d12(p_dst_stages, RDD::TEXTURE_LAYOUT_MAX, buffer_barrier_rd.dst_access, buffer_barrier_d3d12.SyncAfter, buffer_barrier_d3d12.AccessAfter);
-		buffer_barrier_d3d12.pResource = buffer_info->resource;
-		buffer_barriers.push_back(buffer_barrier_d3d12);
+		D3D12_BUFFER_BARRIER buffer_barrier_d3d12 = {};
+		buffer_barrier_d3d12.Offset = 0;
+		buffer_barrier_d3d12.Size = UINT64_MAX; // The specification says this must be the size of the buffer barrier.
+		for (uint32_t i = 0; i < p_buffer_barriers.size(); i++) {
+			const BufferBarrier &buffer_barrier_rd = p_buffer_barriers[i];
+			const BufferInfo *buffer_info = (const BufferInfo *)(buffer_barrier_rd.buffer.id);
+			const BitField<PipelineStageBits> src_stages = !buffer_barrier_rd.src_stages.is_empty() ? buffer_barrier_rd.src_stages : p_src_stages;
+			const BitField<PipelineStageBits> dst_stages = !buffer_barrier_rd.dst_stages.is_empty() ? buffer_barrier_rd.dst_stages : p_dst_stages;
+			_rd_stages_and_access_to_d3d12(src_stages, RDD::TEXTURE_LAYOUT_MAX, buffer_barrier_rd.src_access, buffer_barrier_d3d12.SyncBefore, buffer_barrier_d3d12.AccessBefore);
+			_rd_stages_and_access_to_d3d12(dst_stages, RDD::TEXTURE_LAYOUT_MAX, buffer_barrier_rd.dst_access, buffer_barrier_d3d12.SyncAfter, buffer_barrier_d3d12.AccessAfter);
+			buffer_barrier_d3d12.pResource = buffer_info->resource;
+			buffer_barriers.push_back(buffer_barrier_d3d12);
+		}
 	}
 
 	D3D12_TEXTURE_BARRIER texture_barrier_d3d12 = {};
@@ -2491,8 +2500,23 @@ void RenderingDeviceDriverD3D12::command_pipeline_barrier(CommandBufferID p_cmd_
 		if (texture_info->desc.Flags & D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS) {
 			continue;
 		}
-		_rd_stages_and_access_to_d3d12(p_src_stages, texture_barrier_rd.prev_layout, texture_barrier_rd.src_access, texture_barrier_d3d12.SyncBefore, texture_barrier_d3d12.AccessBefore);
-		_rd_stages_and_access_to_d3d12(p_dst_stages, texture_barrier_rd.next_layout, texture_barrier_rd.dst_access, texture_barrier_d3d12.SyncAfter, texture_barrier_d3d12.AccessAfter);
+		const BitField<PipelineStageBits> src_stages = !texture_barrier_rd.src_stages.is_empty() ? texture_barrier_rd.src_stages : p_src_stages;
+		const BitField<PipelineStageBits> dst_stages = !texture_barrier_rd.dst_stages.is_empty() ? texture_barrier_rd.dst_stages : p_dst_stages;
+		_rd_stages_and_access_to_d3d12(src_stages, texture_barrier_rd.prev_layout, texture_barrier_rd.src_access, texture_barrier_d3d12.SyncBefore, texture_barrier_d3d12.AccessBefore);
+		_rd_stages_and_access_to_d3d12(dst_stages, texture_barrier_rd.next_layout, texture_barrier_rd.dst_access, texture_barrier_d3d12.SyncAfter, texture_barrier_d3d12.AccessAfter);
+
+		const bool can_split = (texture_barrier_rd.prev_layout != RDD::TEXTURE_LAYOUT_UNDEFINED) && (texture_barrier_d3d12.SyncBefore != D3D12_BARRIER_SYNC_NONE);
+		if (p_phase == BARRIER_PHASE_BEGIN_ONLY) {
+			if (!can_split) {
+				continue;
+			}
+			texture_barrier_d3d12.SyncAfter = D3D12_BARRIER_SYNC_SPLIT;
+			texture_barrier_d3d12.AccessAfter = D3D12_BARRIER_ACCESS_NO_ACCESS;
+		} else if (p_phase == BARRIER_PHASE_END_ONLY && can_split) {
+			texture_barrier_d3d12.SyncBefore = D3D12_BARRIER_SYNC_SPLIT;
+			texture_barrier_d3d12.AccessBefore = D3D12_BARRIER_ACCESS_NO_ACCESS;
+		}
+
 		texture_barrier_d3d12.LayoutBefore = _rd_texture_layout_to_d3d12_barrier_layout(texture_barrier_rd.prev_layout, cmd_buf_info->list_type);
 		texture_barrier_d3d12.LayoutAfter = _rd_texture_layout_to_d3d12_barrier_layout(texture_barrier_rd.next_layout, cmd_buf_info->list_type);
 		texture_barrier_d3d12.pResource = texture_info->resource;
@@ -6115,6 +6139,8 @@ uint64_t RenderingDeviceDriverD3D12::api_trait_get(ApiTrait p_trait) {
 			return !barrier_capabilities.enhanced_barriers_supported;
 		case API_TRAIT_TEXTURE_OUTPUTS_REQUIRE_CLEARS:
 			return true;
+		case API_TRAIT_SPLIT_BARRIERS_SUPPORTED:
+			return barrier_capabilities.enhanced_barriers_supported;
 		default:
 			return RenderingDeviceDriver::api_trait_get(p_trait);
 	}
