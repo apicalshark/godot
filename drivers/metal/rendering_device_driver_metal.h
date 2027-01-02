@@ -284,7 +284,9 @@ public:
 			VectorView<MemoryAccessBarrier> p_memory_barriers,
 			VectorView<BufferBarrier> p_buffer_barriers,
 			VectorView<TextureBarrier> p_texture_barriers,
-			VectorView<AccelerationStructureBarrier> p_acceleration_structure_barriers) override final;
+			VectorView<AccelerationStructureBarrier> p_acceleration_structure_barriers,
+			BarrierPhase p_phase = BARRIER_PHASE_FULL,
+			uint32_t p_split_barrier_token = 0) override final;
 
 #pragma mark - Fences
 

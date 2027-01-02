@@ -365,14 +365,24 @@ public:
 		BARRIER_ACCESS_STORAGE_CLEAR_BIT = (1 << 27),
 	};
 
+	enum BarrierPhase {
+		BARRIER_PHASE_FULL,
+		BARRIER_PHASE_BEGIN_ONLY,
+		BARRIER_PHASE_END_ONLY,
+	};
+
 	// https://github.com/godotengine/godot/pull/110360 - "MemoryBarrier" conflicts with Windows header defines
 	struct MemoryAccessBarrier {
+		BitField<PipelineStageBits> src_stages = {};
+		BitField<PipelineStageBits> dst_stages = {};
 		BitField<BarrierAccessBits> src_access = {};
 		BitField<BarrierAccessBits> dst_access = {};
 	};
 
 	struct BufferBarrier {
 		BufferID buffer;
+		BitField<PipelineStageBits> src_stages = {};
+		BitField<PipelineStageBits> dst_stages = {};
 		BitField<BarrierAccessBits> src_access = {};
 		BitField<BarrierAccessBits> dst_access = {};
 		uint64_t offset = 0;
@@ -381,6 +391,8 @@ public:
 
 	struct TextureBarrier {
 		TextureID texture;
+		BitField<PipelineStageBits> src_stages = {};
+		BitField<PipelineStageBits> dst_stages = {};
 		BitField<BarrierAccessBits> src_access = {};
 		BitField<BarrierAccessBits> dst_access = {};
 		TextureLayout prev_layout = TEXTURE_LAYOUT_UNDEFINED;
@@ -390,8 +402,10 @@ public:
 
 	struct AccelerationStructureBarrier {
 		AccelerationStructureID acceleration_structure;
-		BitField<BarrierAccessBits> src_access;
-		BitField<BarrierAccessBits> dst_access;
+		BitField<PipelineStageBits> src_stages = {};
+		BitField<PipelineStageBits> dst_stages = {};
+		BitField<BarrierAccessBits> src_access = {};
+		BitField<BarrierAccessBits> dst_access = {};
 		uint64_t offset = 0;
 		uint64_t size = 0;
 	};
@@ -403,7 +417,9 @@ public:
 			VectorView<MemoryAccessBarrier> p_memory_barriers,
 			VectorView<BufferBarrier> p_buffer_barriers,
 			VectorView<TextureBarrier> p_texture_barriers,
-			VectorView<AccelerationStructureBarrier> p_acceleration_structure_barriers) = 0;
+			VectorView<AccelerationStructureBarrier> p_acceleration_structure_barriers,
+			BarrierPhase p_phase = BARRIER_PHASE_FULL,
+			uint32_t p_split_barrier_token = 0) = 0;
 
 	/****************/
 	/**** FENCES ****/
@@ -921,6 +937,7 @@ public:
 		API_TRAIT_SHADER_GROUP_HANDLE_SIZE,
 		API_TRAIT_SHADER_GROUP_BASE_ALIGNMENT,
 		API_TRAIT_SHADER_GROUP_HANDLE_ALIGNMENT,
+		API_TRAIT_SPLIT_BARRIERS_SUPPORTED,
 	};
 
 	enum ShaderChangeInvalidation {

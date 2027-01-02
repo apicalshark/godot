@@ -908,7 +908,12 @@ void RenderingDeviceDriverMetal::command_pipeline_barrier(
 		VectorView<MemoryAccessBarrier> p_memory_barriers,
 		VectorView<BufferBarrier> p_buffer_barriers,
 		VectorView<TextureBarrier> p_texture_barriers,
-		VectorView<AccelerationStructureBarrier> p_acceleration_structure_barriers) {
+		VectorView<AccelerationStructureBarrier> p_acceleration_structure_barriers,
+		BarrierPhase p_phase,
+		uint32_t p_split_barrier_token) {
+	if (p_phase == BARRIER_PHASE_BEGIN_ONLY) {
+		return;
+	}
 	MDCommandBufferBase *obj = (MDCommandBufferBase *)(p_cmd_buffer.id);
 	obj->pipeline_barrier(p_src_stages, p_dst_stages, p_memory_barriers, p_buffer_barriers, p_texture_barriers, p_acceleration_structure_barriers);
 }
