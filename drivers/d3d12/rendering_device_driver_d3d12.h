@@ -749,6 +749,36 @@ public:
 		RenderPipelineInfo render_info;
 	};
 
+	struct PipelineCacheHeader {
+		static constexpr uint32_t MAGIC = 0x4C503344u; // "D3PL"
+		static constexpr uint32_t VERSION = 1u;
+
+		uint32_t magic = 0;
+		uint32_t version = 0;
+		uint32_t data_size = 0;
+		uint32_t vendor_id = 0;
+		uint64_t data_hash = 0;
+		uint32_t device_id = 0;
+		uint32_t subsys_id = 0;
+		uint32_t revision = 0;
+		uint32_t luid_low = 0;
+		int32_t luid_high = 0;
+		int64_t driver_version = 0;
+		uint8_t driver_abi = 0;
+		uint8_t reserved[7] = {};
+	};
+
+	struct PipelineCache {
+		Mutex mutex;
+		PipelineCacheHeader expected_header;
+		Vector<uint8_t> initial_blob; // Must remain alive for the lifetime of `library`.
+		Microsoft::WRL::ComPtr<ID3D12PipelineLibrary> library;
+		Microsoft::WRL::ComPtr<ID3D12PipelineLibrary1> library_1;
+	};
+
+	static int caching_instance_count;
+	PipelineCache pipelines_cache;
+
 	virtual void pipeline_free(PipelineID p_pipeline) override final;
 
 public:

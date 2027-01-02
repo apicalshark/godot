@@ -723,6 +723,36 @@ public:
 			uint32_t p_render_subpass,
 			VectorView<PipelineSpecializationConstant> p_specialization_constants) = 0;
 
+	virtual bool pipeline_fast_link_supported() const { return false; }
+
+	virtual PipelineID render_pipeline_create_optimized(
+			ShaderID p_shader,
+			VertexFormatID p_vertex_format,
+			RenderPrimitive p_render_primitive,
+			PipelineRasterizationState p_rasterization_state,
+			PipelineMultisampleState p_multisample_state,
+			PipelineDepthStencilState p_depth_stencil_state,
+			PipelineColorBlendState p_blend_state,
+			VectorView<int32_t> p_color_attachments,
+			BitField<PipelineDynamicStateFlags> p_dynamic_state,
+			RenderPassID p_render_pass,
+			uint32_t p_render_subpass,
+			VectorView<PipelineSpecializationConstant> p_specialization_constants) {
+		return render_pipeline_create(
+				p_shader,
+				p_vertex_format,
+				p_render_primitive,
+				p_rasterization_state,
+				p_multisample_state,
+				p_depth_stencil_state,
+				p_blend_state,
+				p_color_attachments,
+				p_dynamic_state,
+				p_render_pass,
+				p_render_subpass,
+				p_specialization_constants);
+	}
+
 	/*****************/
 	/**** COMPUTE ****/
 	/*****************/

@@ -47,6 +47,8 @@
 
 #include <drivers/vulkan/godot_vulkan.h>
 
+#include <atomic>
+
 class FileAccess;
 
 // Design principles:
@@ -109,6 +111,12 @@ class RenderingDeviceDriverVulkan : public RenderingDeviceDriver {
 		bool validation = false;
 	};
 
+	struct GraphicsPipelineLibraryCapabilities {
+		bool is_supported = false;
+		bool fast_linking = false;
+		bool independent_interpolation_decoration = false;
+	};
+
 	struct DeviceFunctions {
 		PFN_vkCreateSwapchainKHR CreateSwapchainKHR = nullptr;
 		PFN_vkDestroySwapchainKHR DestroySwapchainKHR = nullptr;
@@ -165,6 +173,7 @@ class RenderingDeviceDriverVulkan : public RenderingDeviceDriver {
 	AccelerationStructureCapabilities acceleration_structure_capabilities;
 	bool ray_query_support = false;
 	RaytracingCapabilities raytracing_capabilities;
+	GraphicsPipelineLibraryCapabilities gpl_capabilities;
 	bool pipeline_cache_control_support = false;
 	bool device_fault_support = false;
 	bool framebuffer_depth_resolve = false;
@@ -487,6 +496,7 @@ public:
 private:
 	struct ShaderInfo {
 		String name;
+		uint64_t uid = 0;
 		VkShaderStageFlags vk_push_constant_stages = 0;
 		TightLocalVector<VkPipelineShaderStageCreateInfo> vk_stages_create_info;
 		TightLocalVector<VkDescriptorSetLayout> vk_descriptor_set_layouts;
@@ -607,6 +617,50 @@ private:
 	String pipeline_cache_id;
 	HashMap<uint64_t, bool> has_comp_alpha;
 
+	struct GplLibraryEntry {
+		VkPipeline vk_pipeline = VK_NULL_HANDLE;
+		uint64_t shader_uid = 0;
+		uint64_t render_pass_uid = 0;
+		uint64_t last_used_tick = 0;
+		uint32_t in_use_count = 0;
+		bool evicted = false;
+	};
+
+	struct GplLibraryCache {
+		Mutex mutex;
+		HashMap<uint64_t, GplLibraryEntry *> entries;
+		uint32_t max_entries = 512;
+		uint64_t access_counter = 0;
+
+		GplLibraryEntry *acquire(uint64_t p_key);
+		GplLibraryEntry *insert_or_acquire(uint64_t p_key, VkPipeline p_pipeline, uint64_t p_shader_uid, uint64_t p_render_pass_uid, VkDevice p_device);
+		void release(GplLibraryEntry *p_entry, VkDevice p_device);
+		void evict_by_shader(uint64_t p_shader_uid, VkDevice p_device);
+		void evict_by_render_pass(uint64_t p_render_pass_uid, VkDevice p_device);
+		void clear(VkDevice p_device);
+	};
+
+	std::atomic<uint64_t> next_gpl_resource_uid{ 1 };
+	GplLibraryCache gpl_vertex_input_cache;
+	GplLibraryCache gpl_pre_rasterization_cache;
+	GplLibraryCache gpl_fragment_shader_cache;
+	GplLibraryCache gpl_fragment_output_cache;
+
+	PipelineID _render_pipeline_create_internal(
+			ShaderID p_shader,
+			VertexFormatID p_vertex_format,
+			RenderPrimitive p_render_primitive,
+			PipelineRasterizationState p_rasterization_state,
+			PipelineMultisampleState p_multisample_state,
+			PipelineDepthStencilState p_depth_stencil_state,
+			PipelineColorBlendState p_blend_state,
+			VectorView<int32_t> p_color_attachments,
+			BitField<PipelineDynamicStateFlags> p_dynamic_state,
+			RenderPassID p_render_pass,
+			uint32_t p_render_subpass,
+			VectorView<PipelineSpecializationConstant> p_specialization_constants,
+			bool p_optimize);
+
 public:
 	virtual void pipeline_free(PipelineID p_pipeline) override final;
 
@@ -630,6 +684,7 @@ private:
 
 	struct RenderPassInfo {
 		VkRenderPass vk_render_pass = VK_NULL_HANDLE;
+		uint64_t uid = 0;
 		bool uses_fragment_density_map = false;
 	};
 
@@ -669,6 +724,22 @@ public:
 	// ----- PIPELINE -----
 
 	virtual PipelineID render_pipeline_create(
+			ShaderID p_shader,
+			VertexFormatID p_vertex_format,
+			RenderPrimitive p_render_primitive,
+			PipelineRasterizationState p_rasterization_state,
+			PipelineMultisampleState p_multisample_state,
+			PipelineDepthStencilState p_depth_stencil_state,
+			PipelineColorBlendState p_blend_state,
+			VectorView<int32_t> p_color_attachments,
+			BitField<PipelineDynamicStateFlags> p_dynamic_state,
+			RenderPassID p_render_pass,
+			uint32_t p_render_subpass,
+			VectorView<PipelineSpecializationConstant> p_specialization_constants) override final;
+
+	virtual bool pipeline_fast_link_supported() const override final;
+
+	virtual PipelineID render_pipeline_create_optimized(
 			ShaderID p_shader,
 			VertexFormatID p_vertex_format,
 			RenderPrimitive p_render_primitive,

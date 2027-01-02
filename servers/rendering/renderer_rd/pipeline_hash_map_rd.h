@@ -41,6 +41,8 @@
 #include "servers/rendering/rendering_device.h"
 #include "servers/rendering/rendering_server_enums.h"
 
+#include <atomic>
+
 #define PRINT_PIPELINE_COMPILATION_KEYS 0
 
 template <typename Key, typename CreationClass, typename CreationFunction>
@@ -53,35 +55,85 @@ private:
 	RBMap<uint32_t, RID> hash_map;
 	LocalVector<Pair<uint32_t, RID>> compiled_queue;
 	Mutex compiled_queue_mutex;
+	std::atomic<bool> has_compiled_pipelines{ false };
 	RBSet<uint32_t> compilation_set;
 	HashMap<uint32_t, WorkerThreadPool::TaskID> compilation_tasks;
+	RBSet<uint32_t> optimization_set;
+	HashMap<uint32_t, WorkerThreadPool::TaskID> optimization_tasks;
+	HashMap<uint32_t, Key> pending_optimization_keys;
 	Mutex local_mutex;
 
+	void _optimize_pipeline(Key p_key) {
+		RD::PipelineOptimizeScope optimize_scope(true);
+		(creation_object->*creation_function)(p_key);
+	}
+
 	bool _add_new_pipelines_to_map() {
-		thread_local Vector<uint32_t> hashes_added;
-		hashes_added.clear();
+		thread_local LocalVector<Pair<uint32_t, RID>> pending_pairs;
+		thread_local LocalVector<RID> pipelines_to_free;
+		pending_pairs.clear();
+		pipelines_to_free.clear();
 
 		{
 			MutexLock lock(compiled_queue_mutex);
-			for (const Pair<uint32_t, RID> &pair : compiled_queue) {
-				hash_map[pair.first] = pair.second;
-				hashes_added.push_back(pair.first);
+			if (compiled_queue.is_empty()) {
+				has_compiled_pipelines.store(false, std::memory_order_release);
+				return false;
 			}
-
+			pending_pairs = compiled_queue;
 			compiled_queue.clear();
+			has_compiled_pipelines.store(false, std::memory_order_release);
+		}
+
+		for (const Pair<uint32_t, RID> &pair : pending_pairs) {
+			RBMap<uint32_t, RID>::Element *existing = hash_map.find(pair.first);
+			if (existing != nullptr) {
+				if (pair.second.is_valid()) {
+					if (existing->value().is_valid() && existing->value() != pair.second) {
+						pipelines_to_free.push_back(existing->value());
+					}
+					existing->value() = pair.second;
+				}
+			} else {
+				hash_map[pair.first] = pair.second;
+			}
+		}
+
+		// Free replaced fast-linked pipelines; RenderingDevice::free_rid defers driver destruction until in-flight GPU frames complete.
+		for (const RID &old_rid : pipelines_to_free) {
+			RD::get_singleton()->free_rid(old_rid);
 		}
 
 		{
 			MutexLock local_lock(local_mutex);
-			for (uint32_t hash : hashes_added) {
+			for (const Pair<uint32_t, RID> &pair : pending_pairs) {
+				uint32_t hash = pair.first;
 				HashMap<uint32_t, WorkerThreadPool::TaskID>::Iterator task_it = compilation_tasks.find(hash);
 				if (task_it != compilation_tasks.end()) {
 					compilation_tasks.remove(task_it);
 				}
+
+				if (optimization_set.has(hash)) {
+					HashMap<uint32_t, WorkerThreadPool::TaskID>::Iterator opt_task_it = optimization_tasks.find(hash);
+					if (opt_task_it != optimization_tasks.end()) {
+						optimization_tasks.remove(opt_task_it);
+					}
+				} else if (pair.second.is_valid()) {
+					typename HashMap<uint32_t, Key>::Iterator key_it = pending_optimization_keys.find(hash);
+					if (key_it != pending_optimization_keys.end()) {
+						Key opt_key = key_it->value;
+						pending_optimization_keys.remove(key_it);
+						optimization_set.insert(hash);
+						WorkerThreadPool::TaskID opt_task_id = WorkerThreadPool::get_singleton()->add_template_task(this, &PipelineHashMapRD::_optimize_pipeline, opt_key, false, "PipelineOptimization");
+						optimization_tasks.insert(hash, opt_task_id);
+					}
+				} else {
+					pending_optimization_keys.erase(hash);
+				}
 			}
 		}
 
-		return !hashes_added.is_empty();
+		return !pending_pairs.is_empty();
 	}
 
 	void _wait_for_all_pipelines() {
@@ -92,6 +144,10 @@ private:
 			for (KeyValue<uint32_t, WorkerThreadPool::TaskID> key_value : compilation_tasks) {
 				tasks_to_wait.push_back(key_value.value);
 			}
+			for (KeyValue<uint32_t, WorkerThreadPool::TaskID> key_value : optimization_tasks) {
+				tasks_to_wait.push_back(key_value.value);
+			}
+			pending_optimization_keys.clear();
 		}
 
 		for (WorkerThreadPool::TaskID task_id : tasks_to_wait) {
@@ -103,6 +159,7 @@ public:
 	void add_compiled_pipeline(uint32_t p_hash, RID p_pipeline) {
 		compiled_queue_mutex.lock();
 		compiled_queue.push_back({ p_hash, p_pipeline });
+		has_compiled_pipelines.store(true, std::memory_order_release);
 		compiled_queue_mutex.unlock();
 	}
 
@@ -118,6 +175,10 @@ public:
 
 		// Record the pipeline as submitted, a task can't be started for it again.
 		compilation_set.insert(p_key_hash);
+
+		if (RD::get_singleton() != nullptr && RD::get_singleton()->is_pipeline_fast_link_supported()) {
+			pending_optimization_keys.insert(p_key_hash, p_key);
+		}
 
 		if (compilations_mutex != nullptr) {
 			MutexLock compilations_lock(*compilations_mutex);
@@ -177,14 +238,11 @@ public:
 
 	// Retrieve a pipeline. It'll return an empty pipeline if it's not available yet, but it'll be guaranteed to succeed if 'wait for compilation' is true and stall as necessary. Source is just an optional number to aid debugging.
 	RID get_pipeline(const Key &p_key, uint32_t p_key_hash, bool p_wait_for_compilation, RSE::PipelineSource p_source) {
-		RBMap<uint32_t, RID>::Element *e = hash_map.find(p_key_hash);
-
-		if (e == nullptr) {
-			// Check if there's any new pipelines that need to be added and try again. This method triggers a mutex lock.
-			if (_add_new_pipelines_to_map()) {
-				e = hash_map.find(p_key_hash);
-			}
+		if (unlikely(has_compiled_pipelines.load(std::memory_order_acquire))) {
+			_add_new_pipelines_to_map();
 		}
+
+		RBMap<uint32_t, RID>::Element *e = hash_map.find(p_key_hash);
 
 		if (e == nullptr) {
 			// Request compilation. The method will ignore the request if it's already being compiled.
@@ -216,11 +274,20 @@ public:
 		_add_new_pipelines_to_map();
 
 		for (KeyValue<uint32_t, RID> entry : hash_map) {
-			RD::get_singleton()->free_rid(entry.value);
+			if (entry.value.is_valid()) {
+				RD::get_singleton()->free_rid(entry.value);
+			}
 		}
 
 		hash_map.clear();
-		compilation_set.clear();
+		{
+			MutexLock local_lock(local_mutex);
+			compilation_set.clear();
+			compilation_tasks.clear();
+			optimization_set.clear();
+			optimization_tasks.clear();
+			pending_optimization_keys.clear();
+		}
 	}
 
 	// Set the external pipeline compilations array to increase the counters on every time a pipeline is compiled.

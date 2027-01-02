@@ -373,6 +373,8 @@ TEST_CASE("[ClusterBuilder] Sheared OBB in add_box encloses all 8 corners") {
 				}
 			}
 		}
+	}
+}
 
 TEST_CASE("[ClusterBuilder] Per-cluster decal normal-modification encoding") {
 	// Albedo/ORM/emission-only decal keeps non-negative bound radius and does not disable normal cones.
