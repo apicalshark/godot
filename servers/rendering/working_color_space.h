@@ -109,4 +109,22 @@ inline Vector3 get_working_luminance_weights(RenderingDeviceCommons::WorkingColo
 	return Vector3(0.2126f, 0.7152f, 0.0722f);
 }
 
+// Returns a column-major GLSL/Godot-shader mat3 literal converting linear Rec.709 RGB
+// to the requested working primary color space, or nullptr for Rec.709 (no-op).
+inline const char *get_rec709_to_working_glsl_mat3(RenderingDeviceCommons::WorkingColorSpace p_space) {
+	if (p_space == RenderingDeviceCommons::WORKING_COLOR_SPACE_REC2020) {
+		return "mat3(\n"
+			   "\t\t\t\tvec3(0.62740390, 0.06909729, 0.01639144),\n"
+			   "\t\t\t\tvec3(0.32928304, 0.91954040, 0.08801331),\n"
+			   "\t\t\t\tvec3(0.04331307, 0.01136232, 0.89559525))";
+	}
+	if (p_space == RenderingDeviceCommons::WORKING_COLOR_SPACE_ACESCG) {
+		return "mat3(\n"
+			   "\t\t\t\tvec3(0.61309740, 0.07019372, 0.02061559),\n"
+			   "\t\t\t\tvec3(0.33952315, 0.91635388, 0.10956977),\n"
+			   "\t\t\t\tvec3(0.04737945, 0.01345240, 0.86981463))";
+	}
+	return nullptr;
+}
+
 } // namespace WorkingColorSpaceUtil

@@ -449,10 +449,6 @@ void vertex_shader(vec3 vertex_input,
 #CODE : VERTEX
 	}
 
-#if defined(COLOR_USED)
-	color_interp.rgb = working_color_space_from_rec709(color_interp.rgb, (scene_data.flags >> SCENE_DATA_FLAGS_WORKING_COLOR_SPACE_SHIFT) & SCENE_DATA_FLAGS_WORKING_COLOR_SPACE_MASK);
-#endif
-
 	float roughness = roughness_highp;
 #ifdef NORMAL_USED
 	vec3 normal = normal_highp;

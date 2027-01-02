@@ -476,7 +476,6 @@ void vertex_shader(in vec3 vertex,
 	}
 
 #if defined(COLOR_USED)
-	color_highp.rgb = working_color_space_from_rec709(color_highp.rgb, (scene_data.flags >> SCENE_DATA_FLAGS_WORKING_COLOR_SPACE_SHIFT) & SCENE_DATA_FLAGS_WORKING_COLOR_SPACE_MASK);
 	color_interp = hvec4(color_highp);
 #endif
 

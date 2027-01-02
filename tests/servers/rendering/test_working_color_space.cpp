@@ -34,6 +34,7 @@ TEST_FORCE_LINK(test_working_color_space)
 
 #include "core/config/project_settings.h"
 #include "core/io/file_access.h"
+#include "scene/resources/material.h"
 
 #include "modules/modules_enabled.gen.h"
 #ifdef MODULE_GLSLANG_ENABLED
@@ -295,6 +296,138 @@ TEST_CASE("[SceneTree][WorkingColorSpace] ShaderCompiler source_color texture ga
 
 	// Restore ProjectSettings and remove temporary global shader parameter.
 	RenderingServer::get_singleton()->global_shader_parameter_remove(global_tint_name);
+	ps->set_setting("rendering/color_space/working_primaries", prev_setting);
+}
+
+TEST_CASE("[SceneTree][WorkingColorSpace] Vertex COLOR conversion in BaseMaterial3D vs custom spatial shaders") {
+	ProjectSettings *ps = ProjectSettings::get_singleton();
+	REQUIRE(ps != nullptr);
+	const Variant prev_setting = ps->get_setting("rendering/color_space/working_primaries");
+	REQUIRE(RenderingServer::get_singleton() != nullptr);
+
+	// 1. Verify neither Forward+ nor Mobile scene shader templates unconditionally rotate COLOR after #CODE : VERTEX.
+	const String clustered_src = FileAccess::get_file_as_string("servers/rendering/renderer_rd/shaders/forward_clustered/scene_forward_clustered.glsl");
+	const String mobile_src = FileAccess::get_file_as_string("servers/rendering/renderer_rd/shaders/forward_mobile/scene_forward_mobile.glsl");
+	REQUIRE(!clustered_src.is_empty());
+	REQUIRE(!mobile_src.is_empty());
+	CHECK(!clustered_src.contains("working_color_space_from_rec709(color_interp.rgb"));
+	CHECK(!mobile_src.contains("working_color_space_from_rec709(color_highp.rgb"));
+
+	// 2. Verify BaseMaterial3D converts COLOR.rgb once when FLAG_ALBEDO_FROM_VERTEX_COLOR is enabled,
+	//    applied AFTER FLAG_SRGB_VERTEX_COLOR linearization, guarded by !OUTPUT_IS_SRGB, and skipped when disabled or in Rec.709.
+	const Pair<int, String> mat_cases[] = {
+		{ RenderingDeviceCommons::WORKING_COLOR_SPACE_REC709, "" },
+		{ RenderingDeviceCommons::WORKING_COLOR_SPACE_REC2020, "0.62740390" },
+		{ RenderingDeviceCommons::WORKING_COLOR_SPACE_ACESCG, "0.61309740" },
+	};
+	for (const auto &mc : mat_cases) {
+		ps->set_setting("rendering/color_space/working_primaries", mc.first);
+
+		// (a) FLAG_ALBEDO_FROM_VERTEX_COLOR = true, FLAG_SRGB_VERTEX_COLOR = true.
+		Ref<StandardMaterial3D> mat_srgb_vc;
+		mat_srgb_vc.instantiate();
+		mat_srgb_vc->set_flag(BaseMaterial3D::FLAG_ALBEDO_FROM_VERTEX_COLOR, true);
+		mat_srgb_vc->set_flag(BaseMaterial3D::FLAG_SRGB_VERTEX_COLOR, true);
+		String code_srgb_vc = RenderingServer::get_singleton()->shader_get_code(mat_srgb_vc->get_shader_rid());
+		REQUIRE(!code_srgb_vc.is_empty());
+
+		if (mc.first == RenderingDeviceCommons::WORKING_COLOR_SPACE_REC709) {
+			CHECK(!code_srgb_vc.contains("Vertex Color Working Primaries Conversion"));
+		} else {
+			int srgb_pos = code_srgb_vc.find("lessThan(COLOR.rgb, vec3(0.04045))");
+			int wcs_pos = code_srgb_vc.find("Vertex Color Working Primaries Conversion");
+			CHECK(srgb_pos != -1);
+			CHECK(wcs_pos != -1);
+			CHECK(wcs_pos > srgb_pos);
+			CHECK(code_srgb_vc.contains(mc.second));
+			CHECK(code_srgb_vc.count("Vertex Color Working Primaries Conversion") == 1);
+		}
+
+		// (b) FLAG_ALBEDO_FROM_VERTEX_COLOR = true, FLAG_SRGB_VERTEX_COLOR = false (already-linear Rec.709 vertex colors).
+		Ref<StandardMaterial3D> mat_lin_vc;
+		mat_lin_vc.instantiate();
+		mat_lin_vc->set_flag(BaseMaterial3D::FLAG_ALBEDO_FROM_VERTEX_COLOR, true);
+		mat_lin_vc->set_flag(BaseMaterial3D::FLAG_SRGB_VERTEX_COLOR, false);
+		String code_lin_vc = RenderingServer::get_singleton()->shader_get_code(mat_lin_vc->get_shader_rid());
+		REQUIRE(!code_lin_vc.is_empty());
+		if (mc.first == RenderingDeviceCommons::WORKING_COLOR_SPACE_REC709) {
+			CHECK(!code_lin_vc.contains("Vertex Color Working Primaries Conversion"));
+		} else {
+			CHECK(code_lin_vc.count("Vertex Color Working Primaries Conversion") == 1);
+			CHECK(code_lin_vc.contains(mc.second));
+		}
+
+		// (c) FLAG_ALBEDO_FROM_VERTEX_COLOR = false: COLOR must NOT be converted even in wide gamut.
+		Ref<StandardMaterial3D> mat_no_vc;
+		mat_no_vc.instantiate();
+		mat_no_vc->set_flag(BaseMaterial3D::FLAG_ALBEDO_FROM_VERTEX_COLOR, false);
+		mat_no_vc->set_flag(BaseMaterial3D::FLAG_SRGB_VERTEX_COLOR, false);
+		String code_no_vc = RenderingServer::get_singleton()->shader_get_code(mat_no_vc->get_shader_rid());
+		REQUIRE(!code_no_vc.is_empty());
+		CHECK(!code_no_vc.contains("Vertex Color Working Primaries Conversion"));
+	}
+
+	// 3. Custom spatial shaders:
+	//    (i) Writing a source_color texture/uniform to COLOR in vertex() is converted ONCE (at source_color read), never double-converted.
+	//    (ii) Using COLOR as raw non-color weights (e.g. terrain splatmap weights) emits ZERO gamut conversions.
+	const String custom_source_color_shader =
+			"shader_type spatial;\n"
+			"uniform sampler2D tint_tex : source_color;\n"
+			"uniform vec4 tint_col : source_color;\n"
+			"void vertex() {\n"
+			"	COLOR = texture(tint_tex, UV) * tint_col;\n"
+			"}\n"
+			"void fragment() {\n"
+			"	ALBEDO = COLOR.rgb;\n"
+			"}\n";
+
+	const String custom_weights_shader =
+			"shader_type spatial;\n"
+			"void vertex() {\n"
+			"	COLOR = vec4(0.6, 0.3, 0.1, 1.0);\n"
+			"}\n"
+			"void fragment() {\n"
+			"	ALBEDO = COLOR.rgb;\n"
+			"}\n";
+
+	auto compile_spatial = [&](int p_space, const String &p_code) -> ShaderCompiler::GeneratedCode {
+		ps->set_setting("rendering/color_space/working_primaries", p_space);
+		ShaderCompiler::DefaultIdentifierActions default_actions;
+		default_actions.base_uniform_string = "material.";
+		default_actions.default_filter = ShaderLanguage::FILTER_LINEAR_MIPMAP;
+		default_actions.default_repeat = ShaderLanguage::REPEAT_ENABLE;
+		default_actions.convert_source_color_textures = true;
+		ShaderCompiler compiler;
+		compiler.initialize(default_actions);
+		HashMap<StringName, ShaderLanguage::ShaderNode::Uniform> compiled_uniforms;
+		ShaderCompiler::IdentifierActions actions;
+		actions.uniforms = &compiled_uniforms;
+		actions.entry_point_stages["vertex"] = ShaderCompiler::STAGE_VERTEX;
+		actions.entry_point_stages["fragment"] = ShaderCompiler::STAGE_FRAGMENT;
+		ShaderCompiler::GeneratedCode gen_code;
+		Error err = compiler.compile(RSE::SHADER_SPATIAL, p_code, &actions, "", gen_code);
+		CHECK(err == OK);
+		return gen_code;
+	};
+
+	const Pair<int, String> wide_cases[] = {
+		{ RenderingDeviceCommons::WORKING_COLOR_SPACE_REC2020, "rec709_to_rec2020_rgba" },
+		{ RenderingDeviceCommons::WORKING_COLOR_SPACE_ACESCG, "rec709_to_acescg_rgba" },
+	};
+	for (const auto &wc : wide_cases) {
+		// source_color texture write to COLOR in vertex() -> exactly 1 conversion (the texture sample; uniform is CPU-converted).
+		ShaderCompiler::GeneratedCode gen_sc = compile_spatial(wc.first, custom_source_color_shader);
+		CHECK(gen_sc.code["vertex"].count(wc.second + "(") == 1);
+		CHECK(!gen_sc.code["fragment"].contains(wc.second));
+
+		// Raw non-color weights in COLOR -> 0 gamut conversions in both vertex() and fragment().
+		ShaderCompiler::GeneratedCode gen_w = compile_spatial(wc.first, custom_weights_shader);
+		CHECK(!gen_w.code["vertex"].contains(wc.second));
+		CHECK(!gen_w.code["fragment"].contains(wc.second));
+		CHECK(!gen_w.code["vertex"].contains("working_color_space"));
+		CHECK(!gen_w.code["fragment"].contains("working_color_space"));
+	}
+
 	ps->set_setting("rendering/color_space/working_primaries", prev_setting);
 }
 
