@@ -110,18 +110,19 @@ flowchart LR
 
 ## Phase 1 — Moderate Engine Enhancements (Forward+ / Storage / Importers)
 
-### 1.1 Compact `DecalData` struct (240 B -> 64 B) — Done with audit blockers (PR #34, `0f7043e6`; follow-ups #41, #45)
+### 1.1 Compact `DecalData` struct (240 B -> 64 B) — Done (PR #34, `0f7043e6`; #41 fixed; follow-up #45 for benchmarks)
 - **Priority:** P2 | **Effort:** M | **Risk:** Medium | **Depends on:** —
 - **Knowledge bank:** `atlas/pipeline/clustered-decals-and-autodiff.md`, `vault/algorithms/clustered_forward_decals.md#L3-L19`
-- **Status:** Merged via PR #34 (`0f7043e6`). `static_assert(sizeof(DecalData) == 64)` (`texture_storage.h:393`); quaternion + inverse extents + packed half fade/mix in `texture_storage.cpp:4388-4445`, atlas-rect SSBO (binding 21, `scene_forward_clustered_inc.glsl:329`) replacing per-decal UV rects. Wired in Forward+ and Mobile RD shaders; GLES3 keeps the legacy path. **No tests added by the PR** (`tests/scene/test_decal.cpp` is pre-existing getter/setter only).
+- **Status:** Merged via PR #34 (`0f7043e6`) and fixed for #41. `static_assert(sizeof(DecalData) == 64)` (`texture_storage.h:394`); Gram-Schmidt QR transform packing (`TextureStorage::pack_decal_transform` in `texture_storage.cpp`, 48-bit smallest-three quaternion + explicit `neg_det` reflection bit + 3 fp16 dimensionless shear ratios + `inv_ext` + unorm8 `normal_fade`/`albedo_mix` + fp16 `emission_energy`), atlas-rect SSBO (binding 21, `scene_forward_clustered_inc.glsl:329`) replacing per-decal UV rects. Wired in Forward+ and Mobile RD shaders (`EXPLICIT_FP16` verified); GLES3 keeps the legacy path. Regression tests added in `tests/servers/rendering/test_decal_data.cpp`.
 - **Tasks:**
   - [x] Pack orientation into a quaternion, compress extents/UV rect/modulation/fade into a 64 B struct (CPU packing in `texture_storage.cpp`, unpack in `decal_data_inc.glsl` / scene shaders).
-  - [ ] **Blocker (audit): fix mirrored-decal regression.** `texture_storage.cpp:4406-4408` flips all axes when `rot_det < 0` while `:4416-4418` stores signed inv extents, so reconstruction negates all local coords: U/V mirrored, upper/lower fade swapped, and shader `normal_sign` corrects Y only. Negative-scale parents were correct under the old `mat4` path.
-  - [ ] **Important (audit): shear discarded.** `orthonormalized()` + `get_scale()` (`texture_storage.cpp:4391,4400`, acknowledged in-code) distorts decals under rotated non-uniformly-scaled parents; tiny extents are also dropped by `is_zero_approx` (`:4395`).
-  - [ ] Measure clustered decal bandwidth before/after with 256+ overlapping decals (no benchmark in PR).
+  - [x] **Blocker (audit, #41): fix mirrored-decal regression.** Explicit `neg_det` reflection sign bit decoupled from `inv_ext_y` sign; consistent QR reconstruction verified for 1-axis flips, 3-axis flips, negative extents, UVs, upper/lower fade, `decal_up`, and normal-map transforms.
+  - [x] **Important (audit, #41): shear & tiny extents.** Full affine/shear support restored within the 64 B budget via QR decomposition (`M = Q * U`, storing 3 dimensionless fp16 shear ratios `shear_xy, shear_xz, shear_yz`); replaced `is_zero_approx(ext.*)` with finiteness checks so tiny valid decals (e.g. `1e-6`) are preserved while singular/non-finite transforms are rejected.
+  - [x] **Nit (audit, #41): atlas-rect `0xFFFF` cap warning & coverage.** Extracted `TextureStorage::pack_decal_atlas_rects` (`DECAL_ATLAS_MAX_RECTS = 0xFFFF`), emitting an explicit `WARN_PRINT` with exact overflow counts on cap breach, skipping fully-overflowed decals in `update_decal_buffer`, and covering empty/normal/exact-cap/overflow cases in `tests/servers/rendering/test_decal_data.cpp`.
+  - [ ] Measure clustered decal bandwidth before/after with 256+ overlapping decals (tracked in #45).
 - **Verification:**
-  - `sizeof(DecalData) == 64` (CPU `static_assert`) — done. GLSL layout is covered only implicitly by shader compilation.
-  - Identical visual projection and fade behavior on existing decal scenes — **not verified** for mirrored/sheared parents (see blockers above).
+  - `sizeof(DecalData) == 64` (CPU `static_assert` + `test_decal_data.cpp`) and Forward+/Mobile (`EXPLICIT_FP16`) SPIR-V shader compilation verified.
+  - Parity against `Transform3D::affine_inverse()` verified in `tests/servers/rendering/test_decal_data.cpp` for mirrored (1-axis/3-axis/`det < 0`), sheared (`det > 0` and `det < 0`), tiny-extent decals, and `0xFFFF` atlas-rect cap/overflow warning behavior, plus runtime Vulkan (`llvmpipe`) rendered scene verification.
 
 ### 1.2 Upgrade `ClusterBuilderRD` culling — Done with gating caveats (PR #35, `a0394bbf`; follow-ups #42, #45)
 - **Priority:** P1 | **Effort:** M–L | **Risk:** Medium | **Depends on:** —
