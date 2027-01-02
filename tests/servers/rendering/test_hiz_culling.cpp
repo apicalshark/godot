@@ -479,6 +479,127 @@ TEST_CASE("[HiZCulling] Camera-cut Pass-2 occluder seeding and single no-prepass
 			false, true, HiZCullingRD::CULL_FLAG_ALWAYS_VISIBLE);
 	CHECK(skinned_res.pass1_visible);
 	CHECK_FALSE(skinned_res.pass2_visible);
+
+	// 6. Multi-object camera-cut scene (22 items: 4 Tier-4 walls, 10 occluded Tier-2 props,
+	// 6 visible Tier-2 props, 2 always-visible skinned meshes): verify exact Pass 1/Pass 2/culled counts.
+	uint32_t pass1_draws = 0;
+	uint32_t pass2_draws = 0;
+	uint32_t culled_items = 0;
+	uint32_t double_draws = 0;
+	for (int i = 0; i < 4; i++) {
+		HiZCullingRD::TwoPassCullResult r = HiZCullingRD::simulate_two_pass_cull_item(
+				wall_aabb, wall_aabb, view_proj, view_proj, prev_hiz, cur_hiz, hiz_size,
+				false, true, HiZCullingRD::CULL_FLAG_SEED_OCCLUDER);
+		pass1_draws += r.pass1_visible ? 1u : 0u;
+		pass2_draws += r.pass2_visible ? 1u : 0u;
+		culled_items += (!r.pass1_visible && !r.pass2_visible) ? 1u : 0u;
+		double_draws += (r.pass1_visible && r.pass2_visible) ? 1u : 0u;
+	}
+	for (int i = 0; i < 10; i++) {
+		HiZCullingRD::TwoPassCullResult r = HiZCullingRD::simulate_two_pass_cull_item(
+				behind_wall, behind_wall, view_proj, view_proj, prev_hiz, cur_hiz, hiz_size,
+				false, true, 0u);
+		pass1_draws += r.pass1_visible ? 1u : 0u;
+		pass2_draws += r.pass2_visible ? 1u : 0u;
+		culled_items += (!r.pass1_visible && !r.pass2_visible) ? 1u : 0u;
+		double_draws += (r.pass1_visible && r.pass2_visible) ? 1u : 0u;
+	}
+	for (int i = 0; i < 6; i++) {
+		HiZCullingRD::TwoPassCullResult r = HiZCullingRD::simulate_two_pass_cull_item(
+				in_front_of_wall, in_front_of_wall, view_proj, view_proj, prev_hiz, cur_hiz, hiz_size,
+				false, true, 0u);
+		pass1_draws += r.pass1_visible ? 1u : 0u;
+		pass2_draws += r.pass2_visible ? 1u : 0u;
+		culled_items += (!r.pass1_visible && !r.pass2_visible) ? 1u : 0u;
+		double_draws += (r.pass1_visible && r.pass2_visible) ? 1u : 0u;
+	}
+	for (int i = 0; i < 2; i++) {
+		HiZCullingRD::TwoPassCullResult r = HiZCullingRD::simulate_two_pass_cull_item(
+				behind_wall, behind_wall, view_proj, view_proj, prev_hiz, cur_hiz, hiz_size,
+				false, true, HiZCullingRD::CULL_FLAG_ALWAYS_VISIBLE);
+		pass1_draws += r.pass1_visible ? 1u : 0u;
+		pass2_draws += r.pass2_visible ? 1u : 0u;
+		culled_items += (!r.pass1_visible && !r.pass2_visible) ? 1u : 0u;
+		double_draws += (r.pass1_visible && r.pass2_visible) ? 1u : 0u;
+	}
+	CHECK(pass1_draws == 6u);
+	CHECK(pass2_draws == 6u);
+	CHECK(culled_items == 10u);
+	CHECK(double_draws == 0u);
+}
+
+TEST_CASE("[HiZCulling] 4-Tier classification distribution across 15 effect configurations") {
+	struct SurfaceSpec {
+		bool alpha_test;
+		bool excludes_partial_prepass;
+		float coverage;
+		uint32_t count;
+	};
+	// 100-surface representative scene: 15 near alpha-test, 45 small opaque,
+	// 10 displaced large opaque, 10 far alpha-test, 20 large near solid occluders.
+	const SurfaceSpec scene[5] = {
+		{ true, true, 0.06f, 15u }, // Tier 1: near alpha-test
+		{ false, false, 0.01f, 45u }, // Tier 2: small/distant opaque
+		{ false, true, 0.25f, 10u }, // Tier 2: displaced/excluded large opaque
+		{ true, true, 0.005f, 10u }, // Tier 3: distant alpha-test
+		{ false, false, 0.18f, 20u }, // Tier 4: large near solid occluder
+	};
+	const float prepass_min_cov = 0.04f;
+	const float near_alpha_cov = 0.02f;
+
+	auto count_tiers_for_policy = [&](const HiZCullingRD::TierPrepassPolicy &p_policy, uint32_t r_counts[4]) {
+		r_counts[0] = r_counts[1] = r_counts[2] = r_counts[3] = 0u;
+		for (int s = 0; s < 5; s++) {
+			HiZCullingRD::BasepassTier tier = p_policy.use_basepass_tiers
+					? HiZCullingRD::classify_basepass_tier(
+							  scene[s].alpha_test,
+							  scene[s].excludes_partial_prepass,
+							  scene[s].coverage,
+							  prepass_min_cov,
+							  near_alpha_cov,
+							  true)
+					: HiZCullingRD::BASEPASS_TIER_PREPASSED_OPAQUE;
+			r_counts[uint8_t(tier)] += scene[s].count;
+		}
+	};
+
+	// Clean + 11 pre-opaque effect consumers + No-prepass (13 active configs):
+	// all preserve exact 4-tier distribution [15, 55, 10, 20] without collapsing to [0, 0, 0, 100].
+	for (int cfg = 0; cfg < 13; cfg++) {
+		const bool depth_prepass_enabled = (cfg != 12);
+		const bool partial_setting = (cfg != 12);
+		HiZCullingRD::TierPrepassPolicy policy = HiZCullingRD::evaluate_tier_and_prepass_policy(
+				partial_setting, true, depth_prepass_enabled, false,
+				cfg == 1, cfg == 2, cfg == 3, cfg == 4, cfg == 5, cfg == 6,
+				cfg == 7, cfg == 8, cfg == 9, cfg == 10, cfg == 11);
+		uint32_t counts[4];
+		count_tiers_for_policy(policy, counts);
+		CHECK(counts[0] == 15u);
+		CHECK(counts[1] == 55u);
+		CHECK(counts[2] == 10u);
+		CHECK(counts[3] == 20u);
+	}
+
+	// Reflection probe and disabled configs keep uniform Tier 4 batching [0, 0, 0, 100].
+	HiZCullingRD::TierPrepassPolicy probe = HiZCullingRD::evaluate_tier_and_prepass_policy(
+			true, true, true, true,
+			false, false, false, false, false, false, false, false, false, false, false);
+	uint32_t probe_counts[4];
+	count_tiers_for_policy(probe, probe_counts);
+	CHECK(probe_counts[0] == 0u);
+	CHECK(probe_counts[1] == 0u);
+	CHECK(probe_counts[2] == 0u);
+	CHECK(probe_counts[3] == 100u);
+
+	HiZCullingRD::TierPrepassPolicy disabled = HiZCullingRD::evaluate_tier_and_prepass_policy(
+			false, false, true, false,
+			false, false, false, false, false, false, false, false, false, false, false);
+	uint32_t disabled_counts[4];
+	count_tiers_for_policy(disabled, disabled_counts);
+	CHECK(disabled_counts[0] == 0u);
+	CHECK(disabled_counts[1] == 0u);
+	CHECK(disabled_counts[2] == 0u);
+	CHECK(disabled_counts[3] == 100u);
 }
 
 #ifdef MODULE_GLSLANG_ENABLED
@@ -530,7 +651,10 @@ static void check_compute_shader_compiles(const String &p_path, const String &p_
 	if (spv.is_empty()) {
 		FAIL_CHECK("SPIR-V compile failed for ", p_path, " [", p_defines, "]:\n", err);
 	} else {
-		CHECK(spv.size() > 0);
+		CHECK(spv.size() >= 20);
+		CHECK((spv.size() % 4) == 0);
+		const uint32_t magic = uint32_t(spv[0]) | (uint32_t(spv[1]) << 8) | (uint32_t(spv[2]) << 16) | (uint32_t(spv[3]) << 24);
+		CHECK(magic == 0x07230203u);
 	}
 }
 
