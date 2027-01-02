@@ -3686,7 +3686,9 @@ void RasterizerSceneGLES3::_render_list_template(RenderListParameters *p_params,
 							GLES3::Lightmap *lm = GLES3::LightStorage::get_singleton()->get_lightmap(li->lightmap);
 
 							if (lm->uses_spherical_harmonics) {
-								if (lm->directional_basis != RSE::LIGHTMAP_DIRECTIONAL_BASIS_SH_L1) {
+								if (lm->directional_basis == RSE::LIGHTMAP_DIRECTIONAL_BASIS_AMBIENT_DICE) {
+									spec_constants |= SceneShaderGLES3::USE_AMBIENT_DICE_LIGHTMAP;
+								} else if (lm->directional_basis == RSE::LIGHTMAP_DIRECTIONAL_BASIS_HL2_RNM) {
 									spec_constants |= SceneShaderGLES3::USE_HL2_RNM_LIGHTMAP;
 								} else {
 									spec_constants |= SceneShaderGLES3::USE_SH_LIGHTMAP;

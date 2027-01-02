@@ -13,7 +13,7 @@
 > | Reverse-Z | Yes | Yes | No |
 > | `DecalData` 64 B + atlas-rect SSBO | Yes (RD, PR #34) | Yes (RD, PR #34) | No (legacy path) |
 > | GPU Hi-Z two-pass culling | Yes (opt-in, default off; PR #36) | No | No |
-> | `BC6H` / HL2 RNM lightmaps | Yes (bake RD `lightmapper_rd`; PR #37) | Decode RNM only | Decode RNM only |
+> | `BC6H` / HL2 RNM / Ambient Dice lightmaps | Yes (bake RD `lightmapper_rd`; PR #37, #44) | Decode RNM & Ambient Dice | Decode RNM & Ambient Dice |
 
 ---
 
@@ -110,18 +110,19 @@ flowchart LR
 
 ## Phase 1 — Moderate Engine Enhancements (Forward+ / Storage / Importers)
 
-### 1.1 Compact `DecalData` struct (240 B -> 64 B) — Done with audit blockers (PR #34, `0f7043e6`; follow-ups #41, #45)
+### 1.1 Compact `DecalData` struct (240 B -> 64 B) — Done (PR #34, `0f7043e6`; #41 fixed; follow-up #45 for benchmarks)
 - **Priority:** P2 | **Effort:** M | **Risk:** Medium | **Depends on:** —
 - **Knowledge bank:** `atlas/pipeline/clustered-decals-and-autodiff.md`, `vault/algorithms/clustered_forward_decals.md#L3-L19`
-- **Status:** Merged via PR #34 (`0f7043e6`). `static_assert(sizeof(DecalData) == 64)` (`texture_storage.h:393`); quaternion + inverse extents + packed half fade/mix in `texture_storage.cpp:4388-4445`, atlas-rect SSBO (binding 21, `scene_forward_clustered_inc.glsl:329`) replacing per-decal UV rects. Wired in Forward+ and Mobile RD shaders; GLES3 keeps the legacy path. **No tests added by the PR** (`tests/scene/test_decal.cpp` is pre-existing getter/setter only).
+- **Status:** Merged via PR #34 (`0f7043e6`) and fixed for #41. `static_assert(sizeof(DecalData) == 64)` (`texture_storage.h:394`); Gram-Schmidt QR transform packing (`TextureStorage::pack_decal_transform` in `texture_storage.cpp`, 48-bit smallest-three quaternion + explicit `neg_det` reflection bit + 3 fp16 dimensionless shear ratios + `inv_ext` + unorm8 `normal_fade`/`albedo_mix` + fp16 `emission_energy`), atlas-rect SSBO (binding 21, `scene_forward_clustered_inc.glsl:329`) replacing per-decal UV rects. Wired in Forward+ and Mobile RD shaders (`EXPLICIT_FP16` verified); GLES3 keeps the legacy path. Regression tests added in `tests/servers/rendering/test_decal_data.cpp`.
 - **Tasks:**
   - [x] Pack orientation into a quaternion, compress extents/UV rect/modulation/fade into a 64 B struct (CPU packing in `texture_storage.cpp`, unpack in `decal_data_inc.glsl` / scene shaders).
-  - [ ] **Blocker (audit): fix mirrored-decal regression.** `texture_storage.cpp:4406-4408` flips all axes when `rot_det < 0` while `:4416-4418` stores signed inv extents, so reconstruction negates all local coords: U/V mirrored, upper/lower fade swapped, and shader `normal_sign` corrects Y only. Negative-scale parents were correct under the old `mat4` path.
-  - [ ] **Important (audit): shear discarded.** `orthonormalized()` + `get_scale()` (`texture_storage.cpp:4391,4400`, acknowledged in-code) distorts decals under rotated non-uniformly-scaled parents; tiny extents are also dropped by `is_zero_approx` (`:4395`).
-  - [ ] Measure clustered decal bandwidth before/after with 256+ overlapping decals (no benchmark in PR).
+  - [x] **Blocker (audit, #41): fix mirrored-decal regression.** Explicit `neg_det` reflection sign bit decoupled from `inv_ext_y` sign; consistent QR reconstruction verified for 1-axis flips, 3-axis flips, negative extents, UVs, upper/lower fade, `decal_up`, and normal-map transforms.
+  - [x] **Important (audit, #41): shear & tiny extents.** Full affine/shear support restored within the 64 B budget via QR decomposition (`M = Q * U`, storing 3 dimensionless fp16 shear ratios `shear_xy, shear_xz, shear_yz`); replaced `is_zero_approx(ext.*)` with finiteness checks so tiny valid decals (e.g. `1e-6`) are preserved while singular/non-finite transforms are rejected.
+  - [x] **Nit (audit, #41): atlas-rect `0xFFFF` cap warning & coverage.** Extracted `TextureStorage::pack_decal_atlas_rects` (`DECAL_ATLAS_MAX_RECTS = 0xFFFF`), emitting an explicit `WARN_PRINT` with exact overflow counts on cap breach, skipping fully-overflowed decals in `update_decal_buffer`, and covering empty/normal/exact-cap/overflow cases in `tests/servers/rendering/test_decal_data.cpp`.
+  - [ ] Measure clustered decal bandwidth before/after with 256+ overlapping decals (tracked in #45).
 - **Verification:**
-  - `sizeof(DecalData) == 64` (CPU `static_assert`) — done. GLSL layout is covered only implicitly by shader compilation.
-  - Identical visual projection and fade behavior on existing decal scenes — **not verified** for mirrored/sheared parents (see blockers above).
+  - `sizeof(DecalData) == 64` (CPU `static_assert` + `test_decal_data.cpp`) and Forward+/Mobile (`EXPLICIT_FP16`) SPIR-V shader compilation verified.
+  - Parity against `Transform3D::affine_inverse()` verified in `tests/servers/rendering/test_decal_data.cpp` for mirrored (1-axis/3-axis/`det < 0`), sheared (`det > 0` and `det < 0`), tiny-extent decals, and `0xFFFF` atlas-rect cap/overflow warning behavior, plus runtime Vulkan (`llvmpipe`) rendered scene verification.
 
 ### 1.2 Upgrade `ClusterBuilderRD` culling — Done (PR #35, `a0394bbf`; #42 resolved; benchmark tracked in #45)
 - **Priority:** P1 | **Effort:** M–L | **Risk:** Medium | **Depends on:** —
@@ -165,21 +166,21 @@ flowchart LR
 - **Verification:**
   - No silent fragment drops (avoid unbounded PPLL pools) and stable sorting on dense overlapping foliage/VFX.
 
-### 1.5 Lightmap baking & GI decode upgrades — Partial (PR #37, `a1b375f9`; follow-ups #44, #46)
+### 1.5 Lightmap baking & GI decode upgrades — Done (PR #37, `a1b375f9`; follow-up #44; DFAO eval in #46)
 - **Priority:** P2 | **Effort:** M | **Risk:** Medium | **Depends on:** —
 - **Knowledge bank:** `atlas/lighting/baked-lighting.md`, `atlas/lighting/global-illumination.md`, `atlas/lighting/cryengine-vendor-agnostic-rt.md`, `vault/derivations/baked_lighting_and_lightmaps.md#L3-L130`
-- **Status:** Merged via PR #37 (`a1b375f9`). Genuine: `>= 4 px` UV2 chart gutters scaled by supersampling/denoiser range (`lightmapper_rd.cpp:345-377`); BC6H (`FORMAT_BPTC_RGBFU`) direct encode + `.dds` save (`lightmapper_rd.cpp:2462-2469`, `lightmap_gi.cpp:938-939`) with layered-texture vertical-slice import; HL2 RNM bake (`lm_compute.glsl:109-135,986-994`) and decode in Forward Clustered, Mobile, and GLES3 (`scene.glsl:2897-2924`); RD `VoxelGI` GPU RID getters (octree/data/SDF); `CompositorEffect` `suppress_builtin_gi` / `COMPOSITOR_EFFECT_FLAG_SUPPRESS_BUILTIN_GI`. Caveats: BC6H detection keys on "any compressed" rather than `FORMAT_BPTC_RGBFU` (`lightmap_gi.cpp:877`) with a silent EXR fallback when the encoder is unavailable (`lightmapper_rd.cpp:2463-2465`).
+- **Status:** Merged via PR #37 (`a1b375f9`) and follow-up #44. Genuine: `>= 4 px` UV2 chart gutters scaled by supersampling/denoiser range (`lightmapper_rd.cpp:345-377`); BC6H (`FORMAT_BPTC_RGBFU`) direct encode + `.dds` save (`lightmapper_rd.cpp:2462-2469`, `lightmap_gi.cpp:877,938-939`) with explicit `FORMAT_BPTC_RGBFU` detection, detailed fallback warning, and layered-texture vertical-slice import; HL2 RNM (3-slice) and true Ambient Dice (6-slice upper-hemisphere icosahedron $\cos^2/\cos^4$ RBF partition of unity) bake (`lm_compute.glsl`) and decode in Forward Clustered, Mobile (`EXPLICIT_FP16`-safe), and GLES3 (`scene.glsl`); RD `VoxelGI` GPU RID getters (octree/data/SDF, with explicit `ERR_FAIL_V_MSG` gating in GLES3 where `RenderingDevice` does not exist); `CompositorEffect` `suppress_builtin_gi` / `COMPOSITOR_EFFECT_FLAG_SUPPRESS_BUILTIN_GI` wired across Forward Clustered and Forward Mobile (`CompositorEffect` is RD-only, not executed in GLES3).
 - **Tasks:**
-  - [x] Add `BC6H` HDR lightmap export in `lightmapper_rd.cpp` enforcing `>= 4 px` UV2 chart gutters (`unpadded-uv2-bc6h-lightmap`).
+  - [x] Add `BC6H` HDR lightmap export in `lightmapper_rd.cpp` enforcing `>= 4 px` UV2 chart gutters (`unpadded-uv2-bc6h-lightmap`), explicit `FORMAT_BPTC_RGBFU` detection, and clear EXR fallback warning.
   - [x] Add optional HL2 RNM directional lightmap encoding and decode in `scene_forward_gi_inc.glsl` (+ Mobile/GLES3 decode).
-  - [ ] Add **true** Ambient Dice encoding/decode — enum/API exposed (`DIRECTIONAL_BASIS_AMBIENT_DICE`) but bake warns and falls back to HL2 RNM (`lightmapper_rd.cpp:1111-1114`, remap `lightmap_gi.cpp:1581-1585`; shaders likewise alias Dice to the 3-slice RNM path).
-  - [x] Expose read handles for internal `VoxelGI` octree/data/SDF buffers via `RenderingServer` RID getters (RD; ClassDB-bound).
-  - [ ] Let plugins add per-voxel triangle refs (write path) — **not implemented**; GLES3 RID getters are stubs returning `RID()` (`drivers/gles3/environment/gi.cpp:78-90`).
-  - [x] Add a `CompositorEffect` flag to suppress built-in diffuse/specular GI output when a plugin supplies its own GI (eliminates double-lighting) — Forward Clustered only (`render_forward_clustered.cpp:1870,1904,2022`).
-  - [ ] Extend `SUPPRESS_BUILTIN_GI` to Mobile/GLES3 (currently clustered-only, no-op elsewhere).
+  - [x] Add **true** Ambient Dice encoding/decode (6-slice upper-hemisphere icosahedron $\cos^2/\cos^4$ RBF partition of unity in `lightmapper_rd` / `lm_compute.glsl`, Forward Clustered, Mobile `EXPLICIT_FP16`, and GLES3).
+  - [x] Expose read handles for internal `VoxelGI` octree/data/SDF buffers via `RenderingServer` RID getters (RD; ClassDB-bound; explicitly gated with `ERR_FAIL_V_MSG` in GLES3).
+  - [ ] Let plugins add per-voxel triangle refs (write path) — RD `octree_buffer`/`data_buffer` RIDs are exposed as storage buffers for custom compute shaders; voxelizer triangle-ref write-back remains deferred.
+  - [x] Add a `CompositorEffect` flag to suppress built-in diffuse/specular GI output when a plugin supplies its own GI (eliminates double-lighting) — wired in Forward Clustered and Forward Mobile (GLES3 has no `CompositorEffect` pipeline).
+  - [x] Extend `SUPPRESS_BUILTIN_GI` to Mobile (and document GLES3 RD-only scope).
   - [ ] Evaluate mesh distance-field ambient occlusion (DFAO) for dynamic sky occlusion as a VoxelGI/SDFGI complement (`vault/derivations/distance_field_ambient_occlusion.md#L1-L13`, Wright 2015): FP16 mesh SDF atlas + camera-centered clipmaps, 9-cone visibility/bent-normal reconstruction; note thin-feature and moving-geometry update limits (evaluation tracked in #46).
 - **Verification:**
-  - Zero seam bleeding on `BC6H` lightmaps and zero double-lit diffuse on GI override tests — **not verified end-to-end**: `tests/scene/test_lightmap_gi.cpp` covers enum round-trip, a CPU re-implementation of RNM math (not the shader), BC6H `Image` round-trip, and invalid-RID getters only; no bake/padding integration or visual seam/double-light test. No test binary was run for this audit.
+  - `tests/scene/test_lightmap_gi.cpp` covers HL2 RNM and Ambient Dice basis/partition-of-unity/white-furnace/RMS-error/dominant-directionality tests, `SceneTree` reload for both RNM and Ambient Dice, UV2 chart gutter padding & BC6H 4×4 block separation guards, explicit `FORMAT_BPTC_RGBFU` vs other compressed/HDR format detection, BC6H DDS vertical slice round-trip, VoxelGI RID getters, and `CompositorEffect` `suppress_builtin_gi` flag propagation; all shader permutations (`lm_compute.glsl`, `scene_forward_clustered.glsl`, `scene_forward_mobile.glsl` with/without `EXPLICIT_FP16`, and GLES3 `scene.glsl`) validated with `glslangValidator`.
 
 ### 1.6 Working color space upgrade (BT.2020 / ACEScg)
 - **Priority:** P2 | **Effort:** M | **Risk:** Medium | **Depends on:** 0.5

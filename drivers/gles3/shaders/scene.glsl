@@ -21,6 +21,7 @@ USE_RADIANCE_MAP = true
 USE_LIGHTMAP = false
 USE_SH_LIGHTMAP = false
 USE_HL2_RNM_LIGHTMAP = false
+USE_AMBIENT_DICE_LIGHTMAP = false
 USE_LIGHTMAP_CAPTURE = false
 USE_MULTIVIEW = false
 USE_DECALS = false
@@ -1518,16 +1519,11 @@ uniform float lightmap_specular_intensity;
 uniform highp vec2 lightmap_texture_size;
 #endif
 
-#if defined(USE_SH_LIGHTMAP) || defined(USE_HL2_RNM_LIGHTMAP)
+#if defined(USE_SH_LIGHTMAP) || defined(USE_HL2_RNM_LIGHTMAP) || defined(USE_AMBIENT_DICE_LIGHTMAP)
 uniform mediump mat3 lightmap_normal_xform;
-#endif // USE_SH_LIGHTMAP || USE_HL2_RNM_LIGHTMAP
+#endif // USE_SH_LIGHTMAP || USE_HL2_RNM_LIGHTMAP || USE_AMBIENT_DICE_LIGHTMAP
 
-#ifdef USE_HL2_RNM_LIGHTMAP
-const vec3 LIGHTMAP_HL2_RNM_BASIS[3] = vec3[](
-		vec3(0.816496580927726, 0.0, 0.5773502691896257),
-		vec3(-0.408248290463863, 0.7071067811865475, 0.5773502691896257),
-		vec3(-0.408248290463863, -0.7071067811865475, 0.5773502691896257));
-
+#if defined(USE_HL2_RNM_LIGHTMAP) || defined(USE_AMBIENT_DICE_LIGHTMAP)
 const mat3 LIGHTMAP_RNM_OBLIQUE_ROT = mat3(
 		vec3(0.9191450300180578, -0.2161929009092708, 0.32929277996907086),
 		vec3(0.0, 0.8359458835158471, 0.5488212999484515),
@@ -1544,6 +1540,13 @@ mat3 lightmap_rnm_build_tangent_frame(vec3 p_geo_normal) {
 	mat3 inv_rot = transpose(LIGHTMAP_RNM_OBLIQUE_ROT);
 	return mat3(inv_rot * rt, inv_rot * rb, n);
 }
+#endif // USE_HL2_RNM_LIGHTMAP || USE_AMBIENT_DICE_LIGHTMAP
+
+#ifdef USE_HL2_RNM_LIGHTMAP
+const vec3 LIGHTMAP_HL2_RNM_BASIS[3] = vec3[](
+		vec3(0.816496580927726, 0.0, 0.5773502691896257),
+		vec3(-0.408248290463863, 0.7071067811865475, 0.5773502691896257),
+		vec3(-0.408248290463863, -0.7071067811865475, 0.5773502691896257));
 
 vec3 lightmap_decode_hl2_rnm(vec3 p_geo_normal, vec3 p_shading_normal, vec3 p_l0, vec3 p_l1, vec3 p_l2) {
 	mat3 tbn = lightmap_rnm_build_tangent_frame(p_geo_normal);
@@ -1587,6 +1590,81 @@ bool lightmap_rnm_dominant_direction(vec3 p_geo_normal, vec3 p_l0, vec3 p_l1, ve
 	return r_directionality > 1e-5;
 }
 #endif // USE_HL2_RNM_LIGHTMAP
+
+#ifdef USE_AMBIENT_DICE_LIGHTMAP
+const vec3 LIGHTMAP_AMBIENT_DICE_BASIS[6] = vec3[](
+		vec3(0.0, 0.0, 1.0),
+		vec3(0.8944271909999159, 0.0, 0.4472135954999579),
+		vec3(0.2763932022500210, 0.8506508083520399, 0.4472135954999579),
+		vec3(-0.7236067977499789, 0.5257311121191336, 0.4472135954999579),
+		vec3(-0.7236067977499789, -0.5257311121191336, 0.4472135954999579),
+		vec3(0.2763932022500210, -0.8506508083520399, 0.4472135954999579));
+
+vec3 lightmap_decode_ambient_dice(vec3 p_geo_normal, vec3 p_shading_normal, vec3 p_l0, vec3 p_l1, vec3 p_l2, vec3 p_l3, vec3 p_l4, vec3 p_l5) {
+	mat3 tbn = lightmap_rnm_build_tangent_frame(p_geo_normal);
+	vec3 n_t = vec3(
+			dot(p_shading_normal, tbn[0]),
+			dot(p_shading_normal, tbn[1]),
+			dot(p_shading_normal, tbn[2]));
+
+	vec3 lobes[6] = vec3[](
+			max(p_l0, vec3(0.0)),
+			max(p_l1, vec3(0.0)),
+			max(p_l2, vec3(0.0)),
+			max(p_l3, vec3(0.0)),
+			max(p_l4, vec3(0.0)),
+			max(p_l5, vec3(0.0)));
+
+	vec3 accum = vec3(0.0);
+	float weight_sum = 0.0;
+	for (int i = 0; i < 6; i++) {
+		float d = max(0.0, dot(n_t, LIGHTMAP_AMBIENT_DICE_BASIS[i]));
+		float d2 = d * d;
+		float w = 0.25 * d2 + 0.75 * d2 * d2;
+		accum += w * lobes[i];
+		weight_sum += w;
+	}
+
+	return accum / max(weight_sum, 1e-5);
+}
+
+bool lightmap_ambient_dice_dominant_direction(vec3 p_geo_normal, vec3 p_l0, vec3 p_l1, vec3 p_l2, vec3 p_l3, vec3 p_l4, vec3 p_l5, out vec3 r_lightmap_dir, out float r_directionality) {
+	const vec3 luminance_weights = vec3(0.2126, 0.7152, 0.0722);
+	float lumas[6] = float[](
+			dot(max(p_l0, vec3(0.0)), luminance_weights),
+			dot(max(p_l1, vec3(0.0)), luminance_weights),
+			dot(max(p_l2, vec3(0.0)), luminance_weights),
+			dot(max(p_l3, vec3(0.0)), luminance_weights),
+			dot(max(p_l4, vec3(0.0)), luminance_weights),
+			dot(max(p_l5, vec3(0.0)), luminance_weights));
+
+	float total_luma = 0.0;
+	vec3 dom_dir_t = vec3(0.0);
+	for (int i = 0; i < 6; i++) {
+		total_luma += lumas[i];
+		dom_dir_t += lumas[i] * LIGHTMAP_AMBIENT_DICE_BASIS[i];
+	}
+
+	if (total_luma <= 1e-5) {
+		r_lightmap_dir = p_geo_normal;
+		r_directionality = 0.0;
+		return false;
+	}
+
+	float dom_len = length(dom_dir_t);
+	if (dom_len <= 1e-5) {
+		r_lightmap_dir = p_geo_normal;
+		r_directionality = 0.0;
+		return false;
+	}
+
+	mat3 tbn = lightmap_rnm_build_tangent_frame(p_geo_normal);
+	r_lightmap_dir = normalize(tbn * (dom_dir_t / dom_len));
+	const float isotropic_ratio = 0.5393446629166316;
+	r_directionality = clamp((dom_len / total_luma - isotropic_ratio) / (1.0 - isotropic_ratio), 0.0, 1.0);
+	return r_directionality > 1e-5;
+}
+#endif // USE_AMBIENT_DICE_LIGHTMAP
 #endif // USE_LIGHTMAP
 
 #ifdef USE_LIGHTMAP_CAPTURE
@@ -1649,8 +1727,8 @@ vec3 F0(float metallic, float specular, vec3 albedo) {
 }
 #ifndef MODE_RENDER_DEPTH
 
-#if !defined(USE_VERTEX_LIGHTING) || defined(USE_SH_LIGHTMAP) || defined(USE_HL2_RNM_LIGHTMAP)
-#if !defined(DISABLE_LIGHT_DIRECTIONAL) || !defined(DISABLE_LIGHT_OMNI) || !defined(DISABLE_LIGHT_SPOT) || !defined(DISABLE_LIGHT_AREA) || defined(USE_ADDITIVE_LIGHTING) || defined(USE_SH_LIGHTMAP) || defined(USE_HL2_RNM_LIGHTMAP)
+#if !defined(USE_VERTEX_LIGHTING) || defined(USE_SH_LIGHTMAP) || defined(USE_HL2_RNM_LIGHTMAP) || defined(USE_AMBIENT_DICE_LIGHTMAP)
+#if !defined(DISABLE_LIGHT_DIRECTIONAL) || !defined(DISABLE_LIGHT_OMNI) || !defined(DISABLE_LIGHT_SPOT) || !defined(DISABLE_LIGHT_AREA) || defined(USE_ADDITIVE_LIGHTING) || defined(USE_SH_LIGHTMAP) || defined(USE_HL2_RNM_LIGHTMAP) || defined(USE_AMBIENT_DICE_LIGHTMAP)
 
 float D_GGX(float cos_theta_m, float alpha) {
 	float a = cos_theta_m * alpha;
@@ -2894,7 +2972,70 @@ void main() {
 		uvw.xy = uv2 * lightmap_uv_scale.zw + lightmap_uv_scale.xy;
 		uvw.z = float(lightmap_slice);
 
-#ifdef USE_HL2_RNM_LIGHTMAP
+#ifdef USE_AMBIENT_DICE_LIGHTMAP
+		uvw.z *= 6.0; // Ambient Dice uses 6 upper-hemisphere icosahedron RGB slices.
+
+#ifdef LIGHTMAP_BICUBIC_FILTER
+		vec3 lm_dice_0 = textureArray_bicubic(lightmap_textures, uvw + vec3(0.0, 0.0, 0.0), lightmap_texture_size).rgb;
+		vec3 lm_dice_1 = textureArray_bicubic(lightmap_textures, uvw + vec3(0.0, 0.0, 1.0), lightmap_texture_size).rgb;
+		vec3 lm_dice_2 = textureArray_bicubic(lightmap_textures, uvw + vec3(0.0, 0.0, 2.0), lightmap_texture_size).rgb;
+		vec3 lm_dice_3 = textureArray_bicubic(lightmap_textures, uvw + vec3(0.0, 0.0, 3.0), lightmap_texture_size).rgb;
+		vec3 lm_dice_4 = textureArray_bicubic(lightmap_textures, uvw + vec3(0.0, 0.0, 4.0), lightmap_texture_size).rgb;
+		vec3 lm_dice_5 = textureArray_bicubic(lightmap_textures, uvw + vec3(0.0, 0.0, 5.0), lightmap_texture_size).rgb;
+#else
+		vec3 lm_dice_0 = textureLod(lightmap_textures, uvw + vec3(0.0, 0.0, 0.0), 0.0).rgb;
+		vec3 lm_dice_1 = textureLod(lightmap_textures, uvw + vec3(0.0, 0.0, 1.0), 0.0).rgb;
+		vec3 lm_dice_2 = textureLod(lightmap_textures, uvw + vec3(0.0, 0.0, 2.0), 0.0).rgb;
+		vec3 lm_dice_3 = textureLod(lightmap_textures, uvw + vec3(0.0, 0.0, 3.0), 0.0).rgb;
+		vec3 lm_dice_4 = textureLod(lightmap_textures, uvw + vec3(0.0, 0.0, 4.0), 0.0).rgb;
+		vec3 lm_dice_5 = textureLod(lightmap_textures, uvw + vec3(0.0, 0.0, 5.0), 0.0).rgb;
+#endif
+
+		vec3 geo_n = normalize(lightmap_normal_xform * geo_normal);
+		vec3 n = normalize(lightmap_normal_xform * indirect_normal);
+		vec3 dice_light = lightmap_decode_ambient_dice(geo_n, n, lm_dice_0, lm_dice_1, lm_dice_2, lm_dice_3, lm_dice_4, lm_dice_5);
+		ambient_light += dice_light * lightmap_exposure_normalization;
+
+#ifdef USE_LIGHTMAP_SPECULAR
+		vec3 lightmap_direction;
+		float directionality;
+		if (lightmap_ambient_dice_dominant_direction(geo_n, lm_dice_0, lm_dice_1, lm_dice_2, lm_dice_3, lm_dice_4, lm_dice_5, lightmap_direction, directionality)) {
+			vec3 L_view = normalize(lightmap_direction * lightmap_normal_xform);
+			float NdotL = max(dot(normal, L_view), 0.0);
+
+			if (NdotL > 1e-4) {
+				vec3 specular_lightmap_normal = normalize(lightmap_normal_xform * normal);
+				vec3 specular_irradiance = lightmap_decode_ambient_dice(geo_n, specular_lightmap_normal, lm_dice_0, lm_dice_1, lm_dice_2, lm_dice_3, lm_dice_4, lm_dice_5);
+				specular_irradiance *= lightmap_exposure_normalization;
+				vec3 specular_light_color = max(specular_irradiance, vec3(0.0)) / max(NdotL, 0.1);
+
+				vec3 f0 = F0(metallic, specular, albedo);
+				vec3 diffuse_light_discarded = diffuse_light;
+				float specular_intensity = directionality * lightmap_specular_intensity * 2.0;
+
+				light_compute(normal, L_view, view, 0.0, specular_light_color, true, 1.0, f0, roughness, metallic, specular_intensity, albedo, alpha, screen_uv,
+#ifdef LIGHT_BACKLIGHT_USED
+						backlight,
+#endif
+#ifdef LIGHT_RIM_USED
+						rim, rim_tint,
+#endif
+#ifdef LIGHT_CLEARCOAT_USED
+						clearcoat, clearcoat_roughness, normalize(normal_interp),
+#ifdef LIGHT_CLEARCOAT_ABSORPTION_USED
+						clearcoat_tint, clearcoat_thickness,
+#endif
+#endif
+#ifdef LIGHT_ANISOTROPY_USED
+						binormal, tangent, anisotropy,
+#endif
+						diffuse_light_discarded,
+						lightmap_specular_light);
+			}
+		}
+#endif // USE_LIGHTMAP_SPECULAR
+
+#elif defined(USE_HL2_RNM_LIGHTMAP)
 		uvw.z *= 3.0; // HL2 RNM uses 3 orthonormal RGB slices.
 
 #ifdef LIGHTMAP_BICUBIC_FILTER

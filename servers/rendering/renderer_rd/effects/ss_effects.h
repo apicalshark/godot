@@ -160,6 +160,10 @@ public:
 	void sss_set_quality(RSE::SubSurfaceScatteringQuality p_quality);
 	RSE::SubSurfaceScatteringQuality sss_get_quality() const;
 	void sss_set_scale(float p_scale, float p_depth_scale);
+	void sss_set_diffuse_only_rt(bool p_enabled);
+	bool sss_get_diffuse_only_rt() const;
+	void sss_set_depth_rejection(float p_depth_rejection);
+	float sss_get_depth_rejection() const;
 
 	void sub_surface_scattering(Ref<RenderSceneBuffersRD> p_render_buffers, RID p_diffuse, RID p_depth, const Projection &p_camera, const Size2i &p_screen_size);
 
@@ -199,6 +203,8 @@ private:
 	RSE::SubSurfaceScatteringQuality sss_quality = RSE::SUB_SURFACE_SCATTERING_QUALITY_MEDIUM;
 	float sss_scale = 0.05;
 	float sss_depth_scale = 0.01;
+	bool sss_diffuse_only_rt = false;
+	float sss_depth_rejection = 1.0f;
 
 	/* SS Downsampler */
 
@@ -549,6 +555,7 @@ private:
 		SUBSURFACE_SCATTERING_MODE_LOW_QUALITY,
 		SUBSURFACE_SCATTERING_MODE_MEDIUM_QUALITY,
 		SUBSURFACE_SCATTERING_MODE_HIGH_QUALITY,
+		SUBSURFACE_SCATTERING_MODE_TILE_CLASSIFY,
 		SUBSURFACE_SCATTERING_MODE_MAX
 	};
 
@@ -563,7 +570,9 @@ private:
 		float scale;
 
 		float depth_scale;
-		uint32_t pad[3];
+		float depth_rejection;
+		uint32_t use_tile_mask;
+		uint32_t tile_count_x;
 	};
 
 	struct SubSurfaceScattering {
@@ -571,6 +580,9 @@ private:
 		SubsurfaceScatteringShaderRD shader;
 		RID shader_version;
 		PipelineDeferredRD pipelines[SUBSURFACE_SCATTERING_MODE_MAX];
+		RID dispatch_indirect_buffer;
+		RID active_tile_buffer;
+		uint32_t active_tile_capacity = 0;
 	} sss;
 };
 

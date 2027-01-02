@@ -76,15 +76,15 @@ Vector<uint8_t> GI::voxel_gi_get_distance_field(RID p_voxel_gi) const {
 }
 
 RID GI::voxel_gi_get_octree_buffer(RID p_voxel_gi) const {
-	return RID();
+	ERR_FAIL_V_MSG(RID(), "VoxelGI GPU buffer RIDs are not supported in the Compatibility (GLES3) renderer (no RenderingDevice).");
 }
 
 RID GI::voxel_gi_get_data_buffer(RID p_voxel_gi) const {
-	return RID();
+	ERR_FAIL_V_MSG(RID(), "VoxelGI GPU buffer RIDs are not supported in the Compatibility (GLES3) renderer (no RenderingDevice).");
 }
 
 RID GI::voxel_gi_get_sdf_texture(RID p_voxel_gi) const {
-	return RID();
+	ERR_FAIL_V_MSG(RID(), "VoxelGI GPU texture RIDs are not supported in the Compatibility (GLES3) renderer (no RenderingDevice).");
 }
 
 Vector<int> GI::voxel_gi_get_level_counts(RID p_voxel_gi) const {

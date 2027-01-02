@@ -924,6 +924,8 @@ void RenderForwardMobile::_render_scene(RenderDataRD *p_render_data, const Color
 	bool ce_has_post_sky = _has_compositor_effect(RSE::COMPOSITOR_EFFECT_CALLBACK_TYPE_POST_SKY, p_render_data);
 	bool ce_has_pre_transparent = _has_compositor_effect(RSE::COMPOSITOR_EFFECT_CALLBACK_TYPE_PRE_TRANSPARENT, p_render_data);
 	bool ce_has_post_transparent = _has_compositor_effect(RSE::COMPOSITOR_EFFECT_CALLBACK_TYPE_POST_TRANSPARENT, p_render_data);
+	bool ce_suppress_builtin_gi = !is_reflection_probe && _compositor_effects_has_flag(p_render_data, RSE::COMPOSITOR_EFFECT_FLAG_SUPPRESS_BUILTIN_GI, RSE::COMPOSITOR_EFFECT_CALLBACK_TYPE_ANY);
+	scene_state.suppress_builtin_gi = ce_suppress_builtin_gi;
 
 	if (use_msaa && _compositor_effects_has_flag(p_render_data, RSE::COMPOSITOR_EFFECT_FLAG_ACCESS_RESOLVED_DEPTH, RSE::COMPOSITOR_EFFECT_CALLBACK_TYPE_ANY)) {
 		// We'll be able to do this when we finish PR #78598
@@ -952,7 +954,11 @@ void RenderForwardMobile::_render_scene(RenderDataRD *p_render_data, const Color
 	p_render_data->directional_light_count = directional_light_count;
 
 	// Lightmaps need to be set up before _fill_render_list as it depends on them.
-	_setup_lightmaps(p_render_data, *p_render_data->lightmaps, p_render_data->scene_data->cam_transform);
+	if (ce_suppress_builtin_gi) {
+		scene_state.lightmaps_used = 0;
+	} else {
+		_setup_lightmaps(p_render_data, *p_render_data->lightmaps, p_render_data->scene_data->cam_transform);
+	}
 
 	// fill our render lists early so we can find out if we use various features
 	_fill_render_list(RENDER_LIST_OPAQUE, p_render_data, PASS_MODE_COLOR);
@@ -2314,7 +2320,7 @@ void RenderForwardMobile::_fill_render_list(RenderListType p_render_list, const 
 		bool uses_lightmap_specular = false;
 		// bool uses_gi = false;
 
-		if (p_render_list == RENDER_LIST_OPAQUE) {
+		if (p_render_list == RENDER_LIST_OPAQUE && !scene_state.suppress_builtin_gi) {
 			if (inst->lightmap_instance.is_valid()) {
 				int32_t lightmap_cull_index = -1;
 				for (uint32_t j = 0; j < scene_state.lightmaps_used; j++) {
@@ -2465,7 +2471,8 @@ void RenderForwardMobile::_setup_environment(const RenderDataRD *p_render_data, 
 
 	// Start a new setup.
 	scene_state.uniform_buffers.prepare_for_upload();
-	p_render_data->scene_data->update_ubo(scene_state.uniform_buffers.get_for_upload(0u), get_debug_draw_mode(), env, reflection_probe_instance, p_render_data->camera_attributes, p_pancake_shadows, p_screen_size, p_viewport_size, p_default_bg_color, luminance_multiplier, p_opaque_render_buffers, false);
+	const bool suppress_gi = !p_no_fog && scene_state.suppress_builtin_gi;
+	p_render_data->scene_data->update_ubo(scene_state.uniform_buffers.get_for_upload(0u), get_debug_draw_mode(), env, reflection_probe_instance, p_render_data->camera_attributes, p_pancake_shadows, p_screen_size, p_viewport_size, p_default_bg_color, luminance_multiplier, p_opaque_render_buffers, false, suppress_gi);
 }
 
 /// RENDERING ///

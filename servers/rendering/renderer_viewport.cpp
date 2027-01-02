@@ -45,6 +45,10 @@
 #include "servers/rendering/rendering_server_globals.h"
 #include "servers/rendering/storage/texture_storage.h"
 
+#ifdef RD_ENABLED
+#include "servers/rendering/renderer_rd/effects/spatial_upscaler.h"
+#endif
+
 #ifndef XR_DISABLED
 #include "servers/xr/xr_interface.h"
 #include "servers/xr/xr_server.h"
@@ -144,11 +148,11 @@ void RendererViewport::_configure_3d_render_buffers(Viewport *p_viewport) {
 			bool upscaler_available = p_viewport->fsr_enabled;
 			RSE::ViewportScaling3DType scaling_type = RSE::scaling_3d_mode_type(scaling_3d_mode);
 
-			if ((!upscaler_available || (scaling_type == RSE::VIEWPORT_SCALING_3D_TYPE_SPATIAL)) && scaling_3d_scale >= (1.0 - EPSILON) && scaling_3d_scale <= (1.0 + EPSILON)) {
+			if ((!upscaler_available || (scaling_type == RSE::VIEWPORT_SCALING_3D_TYPE_SPATIAL && scaling_3d_mode != RSE::VIEWPORT_SCALING_3D_MODE_CUSTOM)) && scaling_3d_scale >= (1.0 - EPSILON) && scaling_3d_scale <= (1.0 + EPSILON)) {
 				// No 3D scaling for spatial modes? Ignore scaling mode, this just introduces overhead.
 				// - Mobile can't perform optimal path
 				// - FSR does an extra pass (or 2 extra passes if 2D-MSAA is enabled)
-				// Scaling = 1.0 on FSR2 and MetalFX temporal has benefits
+				// Scaling = 1.0 on FSR2, MetalFX temporal, Checkerboard, and Custom plugin modes has benefits
 				scaling_3d_scale = 1.0;
 				scaling_3d_mode = RSE::VIEWPORT_SCALING_3D_MODE_OFF;
 			}
@@ -156,13 +160,13 @@ void RendererViewport::_configure_3d_render_buffers(Viewport *p_viewport) {
 			if (scaling_3d_mode != RSE::VIEWPORT_SCALING_3D_MODE_OFF && scaling_3d_mode != RSE::VIEWPORT_SCALING_3D_MODE_BILINEAR && scaling_3d_mode != RSE::VIEWPORT_SCALING_3D_MODE_NEAREST && OS::get_singleton()->get_current_rendering_method() == "gl_compatibility") {
 				scaling_3d_mode = RSE::VIEWPORT_SCALING_3D_MODE_BILINEAR;
 				scaling_type = RSE::scaling_3d_mode_type(scaling_3d_mode);
-				WARN_PRINT_ONCE("MetalFX and FSR upscaling are not supported in the Compatibility renderer. Falling back to bilinear scaling.");
+				WARN_PRINT_ONCE("MetalFX, FSR, Checkerboard, and Custom upscaling are not supported in the Compatibility renderer. Falling back to bilinear scaling.");
 			}
 
-			if ((scaling_3d_mode == RSE::VIEWPORT_SCALING_3D_MODE_FSR || scaling_3d_mode == RSE::VIEWPORT_SCALING_3D_MODE_FSR2 || scaling_3d_mode == RSE::VIEWPORT_SCALING_3D_MODE_METALFX_TEMPORAL) && OS::get_singleton()->get_current_rendering_method() == "mobile") {
+			if ((scaling_3d_mode == RSE::VIEWPORT_SCALING_3D_MODE_FSR || scaling_3d_mode == RSE::VIEWPORT_SCALING_3D_MODE_FSR2 || scaling_3d_mode == RSE::VIEWPORT_SCALING_3D_MODE_METALFX_TEMPORAL || scaling_3d_mode == RSE::VIEWPORT_SCALING_3D_MODE_CHECKERBOARD || scaling_3d_mode == RSE::VIEWPORT_SCALING_3D_MODE_CUSTOM) && OS::get_singleton()->get_current_rendering_method() == "mobile") {
 				scaling_3d_mode = RSE::VIEWPORT_SCALING_3D_MODE_BILINEAR;
 				scaling_type = RSE::scaling_3d_mode_type(scaling_3d_mode);
-				WARN_PRINT_ONCE("MetalFX temporal and FSR upscaling are not supported in the Mobile renderer. Falling back to bilinear scaling.");
+				WARN_PRINT_ONCE("MetalFX temporal, FSR, Checkerboard, and Custom upscaling are not supported in the Mobile renderer. Falling back to bilinear scaling.");
 			}
 
 			RenderingServerEnums::ViewportMSAA msaa_3d = p_viewport->msaa_3d;
@@ -227,10 +231,20 @@ void RendererViewport::_configure_3d_render_buffers(Viewport *p_viewport) {
 				scaling_type = RSE::scaling_3d_mode_type(scaling_3d_mode);
 			}
 
-			if (use_taa && scaling_type == RSE::VIEWPORT_SCALING_3D_TYPE_TEMPORAL) {
+			bool is_custom_temporal = false;
+#ifdef RD_ENABLED
+			if (scaling_3d_mode == RSE::VIEWPORT_SCALING_3D_MODE_CUSTOM) {
+				SpatialUpscaler *plugin = SpatialUpscaler::get_plugin(scaling_3d_mode);
+				if (plugin != nullptr && plugin->is_temporal()) {
+					is_custom_temporal = true;
+				}
+			}
+#endif
+
+			if (use_taa && (scaling_type == RSE::VIEWPORT_SCALING_3D_TYPE_TEMPORAL || is_custom_temporal)) {
 				// Temporal upscalers can't be used with TAA.
 				// Turn it off and prefer using the temporal upscaler.
-				WARN_PRINT_ONCE("FSR 2 or MetalFX Temporal is not compatible with TAA. Disabling TAA internally.");
+				WARN_PRINT_ONCE("Temporal 3D upscaling (FSR 2, MetalFX Temporal, Checkerboard, or custom temporal plugin) is not compatible with TAA. Disabling TAA internally.");
 				use_taa = false;
 			}
 
@@ -253,10 +267,22 @@ void RendererViewport::_configure_3d_render_buffers(Viewport *p_viewport) {
 				case RSE::VIEWPORT_SCALING_3D_MODE_METALFX_TEMPORAL:
 				case RSE::VIEWPORT_SCALING_3D_MODE_FSR:
 				case RSE::VIEWPORT_SCALING_3D_MODE_FSR2:
+				case RSE::VIEWPORT_SCALING_3D_MODE_CUSTOM:
 					target_width = p_viewport->size.width;
 					target_height = p_viewport->size.height;
 					render_width = MAX(target_width * scaling_3d_scale, 1.0); // target_width / (target_width * scaling)
 					render_height = MAX(target_height * scaling_3d_scale, 1.0);
+					break;
+				case RSE::VIEWPORT_SCALING_3D_MODE_CHECKERBOARD:
+					// True 2x2 Q-buffer checkerboard: ceil(W/2) x ceil(H/2) with 2x MSAA diagonal sample positions
+					// (50% total sample count; sample 1 = (0.25, 0.25), sample 0 = (0.75, 0.75)).
+					target_width = p_viewport->size.width;
+					target_height = p_viewport->size.height;
+					render_width = MAX((target_width + 1) / 2, 1);
+					render_height = MAX((target_height + 1) / 2, 1);
+					if (msaa_3d != RSE::VIEWPORT_MSAA_2X) {
+						msaa_3d = RSE::VIEWPORT_MSAA_2X;
+					}
 					break;
 				case RSE::VIEWPORT_SCALING_3D_MODE_OFF:
 					target_width = p_viewport->size.width;
@@ -284,10 +310,15 @@ void RendererViewport::_configure_3d_render_buffers(Viewport *p_viewport) {
 
 			uint32_t jitter_phase_count = 0;
 			bool use_smaa_jitter = false;
-			if (scaling_type == RSE::VIEWPORT_SCALING_3D_TYPE_TEMPORAL) {
+			bool use_checkerboard_jitter = false;
+			if (scaling_3d_mode == RSE::VIEWPORT_SCALING_3D_MODE_CHECKERBOARD) {
+				// 2-phase 2x2 Q-buffer checkerboard jitter: (0.0, 0.0) / (+0.5, 0.0) Q-buffer pixels.
+				jitter_phase_count = 2;
+				use_checkerboard_jitter = true;
+			} else if (scaling_type == RSE::VIEWPORT_SCALING_3D_TYPE_TEMPORAL || is_custom_temporal) {
 				// Implementation has been copied from ffxFsr2GetJitterPhaseCount.
-				// Also used for MetalFX Temporal scaling.
-				jitter_phase_count = uint32_t(8.0f * Math::pow(float(target_width) / render_width, 2.0f));
+				// Also used for MetalFX Temporal and temporal custom SpatialUpscaler plugins.
+				jitter_phase_count = MAX(uint32_t(8.0f * Math::pow(float(target_width) / render_width, 2.0f)), 2u);
 			} else if (use_taa) {
 				// Default jitter count for TAA.
 				jitter_phase_count = 16;
@@ -300,6 +331,7 @@ void RendererViewport::_configure_3d_render_buffers(Viewport *p_viewport) {
 			p_viewport->internal_size = Size2(render_width, render_height);
 			p_viewport->jitter_phase_count = jitter_phase_count;
 			p_viewport->use_smaa_jitter = use_smaa_jitter;
+			p_viewport->use_checkerboard_jitter = use_checkerboard_jitter;
 			p_viewport->smaa_jitter_phase = 0;
 
 			// At resolution scales lower than 1.0, use negative texture mipmap bias
@@ -345,9 +377,15 @@ void RendererViewport::_draw_3d(Viewport *p_viewport) {
 	}
 
 	float screen_mesh_lod_threshold = p_viewport->mesh_lod_threshold / float(p_viewport->size.width);
-	int32_t smaa_jitter_phase = p_viewport->use_smaa_jitter ? int32_t(p_viewport->smaa_jitter_phase & 1u) : -1;
-	RSG::scene->render_camera(p_viewport->render_buffers, p_viewport->camera, p_viewport->scenario, p_viewport->self, p_viewport->internal_size, p_viewport->jitter_phase_count, screen_mesh_lod_threshold, p_viewport->shadow_atlas, p_viewport->window_output_max_value, &p_viewport->render_info, smaa_jitter_phase);
-	if (p_viewport->use_smaa_jitter) {
+	int32_t jitter_phase = -1;
+	if (p_viewport->use_checkerboard_jitter) {
+		// Phases 2 and 3 signal 2x2 Q-buffer checkerboard jitter ((0, 0) / (+0.5, 0) Q-px) in RendererSceneCull::render_camera.
+		jitter_phase = 2 + int32_t(p_viewport->smaa_jitter_phase & 1u);
+	} else if (p_viewport->use_smaa_jitter) {
+		jitter_phase = int32_t(p_viewport->smaa_jitter_phase & 1u);
+	}
+	RSG::scene->render_camera(p_viewport->render_buffers, p_viewport->camera, p_viewport->scenario, p_viewport->self, p_viewport->internal_size, p_viewport->jitter_phase_count, screen_mesh_lod_threshold, p_viewport->shadow_atlas, p_viewport->window_output_max_value, &p_viewport->render_info, jitter_phase, p_viewport->size);
+	if (p_viewport->use_smaa_jitter || p_viewport->use_checkerboard_jitter) {
 		p_viewport->smaa_jitter_phase ^= 1u;
 	}
 
@@ -1079,6 +1117,14 @@ void RendererViewport::viewport_set_scaling_3d_mode(RID p_viewport, RSE::Viewpor
 		}
 		if (p_mode == RSE::VIEWPORT_SCALING_3D_MODE_METALFX_TEMPORAL) {
 			WARN_PRINT_ONCE_ED("MetalFX Temporal 3D scaling is only available when using the Forward+ renderer.");
+			return;
+		}
+		if (p_mode == RSE::VIEWPORT_SCALING_3D_MODE_CHECKERBOARD) {
+			WARN_PRINT_ONCE_ED("Checkerboard 3D scaling is only available when using the Forward+ renderer.");
+			return;
+		}
+		if (p_mode == RSE::VIEWPORT_SCALING_3D_MODE_CUSTOM) {
+			WARN_PRINT_ONCE_ED("Custom plugin 3D scaling is only available when using the Forward+ renderer.");
 			return;
 		}
 	}
