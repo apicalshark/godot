@@ -354,6 +354,7 @@ private:
 		RID light_texture;
 		RID shadow_texture;
 		RSE::ShadowmaskMode shadowmask_mode = RSE::SHADOWMASK_MODE_NONE;
+		RSE::LightmapDirectionalBasis directional_basis = RSE::LIGHTMAP_DIRECTIONAL_BASIS_SH_L1;
 		bool uses_spherical_harmonics = false;
 		bool interior = false;
 		AABB bounds = AABB(Vector3(), Vector3(1, 1, 1));
@@ -1042,6 +1043,8 @@ public:
 	virtual void lightmap_set_shadowmask_textures(RID p_lightmap, RID p_shadow) override;
 	virtual RSE::ShadowmaskMode lightmap_get_shadowmask_mode(RID p_lightmap) override;
 	virtual void lightmap_set_shadowmask_mode(RID p_lightmap, RSE::ShadowmaskMode p_mode) override;
+	virtual RSE::LightmapDirectionalBasis lightmap_get_directional_basis(RID p_lightmap) const override;
+	virtual void lightmap_set_directional_basis(RID p_lightmap, RSE::LightmapDirectionalBasis p_basis) override;
 	virtual float lightmap_get_specular_intensity(RID p_lightmap) override;
 	virtual void lightmap_set_specular_intensity(RID p_lightmap, float p_intensity) override;
 

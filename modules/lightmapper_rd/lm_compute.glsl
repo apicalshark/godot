@@ -106,6 +106,37 @@ layout(push_constant, std430) uniform Params {
 }
 params;
 
+#ifdef USE_HL2_RNM_LIGHTMAPS
+const vec3 HL2_RNM_BASIS[3] = vec3[](
+		vec3(0.816496580927726, 0.0, 0.5773502691896257), // (sqrt(2/3), 0, 1/sqrt(3))
+		vec3(-0.408248290463863, 0.7071067811865475, 0.5773502691896257), // (-1/sqrt(6), +1/sqrt(2), 1/sqrt(3))
+		vec3(-0.408248290463863, -0.7071067811865475, 0.5773502691896257) // (-1/sqrt(6), -1/sqrt(2), 1/sqrt(3))
+);
+
+// Fixed oblique rotation R in SO(3) whose z-equator (rn.z == 0) avoids all
+// 6 cardinal axes (±X, ±Y, ±Z), 45-deg diagonals, and cube diagonals.
+// Matches scene_forward_gi_inc.glsl and drivers/gles3/shaders/scene.glsl.
+const mat3 HL2_RNM_OBLIQUE_ROT = mat3(
+		vec3(0.9191450300180578, -0.2161929009092708, 0.32929277996907086),
+		vec3(0.0, 0.8359458835158471, 0.5488212999484515),
+		vec3(-0.39391929857916763, -0.5044501021216319, 0.7683498199278321));
+
+// Duff et al. 2017, "Building an Orthonormal Basis, Revisited" (JCGT), evaluated
+// in the obliquely rotated frame so no axis-aligned wall, floor, or ceiling lands
+// on the sign-flip discontinuity at z == 0.
+mat3 rnm_build_tangent_frame(vec3 p_normal) {
+	vec3 n = normalize(p_normal);
+	vec3 rn = HL2_RNM_OBLIQUE_ROT * n;
+	float s = rn.z >= 0.0 ? 1.0 : -1.0;
+	float a = -1.0 / (s + rn.z);
+	float b = rn.x * rn.y * a;
+	vec3 rt = vec3(1.0 + s * rn.x * rn.x * a, s * b, -s * rn.x);
+	vec3 rb = vec3(b, s + rn.y * rn.y * a, -rn.y);
+	mat3 inv_rot = transpose(HL2_RNM_OBLIQUE_ROT);
+	return mat3(inv_rot * rt, inv_rot * rb, n);
+}
+#endif
+
 //check it, but also return distance and barycentric coords (for uv lookup)
 bool ray_hits_triangle(vec3 from, vec3 dir, float max_dist, vec3 p0, vec3 p1, vec3 p2, out float r_distance, out vec3 r_barycentric) {
 	const float EPSILON = 0.00001;
@@ -901,6 +932,12 @@ void main() {
 			vec4(0.0, 0.0, 0.0, 1.0),
 			vec4(0.0, 0.0, 0.0, 1.0),
 			vec4(0.0, 0.0, 0.0, 1.0));
+#elif defined(USE_HL2_RNM_LIGHTMAPS)
+	mat3 rnm_tbn = rnm_build_tangent_frame(normal);
+	vec4 rnm_accum[3] = vec4[](
+			vec4(0.0, 0.0, 0.0, 1.0),
+			vec4(0.0, 0.0, 0.0, 1.0),
+			vec4(0.0, 0.0, 0.0, 1.0));
 #endif
 
 	// Use atlas position and a prime number as the seed.
@@ -946,6 +983,16 @@ void main() {
 			for (uint j = 0; j < 4; j++) {
 				sh_accum[j].rgb += light * c[j] * bake_params.exposure_normalization;
 			}
+#elif defined(USE_HL2_RNM_LIGHTMAPS)
+			float ndotl = dot(normal, light_dir);
+			if (ndotl > 0.0001) {
+				// trace_direct_light() already attenuates by dot(normal, light_dir); recover
+				// unattenuated incident radiance and project directly onto each RNM basis lobe.
+				vec3 incident_light = max(light, vec3(0.0)) / ndotl * bake_params.exposure_normalization;
+				rnm_accum[0].rgb += incident_light * max(0.0, dot(rnm_tbn * HL2_RNM_BASIS[0], light_dir));
+				rnm_accum[1].rgb += incident_light * max(0.0, dot(rnm_tbn * HL2_RNM_BASIS[1], light_dir));
+				rnm_accum[2].rgb += incident_light * max(0.0, dot(rnm_tbn * HL2_RNM_BASIS[2], light_dir));
+			}
 #endif
 		}
 
@@ -967,6 +1014,10 @@ void main() {
 	imageStore(accum_light, ivec3(atlas_pos, params.atlas_slice * 4 + 1), sh_accum[1]);
 	imageStore(accum_light, ivec3(atlas_pos, params.atlas_slice * 4 + 2), sh_accum[2]);
 	imageStore(accum_light, ivec3(atlas_pos, params.atlas_slice * 4 + 3), sh_accum[3]);
+#elif defined(USE_HL2_RNM_LIGHTMAPS)
+	imageStore(accum_light, ivec3(atlas_pos, params.atlas_slice * 3 + 0), rnm_accum[0]);
+	imageStore(accum_light, ivec3(atlas_pos, params.atlas_slice * 3 + 1), rnm_accum[1]);
+	imageStore(accum_light, ivec3(atlas_pos, params.atlas_slice * 3 + 2), rnm_accum[2]);
 #else
 	light_for_texture *= bake_params.exposure_normalization;
 	imageStore(accum_light, ivec3(atlas_pos, params.atlas_slice), vec4(light_for_texture, 1.0));
@@ -986,6 +1037,11 @@ void main() {
 			vec4(0.0, 0.0, 0.0, 1.0),
 			vec4(0.0, 0.0, 0.0, 1.0),
 			vec4(0.0, 0.0, 0.0, 1.0));
+#elif defined(USE_HL2_RNM_LIGHTMAPS)
+	vec4 rnm_accum[3] = vec4[](
+			vec4(0.0, 0.0, 0.0, 1.0),
+			vec4(0.0, 0.0, 0.0, 1.0),
+			vec4(0.0, 0.0, 0.0, 1.0));
 #else
 	vec3 light_accum = vec3(0.0);
 #endif
@@ -996,6 +1052,9 @@ void main() {
 		// The pixel is empty, skip processing it.
 		return;
 	}
+#ifdef USE_HL2_RNM_LIGHTMAPS
+	mat3 rnm_tbn = rnm_build_tangent_frame(normal);
+#endif
 
 	vec3 position = texelFetch(sampler2DArray(source_position, linear_sampler), ivec3(atlas_pos, params.atlas_slice), 0).xyz;
 	int neighbor_offset = atlas_pos.x < bake_params.atlas_size.x - 1 ? 1 : -1;
@@ -1003,7 +1062,19 @@ void main() {
 	float texel_size_world_space = distance(position, neighbor_position);
 	uint noise = random_seed(ivec3(params.ray_from, atlas_pos));
 	for (uint i = params.ray_from; i < params.ray_to; i++) {
+#ifdef USE_HL2_RNM_LIGHTMAPS
+		// Uniform hemisphere sampling (PDF = 1 / (2 * PI)) over H(normal).
+		// Integrating max(0, dot(B_k, w)) over H(normal) yields (pi/2) * (1 + 1/sqrt(3)),
+		// so E[max(0, dot(B_k, w))] = (1 + 1/sqrt(3)) / 4. Scaling by 2 * (sqrt(3) - 1)
+		// normalizes a uniform white furnace to L_k = 1 / sqrt(3), which linear-dot
+		// reconstruction decodes to exact 1.0 on flat normals.
+		float u_z = randomize(noise);
+		float u_r = sqrt(max(0.0, 1.0 - u_z * u_z));
+		float u_phi = 2.0 * PI * randomize(noise);
+		vec3 ray_dir = rnm_tbn * vec3(u_r * cos(u_phi), u_r * sin(u_phi), u_z);
+#else
 		vec3 ray_dir = generate_ray_dir_from_normal(normal, noise);
+#endif
 		vec3 light = trace_indirect_light(position, ray_dir, noise, texel_size_world_space);
 
 #ifdef USE_SH_LIGHTMAPS
@@ -1022,6 +1093,12 @@ void main() {
 		for (uint j = 0; j < 4; j++) {
 			sh_accum[j].rgb += light * c[j];
 		}
+#elif defined(USE_HL2_RNM_LIGHTMAPS)
+		const float HL2_RNM_BOUNCE_NORM = 1.4641016151377544; // 2.0 * (sqrt(3.0) - 1.0)
+		vec3 positive_light = max(light, vec3(0.0)) * HL2_RNM_BOUNCE_NORM;
+		rnm_accum[0].rgb += positive_light * max(0.0, dot(rnm_tbn * HL2_RNM_BASIS[0], ray_dir));
+		rnm_accum[1].rgb += positive_light * max(0.0, dot(rnm_tbn * HL2_RNM_BASIS[1], ray_dir));
+		rnm_accum[2].rgb += positive_light * max(0.0, dot(rnm_tbn * HL2_RNM_BASIS[2], ray_dir));
 #else
 		light_accum += light;
 #endif
@@ -1033,6 +1110,12 @@ void main() {
 		vec4 accum = imageLoad(accum_light, ivec3(atlas_pos, params.atlas_slice * 4 + i));
 		accum.rgb += sh_accum[i].rgb / float(params.ray_count);
 		imageStore(accum_light, ivec3(atlas_pos, params.atlas_slice * 4 + i), accum);
+	}
+#elif defined(USE_HL2_RNM_LIGHTMAPS)
+	for (int i = 0; i < 3; i++) {
+		vec4 accum = imageLoad(accum_light, ivec3(atlas_pos, params.atlas_slice * 3 + i));
+		accum.rgb += rnm_accum[i].rgb / float(params.ray_count);
+		imageStore(accum_light, ivec3(atlas_pos, params.atlas_slice * 3 + i), accum);
 	}
 #else
 	vec4 accum = imageLoad(accum_light, ivec3(atlas_pos, params.atlas_slice));
@@ -1247,10 +1330,12 @@ void main() {
 
 	const uint slice_count = denoise_params.slice_count;
 	const uint slice_base = params.atlas_slice * slice_count;
-	const bool is_directional = (slice_count == 4);
+	const bool is_sh_directional = (slice_count == 4);
+	const bool is_rnm_directional = (slice_count == 3);
 
 	for (uint i = 0; i < slice_count; i++) {
 		uint lightmap_slice = slice_base + i;
+		uint patch_slice = is_rnm_directional ? lightmap_slice : slice_base;
 		vec3 denoised_rgb = vec3(0.0f);
 		vec4 input_light = texelFetch(sampler2DArray(source_light, linear_sampler), ivec3(atlas_pos, lightmap_slice), 0);
 		vec3 input_albedo = texelFetch(sampler2DArray(albedo_tex, linear_sampler), ivec3(atlas_pos, params.atlas_slice), 0).rgb;
@@ -1271,11 +1356,11 @@ void main() {
 						for (int offset_x = -HALF_PATCH_WINDOW; offset_x <= HALF_PATCH_WINDOW; offset_x++) {
 							ivec2 offset_input_pos = atlas_pos + ivec2(offset_x, offset_y);
 							ivec2 offset_search_pos = search_pos + ivec2(offset_x, offset_y);
-							vec3 offset_input_rgb = texelFetch(sampler2DArray(source_light, linear_sampler), ivec3(offset_input_pos, slice_base), 0).rgb;
-							vec3 offset_search_rgb = texelFetch(sampler2DArray(source_light, linear_sampler), ivec3(offset_search_pos, slice_base), 0).rgb;
+							vec3 offset_input_rgb = texelFetch(sampler2DArray(source_light, linear_sampler), ivec3(offset_input_pos, patch_slice), 0).rgb;
+							vec3 offset_search_rgb = texelFetch(sampler2DArray(source_light, linear_sampler), ivec3(offset_search_pos, patch_slice), 0).rgb;
 							vec3 offset_delta_rgb = offset_input_rgb - offset_search_rgb;
 
-							if (is_directional) {
+							if (is_sh_directional) {
 								// Since L0 data is 1/4 the value of a regular lightmap,
 								// we have to multiply it by 4.
 								offset_delta_rgb *= 4.0;

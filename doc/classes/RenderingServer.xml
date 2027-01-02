@@ -2324,6 +2324,13 @@
 				[b]Note:[/b] The equivalent node is [LightmapGI].
 			</description>
 		</method>
+		<method name="lightmap_get_directional_basis" qualifiers="const">
+			<return type="int" enum="RenderingServer.LightmapDirectionalBasis" />
+			<param index="0" name="lightmap" type="RID" />
+			<description>
+				Returns the directional basis configured for the specified [param lightmap] RID. See [method lightmap_set_directional_basis].
+			</description>
+		</method>
 		<method name="lightmap_get_probe_capture_bsp_tree" qualifiers="const">
 			<return type="PackedInt32Array" />
 			<param index="0" name="lightmap" type="RID" />
@@ -2358,6 +2365,14 @@
 			<param index="1" name="baked_exposure" type="float" />
 			<description>
 				Used to inform the renderer what exposure normalization value was used while baking the lightmap. This value will be used and modulated at run time to ensure that the lightmap maintains a consistent level of exposure even if the scene-wide exposure normalization is changed at run time. For more information see [method camera_attributes_set_exposure].
+			</description>
+		</method>
+		<method name="lightmap_set_directional_basis">
+			<return type="void" />
+			<param index="0" name="lightmap" type="RID" />
+			<param index="1" name="basis" type="int" enum="RenderingServer.LightmapDirectionalBasis" />
+			<description>
+				Sets the directional basis used when decoding directional lightmap textures for the specified [param lightmap] RID.
 			</description>
 		</method>
 		<method name="lightmap_set_probe_bounds">
@@ -4679,6 +4694,14 @@
 				[b]Note:[/b] The equivalent node is [VoxelGI].
 			</description>
 		</method>
+		<method name="voxel_gi_get_data_buffer" qualifiers="const">
+			<return type="RID" />
+			<param index="0" name="voxel_gi" type="RID" />
+			<description>
+				Returns the read-only [RenderingDevice] storage buffer [RID] containing the voxel GI data cells for the specified [param voxel_gi] instance, without performing any GPU-to-CPU readback. Returns an invalid [RID] if the voxel GI has not been allocated or on non-RenderingDevice backends.
+				[b]Lifetime:[/b] The returned [RID] is owned by the [code]VoxelGI[/code] resource and remains valid only until the next [method voxel_gi_allocate_data] call or until [param voxel_gi] is freed. Callers must not free or mutate the returned [RID].
+			</description>
+		</method>
 		<method name="voxel_gi_get_data_cells" qualifiers="const">
 			<return type="PackedByteArray" />
 			<param index="0" name="voxel_gi" type="RID" />
@@ -4700,6 +4723,14 @@
 				Returns the level counts for the specified voxel GI data instance. See also [method voxel_gi_allocate_data].
 			</description>
 		</method>
+		<method name="voxel_gi_get_octree_buffer" qualifiers="const">
+			<return type="RID" />
+			<param index="0" name="voxel_gi" type="RID" />
+			<description>
+				Returns the read-only [RenderingDevice] storage buffer [RID] containing the voxel GI octree cells for the specified [param voxel_gi] instance, without performing any GPU-to-CPU readback. Returns an invalid [RID] if the voxel GI has not been allocated or on non-RenderingDevice backends.
+				[b]Lifetime:[/b] The returned [RID] is owned by the [code]VoxelGI[/code] resource and remains valid only until the next [method voxel_gi_allocate_data] call or until [param voxel_gi] is freed. Callers must not free or mutate the returned [RID].
+			</description>
+		</method>
 		<method name="voxel_gi_get_octree_cells" qualifiers="const">
 			<return type="PackedByteArray" />
 			<param index="0" name="voxel_gi" type="RID" />
@@ -4712,6 +4743,14 @@
 			<param index="0" name="voxel_gi" type="RID" />
 			<description>
 				Returns the octree size for the specified voxel GI data instance, which corresponds to the number of subdivisions per axis. This can be viewed in the editor by hovering the [b]Bake VoxelGI[/b] button at the top of the 3D editor viewport when a [VoxelGI] node is selected and looking at the [b]Subdivisions[/b] field in the tooltip.
+			</description>
+		</method>
+		<method name="voxel_gi_get_sdf_texture" qualifiers="const">
+			<return type="RID" />
+			<param index="0" name="voxel_gi" type="RID" />
+			<description>
+				Returns the read-only [RenderingDevice] 3D texture [RID] containing the voxel GI signed distance field for the specified [param voxel_gi] instance, without performing any GPU-to-CPU readback. Returns an invalid [RID] if the voxel GI has not been allocated or on non-RenderingDevice backends.
+				[b]Lifetime:[/b] The returned [RID] is owned by the [code]VoxelGI[/code] resource and remains valid only until the next [method voxel_gi_allocate_data] call or until [param voxel_gi] is freed. Callers must not free or mutate the returned [RID].
 			</description>
 		</method>
 		<method name="voxel_gi_get_to_cell_xform" qualifiers="const">
@@ -5791,6 +5830,18 @@
 		</constant>
 		<constant name="COMPOSITOR_EFFECT_FLAG_NEEDS_SEPARATE_SPECULAR" value="16" enum="CompositorEffectFlags">
 			The rendering effect requires specular data to be separated out (Forward+ only).
+		</constant>
+		<constant name="COMPOSITOR_EFFECT_FLAG_SUPPRESS_BUILTIN_GI" value="32" enum="CompositorEffectFlags">
+			Suppresses Godot's built-in VoxelGI and SDFGI passes and buffer mixing so a custom [CompositorEffect] GI pass can replace them without double-lighting (Forward+ only).
+		</constant>
+		<constant name="LIGHTMAP_DIRECTIONAL_BASIS_SH_L1" value="0" enum="LightmapDirectionalBasis">
+			Order-1 spherical harmonics directional basis (4 slices per atlas layer).
+		</constant>
+		<constant name="LIGHTMAP_DIRECTIONAL_BASIS_HL2_RNM" value="1" enum="LightmapDirectionalBasis">
+			Half-Life 2 Radiosity Normal Map directional basis (3 strictly non-negative tangent-space slices per atlas layer).
+		</constant>
+		<constant name="LIGHTMAP_DIRECTIONAL_BASIS_AMBIENT_DICE" value="2" enum="LightmapDirectionalBasis">
+			Reserved for future Ambient Dice directional basis support.
 		</constant>
 		<constant name="COMPOSITOR_EFFECT_CALLBACK_TYPE_PRE_OPAQUE" value="0" enum="CompositorEffectCallbackType">
 			The callback is called before our opaque rendering pass, but after depth prepass (if applicable).

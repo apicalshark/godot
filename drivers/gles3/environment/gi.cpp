@@ -75,6 +75,18 @@ Vector<uint8_t> GI::voxel_gi_get_distance_field(RID p_voxel_gi) const {
 	return Vector<uint8_t>();
 }
 
+RID GI::voxel_gi_get_octree_buffer(RID p_voxel_gi) const {
+	return RID();
+}
+
+RID GI::voxel_gi_get_data_buffer(RID p_voxel_gi) const {
+	return RID();
+}
+
+RID GI::voxel_gi_get_sdf_texture(RID p_voxel_gi) const {
+	return RID();
+}
+
 Vector<int> GI::voxel_gi_get_level_counts(RID p_voxel_gi) const {
 	return Vector<int>();
 }

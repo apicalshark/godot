@@ -403,6 +403,9 @@ public:
 	virtual Vector<uint8_t> voxel_gi_get_octree_cells(RID p_voxel_gi) const = 0;
 	virtual Vector<uint8_t> voxel_gi_get_data_cells(RID p_voxel_gi) const = 0;
 	virtual Vector<uint8_t> voxel_gi_get_distance_field(RID p_voxel_gi) const = 0;
+	virtual RID voxel_gi_get_octree_buffer(RID p_voxel_gi) const = 0;
+	virtual RID voxel_gi_get_data_buffer(RID p_voxel_gi) const = 0;
+	virtual RID voxel_gi_get_sdf_texture(RID p_voxel_gi) const = 0;
 	virtual Vector<int> voxel_gi_get_level_counts(RID p_voxel_gi) const = 0;
 	virtual Transform3D voxel_gi_get_to_cell_xform(RID p_voxel_gi) const = 0;
 
@@ -439,6 +442,8 @@ public:
 	virtual void lightmap_set_shadowmask_textures(RID p_lightmap, RID p_shadow) = 0;
 	virtual RSE::ShadowmaskMode lightmap_get_shadowmask_mode(RID p_lightmap) = 0;
 	virtual void lightmap_set_shadowmask_mode(RID p_lightmap, RSE::ShadowmaskMode p_mode) = 0;
+	virtual RSE::LightmapDirectionalBasis lightmap_get_directional_basis(RID p_lightmap) const = 0;
+	virtual void lightmap_set_directional_basis(RID p_lightmap, RSE::LightmapDirectionalBasis p_basis) = 0;
 	virtual float lightmap_get_specular_intensity(RID p_lightmap) = 0;
 	virtual void lightmap_set_specular_intensity(RID p_lightmap, float p_intensity) = 0;
 
@@ -1152,6 +1157,7 @@ VARIANT_ENUM_CAST_EXT(RSE::ViewportVRSUpdateMode, RenderingServer::ViewportVRSUp
 VARIANT_ENUM_CAST_EXT(RSE::SkyMode, RenderingServer::SkyMode);
 VARIANT_ENUM_CAST_EXT(RSE::CompositorEffectCallbackType, RenderingServer::CompositorEffectCallbackType);
 VARIANT_ENUM_CAST_EXT(RSE::CompositorEffectFlags, RenderingServer::CompositorEffectFlags);
+VARIANT_ENUM_CAST_EXT(RSE::LightmapDirectionalBasis, RenderingServer::LightmapDirectionalBasis);
 VARIANT_ENUM_CAST_EXT(RSE::EnvironmentBG, RenderingServer::EnvironmentBG);
 VARIANT_ENUM_CAST_EXT(RSE::EnvironmentAmbientSource, RenderingServer::EnvironmentAmbientSource);
 VARIANT_ENUM_CAST_EXT(RSE::EnvironmentReflectionSource, RenderingServer::EnvironmentReflectionSource);

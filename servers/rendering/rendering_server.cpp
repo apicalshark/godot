@@ -2681,6 +2681,9 @@ void RenderingServer::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("voxel_gi_get_octree_cells", "voxel_gi"), &RenderingServer::voxel_gi_get_octree_cells);
 	ClassDB::bind_method(D_METHOD("voxel_gi_get_data_cells", "voxel_gi"), &RenderingServer::voxel_gi_get_data_cells);
 	ClassDB::bind_method(D_METHOD("voxel_gi_get_distance_field", "voxel_gi"), &RenderingServer::voxel_gi_get_distance_field);
+	ClassDB::bind_method(D_METHOD("voxel_gi_get_octree_buffer", "voxel_gi"), &RenderingServer::voxel_gi_get_octree_buffer);
+	ClassDB::bind_method(D_METHOD("voxel_gi_get_data_buffer", "voxel_gi"), &RenderingServer::voxel_gi_get_data_buffer);
+	ClassDB::bind_method(D_METHOD("voxel_gi_get_sdf_texture", "voxel_gi"), &RenderingServer::voxel_gi_get_sdf_texture);
 	ClassDB::bind_method(D_METHOD("voxel_gi_get_level_counts", "voxel_gi"), &RenderingServer::voxel_gi_get_level_counts);
 	ClassDB::bind_method(D_METHOD("voxel_gi_get_to_cell_xform", "voxel_gi"), &RenderingServer::voxel_gi_get_to_cell_xform);
 
@@ -2712,6 +2715,12 @@ void RenderingServer::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("lightmap_set_baked_exposure_normalization", "lightmap", "baked_exposure"), &RenderingServer::lightmap_set_baked_exposure_normalization);
 
 	ClassDB::bind_method(D_METHOD("lightmap_set_probe_capture_update_speed", "speed"), &RenderingServer::lightmap_set_probe_capture_update_speed);
+	ClassDB::bind_method(D_METHOD("lightmap_set_directional_basis", "lightmap", "basis"), &RenderingServer::lightmap_set_directional_basis);
+	ClassDB::bind_method(D_METHOD("lightmap_get_directional_basis", "lightmap"), &RenderingServer::lightmap_get_directional_basis);
+
+	BIND_ENUM_CONSTANT(RSE::LIGHTMAP_DIRECTIONAL_BASIS_SH_L1);
+	BIND_ENUM_CONSTANT(RSE::LIGHTMAP_DIRECTIONAL_BASIS_HL2_RNM);
+	BIND_ENUM_CONSTANT(RSE::LIGHTMAP_DIRECTIONAL_BASIS_AMBIENT_DICE);
 
 	/* PARTICLES API */
 
@@ -3055,6 +3064,7 @@ void RenderingServer::_bind_methods() {
 	BIND_ENUM_CONSTANT(RSE::COMPOSITOR_EFFECT_FLAG_NEEDS_MOTION_VECTORS);
 	BIND_ENUM_CONSTANT(RSE::COMPOSITOR_EFFECT_FLAG_NEEDS_ROUGHNESS);
 	BIND_ENUM_CONSTANT(RSE::COMPOSITOR_EFFECT_FLAG_NEEDS_SEPARATE_SPECULAR);
+	BIND_ENUM_CONSTANT(RSE::COMPOSITOR_EFFECT_FLAG_SUPPRESS_BUILTIN_GI);
 
 	BIND_ENUM_CONSTANT(RSE::COMPOSITOR_EFFECT_CALLBACK_TYPE_PRE_OPAQUE);
 	BIND_ENUM_CONSTANT(RSE::COMPOSITOR_EFFECT_CALLBACK_TYPE_POST_OPAQUE);

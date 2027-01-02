@@ -554,6 +554,8 @@ public:
 	FUNC2(lightmap_set_shadowmask_textures, RID, RID)
 	FUNC1R(RSE::ShadowmaskMode, lightmap_get_shadowmask_mode, RID)
 	FUNC2(lightmap_set_shadowmask_mode, RID, RSE::ShadowmaskMode)
+	FUNC1RC(RSE::LightmapDirectionalBasis, lightmap_get_directional_basis, RID)
+	FUNC2(lightmap_set_directional_basis, RID, RSE::LightmapDirectionalBasis)
 	FUNC1R(float, lightmap_get_specular_intensity, RID)
 	FUNC2(lightmap_set_specular_intensity, RID, float)
 
@@ -602,6 +604,9 @@ public:
 	FUNC1RC(Vector<uint8_t>, voxel_gi_get_octree_cells, RID)
 	FUNC1RC(Vector<uint8_t>, voxel_gi_get_data_cells, RID)
 	FUNC1RC(Vector<uint8_t>, voxel_gi_get_distance_field, RID)
+	FUNC1RC(RID, voxel_gi_get_octree_buffer, RID)
+	FUNC1RC(RID, voxel_gi_get_data_buffer, RID)
+	FUNC1RC(RID, voxel_gi_get_sdf_texture, RID)
 	FUNC1RC(Vector<int>, voxel_gi_get_level_counts, RID)
 	FUNC1RC(Transform3D, voxel_gi_get_to_cell_xform, RID)
 

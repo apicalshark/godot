@@ -521,10 +521,10 @@ public:
 	virtual uint32_t voxel_gi_get_version(RID p_probe) const override;
 	uint32_t voxel_gi_get_data_version(RID p_probe);
 
-	RID voxel_gi_get_octree_buffer(RID p_voxel_gi) const;
-	RID voxel_gi_get_data_buffer(RID p_voxel_gi) const;
+	virtual RID voxel_gi_get_octree_buffer(RID p_voxel_gi) const override;
+	virtual RID voxel_gi_get_data_buffer(RID p_voxel_gi) const override;
 
-	RID voxel_gi_get_sdf_texture(RID p_voxel_gi);
+	virtual RID voxel_gi_get_sdf_texture(RID p_voxel_gi) const override;
 
 	Dependency *voxel_gi_get_dependency(RID p_voxel_gi) const;
 

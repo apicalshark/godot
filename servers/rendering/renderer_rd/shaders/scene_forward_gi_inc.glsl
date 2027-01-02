@@ -1,4 +1,88 @@
-// Functions related to gi/sdfgi for our forward renderer
+// Functions related to gi/sdfgi and directional lightmaps for our forward renderers
+
+// Valve HL2 Radiosity Normal Mapping (RNM) orthonormal tangent-space basis.
+// Tilted arctan(sqrt(2)) ~= 54.74 deg away from the geometric surface normal (+z).
+const vec3 LIGHTMAP_HL2_RNM_BASIS[3] = vec3[](
+		vec3(0.816496580927726, 0.0, 0.5773502691896257), // (sqrt(2/3), 0, 1/sqrt(3))
+		vec3(-0.408248290463863, 0.7071067811865475, 0.5773502691896257), // (-1/sqrt(6), +1/sqrt(2), 1/sqrt(3))
+		vec3(-0.408248290463863, -0.7071067811865475, 0.5773502691896257) // (-1/sqrt(6), -1/sqrt(2), 1/sqrt(3))
+);
+
+// Fixed oblique rotation R in SO(3) whose z-equator (rn.z == 0) avoids all
+// 6 cardinal axes (±X, ±Y, ±Z), 45-deg diagonals, and cube diagonals.
+// Rows: r0 = (7, 0, -3)/sqrt(58), r1 = (-15, 58, -35)/sqrt(4814), r2 = (3, 5, 7)/sqrt(83).
+const mat3 LIGHTMAP_RNM_OBLIQUE_ROT = mat3(
+		vec3(0.9191450300180578, -0.2161929009092708, 0.32929277996907086),
+		vec3(0.0, 0.8359458835158471, 0.5488212999484515),
+		vec3(-0.39391929857916763, -0.5044501021216319, 0.7683498199278321));
+
+// Duff et al. 2017, "Building an Orthonormal Basis, Revisited" (JCGT), evaluated
+// in the obliquely rotated frame so no axis-aligned wall, floor, or ceiling lands
+// on the sign-flip discontinuity at z == 0.
+mat3 lightmap_rnm_build_tangent_frame(vec3 p_geo_normal) {
+	vec3 n = normalize(p_geo_normal);
+	vec3 rn = LIGHTMAP_RNM_OBLIQUE_ROT * n;
+	float s = rn.z >= 0.0 ? 1.0 : -1.0;
+	float a = -1.0 / (s + rn.z);
+	float b = rn.x * rn.y * a;
+	vec3 rt = vec3(1.0 + s * rn.x * rn.x * a, s * b, -s * rn.x);
+	vec3 rb = vec3(b, s + rn.y * rn.y * a, -rn.y);
+	mat3 inv_rot = transpose(LIGHTMAP_RNM_OBLIQUE_ROT);
+	return mat3(inv_rot * rt, inv_rot * rb, n);
+}
+
+// Reconstructs strictly non-negative diffuse irradiance from 3 HL2 RNM RGB slices
+// using orthonormal linear-dot reconstruction (Mitchell et al. 2006).
+vec3 lightmap_decode_hl2_rnm(vec3 p_geo_normal, vec3 p_shading_normal, vec3 p_l0, vec3 p_l1, vec3 p_l2) {
+	mat3 tbn = lightmap_rnm_build_tangent_frame(p_geo_normal);
+	vec3 n_t = vec3(
+			dot(p_shading_normal, tbn[0]),
+			dot(p_shading_normal, tbn[1]),
+			dot(p_shading_normal, tbn[2]));
+
+	float d0 = max(0.0, dot(n_t, LIGHTMAP_HL2_RNM_BASIS[0]));
+	float d1 = max(0.0, dot(n_t, LIGHTMAP_HL2_RNM_BASIS[1]));
+	float d2 = max(0.0, dot(n_t, LIGHTMAP_HL2_RNM_BASIS[2]));
+
+	vec3 c0 = max(p_l0, vec3(0.0));
+	vec3 c1 = max(p_l1, vec3(0.0));
+	vec3 c2 = max(p_l2, vec3(0.0));
+
+	return d0 * c0 + d1 * c1 + d2 * c2;
+}
+
+// Reconstructs a dominant light direction (in lightmap space) and normalized directionality [0, 1]
+// from the 3 HL2 RNM irradiance lobes for directional lightmap specular approximation.
+bool lightmap_rnm_dominant_direction(vec3 p_geo_normal, vec3 p_l0, vec3 p_l1, vec3 p_l2, out vec3 r_lightmap_dir, out float r_directionality) {
+	const vec3 luminance_weights = vec3(0.2126, 0.7152, 0.0722);
+	float l0_luma = dot(max(p_l0, vec3(0.0)), luminance_weights);
+	float l1_luma = dot(max(p_l1, vec3(0.0)), luminance_weights);
+	float l2_luma = dot(max(p_l2, vec3(0.0)), luminance_weights);
+	float total_luma = l0_luma + l1_luma + l2_luma;
+
+	if (total_luma <= 1e-5) {
+		r_lightmap_dir = p_geo_normal;
+		r_directionality = 0.0;
+		return false;
+	}
+
+	vec3 dom_dir_t = l0_luma * LIGHTMAP_HL2_RNM_BASIS[0] + l1_luma * LIGHTMAP_HL2_RNM_BASIS[1] + l2_luma * LIGHTMAP_HL2_RNM_BASIS[2];
+	float dom_len = length(dom_dir_t);
+	if (dom_len <= 1e-5) {
+		r_lightmap_dir = p_geo_normal;
+		r_directionality = 0.0;
+		return false;
+	}
+
+	mat3 tbn = lightmap_rnm_build_tangent_frame(p_geo_normal);
+	r_lightmap_dir = normalize(tbn * (dom_dir_t / dom_len));
+	// Uniform lighting yields dom_len / total_luma = 1 / sqrt(3); a single lobe yields 1.0.
+	const float inv_sqrt3 = 0.5773502691896257;
+	r_directionality = clamp((dom_len / total_luma - inv_sqrt3) / (1.0 - inv_sqrt3), 0.0, 1.0);
+	return r_directionality > 1e-5;
+}
+
+#ifndef FORWARD_MOBILE_LIGHTMAP_ONLY
 
 //standard voxel cone trace
 vec4 voxel_cone_trace(texture3D probe, vec3 cell_size, vec3 pos, vec3 direction, float tan_half_angle, float max_distance, float p_bias) {
@@ -240,3 +324,5 @@ void sdfgi_process(uint cascade, vec3 cascade_pos, vec3 cam_pos, vec3 cam_normal
 		}
 	}
 }
+
+#endif // !FORWARD_MOBILE_LIGHTMAP_ONLY

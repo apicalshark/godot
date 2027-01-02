@@ -380,7 +380,7 @@ RID GI::voxel_gi_get_data_buffer(RID p_voxel_gi) const {
 	return voxel_gi->data_buffer;
 }
 
-RID GI::voxel_gi_get_sdf_texture(RID p_voxel_gi) {
+RID GI::voxel_gi_get_sdf_texture(RID p_voxel_gi) const {
 	VoxelGI *voxel_gi = voxel_gi_owner.get_or_null(p_voxel_gi);
 	ERR_FAIL_NULL_V(voxel_gi, RID());
 
