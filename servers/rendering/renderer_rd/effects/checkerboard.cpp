@@ -60,6 +60,29 @@ CheckerboardEffect::~CheckerboardEffect() {
 	shader.version_free(shader_version);
 }
 
+bool CheckerboardEffect::ensure_history(Ref<RenderSceneBuffersRD> p_render_buffers) {
+	ERR_FAIL_COND_V(p_render_buffers.is_null(), false);
+
+	bool has_history = p_render_buffers->has_texture(RB_SCOPE_CHECKERBOARD, RB_TEX_CB_HISTORY_COLOR_0) &&
+			p_render_buffers->has_texture(RB_SCOPE_CHECKERBOARD, RB_TEX_CB_HISTORY_COLOR_1) &&
+			p_render_buffers->has_texture(RB_SCOPE_CHECKERBOARD, RB_TEX_CB_HISTORY_DEPTH_0) &&
+			p_render_buffers->has_texture(RB_SCOPE_CHECKERBOARD, RB_TEX_CB_HISTORY_DEPTH_1);
+	if (!has_history) {
+		Size2i target_size = p_render_buffers->get_target_size();
+		uint32_t view_count = p_render_buffers->get_view_count();
+		RD::DataFormat color_format = p_render_buffers->get_base_data_format();
+		RD::DataFormat depth_format = RD::DATA_FORMAT_R32_SFLOAT;
+		uint32_t usage = RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_STORAGE_BIT;
+
+		p_render_buffers->create_texture(RB_SCOPE_CHECKERBOARD, RB_TEX_CB_HISTORY_COLOR_0, color_format, usage, RD::TEXTURE_SAMPLES_1, target_size, view_count, 1);
+		p_render_buffers->create_texture(RB_SCOPE_CHECKERBOARD, RB_TEX_CB_HISTORY_COLOR_1, color_format, usage, RD::TEXTURE_SAMPLES_1, target_size, view_count, 1);
+		p_render_buffers->create_texture(RB_SCOPE_CHECKERBOARD, RB_TEX_CB_HISTORY_DEPTH_0, depth_format, usage, RD::TEXTURE_SAMPLES_1, target_size, view_count, 1);
+		p_render_buffers->create_texture(RB_SCOPE_CHECKERBOARD, RB_TEX_CB_HISTORY_DEPTH_1, depth_format, usage, RD::TEXTURE_SAMPLES_1, target_size, view_count, 1);
+	}
+
+	return has_history;
+}
+
 void CheckerboardEffect::process(const Parameters &p_params) {
 	ERR_FAIL_COND(p_params.render_buffers.is_null());
 	ERR_FAIL_COND(p_params.current_color.is_null() || p_params.current_depth.is_null() || p_params.velocity.is_null() || p_params.output.is_null());
@@ -72,22 +95,10 @@ void CheckerboardEffect::process(const Parameters &p_params) {
 	Ref<RenderSceneBuffersRD> rb = p_params.render_buffers;
 	Size2i target_size = rb->get_target_size();
 	Size2i qbuffer_size = rb->get_internal_size();
-	uint32_t view_count = rb->get_view_count();
 
-	bool has_history = rb->has_texture(RB_SCOPE_CHECKERBOARD, RB_TEX_CB_HISTORY_COLOR_0) &&
-			rb->has_texture(RB_SCOPE_CHECKERBOARD, RB_TEX_CB_HISTORY_COLOR_1) &&
-			rb->has_texture(RB_SCOPE_CHECKERBOARD, RB_TEX_CB_HISTORY_DEPTH_0) &&
-			rb->has_texture(RB_SCOPE_CHECKERBOARD, RB_TEX_CB_HISTORY_DEPTH_1);
-	if (!has_history) {
-		RD::DataFormat color_format = rb->get_base_data_format();
-		RD::DataFormat depth_format = RD::DATA_FORMAT_R32_SFLOAT;
-		uint32_t usage = RD::TEXTURE_USAGE_SAMPLING_BIT | RD::TEXTURE_USAGE_STORAGE_BIT;
-
-		rb->create_texture(RB_SCOPE_CHECKERBOARD, RB_TEX_CB_HISTORY_COLOR_0, color_format, usage, RD::TEXTURE_SAMPLES_1, target_size, view_count, 1);
-		rb->create_texture(RB_SCOPE_CHECKERBOARD, RB_TEX_CB_HISTORY_COLOR_1, color_format, usage, RD::TEXTURE_SAMPLES_1, target_size, view_count, 1);
-		rb->create_texture(RB_SCOPE_CHECKERBOARD, RB_TEX_CB_HISTORY_DEPTH_0, depth_format, usage, RD::TEXTURE_SAMPLES_1, target_size, view_count, 1);
-		rb->create_texture(RB_SCOPE_CHECKERBOARD, RB_TEX_CB_HISTORY_DEPTH_1, depth_format, usage, RD::TEXTURE_SAMPLES_1, target_size, view_count, 1);
-	}
+	// Ensure textures exist even if caller did not pre-call ensure_history(), while preserving caller's frame-wide has_history flag.
+	bool existed_before = ensure_history(rb);
+	bool has_history = p_params.has_history && existed_before;
 
 	uint32_t write_slot = p_params.frame_parity & 1u;
 	StringName read_color_name = (write_slot == 0u) ? RB_TEX_CB_HISTORY_COLOR_1 : RB_TEX_CB_HISTORY_COLOR_0;

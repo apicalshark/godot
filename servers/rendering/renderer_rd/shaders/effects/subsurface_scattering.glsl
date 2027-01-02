@@ -132,7 +132,7 @@ void main() {
 	ivec2 ssC = ivec2(gl_GlobalInvocationID.xy);
 	if (all(lessThan(ssC, params.screen_size))) {
 		float strength = abs(texelFetch(source_image, ssC, 0).a);
-		if (strength >= 0.001) {
+		if (strength > 0.001) {
 			atomicOr(s_tile_has_sss, 1u);
 		}
 	}

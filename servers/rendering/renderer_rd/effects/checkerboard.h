@@ -74,6 +74,7 @@ public:
 		float z_near = 0.05f;
 		float z_far = 4000.0f;
 		uint32_t frame_parity = 0;
+		bool has_history = false;
 		bool orthogonal = false;
 		bool use_msaa = false;
 	};
@@ -81,6 +82,8 @@ public:
 	CheckerboardEffect();
 	~CheckerboardEffect();
 
+	// Ensures ping-pong history textures exist for all views and returns true if they already existed prior to this frame.
+	bool ensure_history(Ref<RenderSceneBuffersRD> p_render_buffers);
 	void process(const Parameters &p_params);
 };
 

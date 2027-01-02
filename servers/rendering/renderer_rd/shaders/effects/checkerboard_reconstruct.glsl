@@ -4,9 +4,11 @@
 
 #VERSION_DEFINES
 
-// 2x2 Q-buffer checkerboard reconstruction:
-// - Half-width (W/2 x H) 2x MSAA quincunx Q-buffer rendered with alternating
-//   1-target-pixel horizontal offset (-0.25 / +0.25 Q-buffer pixels) on even/odd frames.
+// True 2x2 Q-buffer checkerboard reconstruction:
+// - Quarter-pixel-count (ceil(W/2) x ceil(H/2)) 2x MSAA Q-buffer (50% total sample count) rendered with
+//   alternating (0.0, 0.0) / (+0.5, 0.0) Q-buffer pixel jitter on even/odd frames.
+// - Vulkan standard 2x MSAA sample locations (sample 1 = (0.25, 0.25), sample 0 = (0.75, 0.75)) align
+//   directly with target pixel centers where ((x + y) & 1) == frame_parity.
 // - Reads unresolved 2x MSAA samples directly via sampler2DMS (with sampler2D fallback when MSAA is disabled).
 // - Static pixels combine current frame samples with previous frame complementary samples.
 // - Dynamic / disoccluded pixels fall back to 4-neighbor (N, S, E, W) directional spatial filtering.
@@ -54,13 +56,19 @@ float linearize_depth(float raw_depth) {
 	return 2.0 * params.z_near * params.z_far / max(params.z_far + params.z_near + d * (params.z_far - params.z_near), 1e-5);
 }
 
+ivec2 qbuffer_coord(ivec2 target_coord) {
+	// With phase 0 jitter = (0, 0) and phase 1 jitter = (+0.5, 0) Q-px, target pixel (x, y)
+	// projects to Q-buffer pixel ((x + frame_parity) >> 1, y >> 1).
+	return clamp(ivec2((target_coord.x + int(params.frame_parity)) >> 1, target_coord.y >> 1), ivec2(0), params.qbuffer_size - ivec2(1));
+}
+
 int qbuffer_sample_index(ivec2 target_coord) {
-	// Vulkan standard 2x MSAA sample locations: sample 1 = (0.25, 0.25) [left / even x], sample 0 = (0.75, 0.75) [right / odd x].
-	return 1 - (target_coord.x & 1);
+	// Vulkan standard 2x MSAA sample locations: sample 1 = (0.25, 0.25) [even y], sample 0 = (0.75, 0.75) [odd y].
+	return 1 - (target_coord.y & 1);
 }
 
 vec4 fetch_qbuffer_color(ivec2 target_coord) {
-	ivec2 q_coord = clamp(ivec2(target_coord.x >> 1, target_coord.y), ivec2(0), params.qbuffer_size - ivec2(1));
+	ivec2 q_coord = qbuffer_coord(target_coord);
 #ifdef USE_MSAA
 	return texelFetch(current_color, q_coord, qbuffer_sample_index(target_coord));
 #else
@@ -69,7 +77,7 @@ vec4 fetch_qbuffer_color(ivec2 target_coord) {
 }
 
 float fetch_qbuffer_depth(ivec2 target_coord) {
-	ivec2 q_coord = clamp(ivec2(target_coord.x >> 1, target_coord.y), ivec2(0), params.qbuffer_size - ivec2(1));
+	ivec2 q_coord = qbuffer_coord(target_coord);
 #ifdef USE_MSAA
 	return linearize_depth(texelFetch(current_depth, q_coord, qbuffer_sample_index(target_coord)).r);
 #else
@@ -78,7 +86,7 @@ float fetch_qbuffer_depth(ivec2 target_coord) {
 }
 
 vec2 fetch_qbuffer_velocity(ivec2 target_coord) {
-	ivec2 q_coord = clamp(ivec2(target_coord.x >> 1, target_coord.y), ivec2(0), params.qbuffer_size - ivec2(1));
+	ivec2 q_coord = qbuffer_coord(target_coord);
 #ifdef USE_MSAA
 	return texelFetch(velocity_buffer, q_coord, qbuffer_sample_index(target_coord)).rg;
 #else
@@ -135,14 +143,27 @@ void main() {
 		return;
 	}
 
-	// Reproject using motion vectors from orthogonal neighbors / center Q-buffer cell.
-	vec2 vel_c = fetch_qbuffer_velocity(dst_coord);
+	// Reproject using motion vectors from the 4 directly shaded orthogonal neighbors (picking closest-depth neighbor).
 	vec2 vel_n = fetch_qbuffer_velocity(dst_coord + ivec2(0, -1));
 	vec2 vel_s = fetch_qbuffer_velocity(dst_coord + ivec2(0, 1));
 	vec2 vel_w = fetch_qbuffer_velocity(dst_coord + ivec2(-1, 0));
 	vec2 vel_e = fetch_qbuffer_velocity(dst_coord + ivec2(1, 0));
 
-	// Detect motion-vector edge shear across the 2x2 neighborhood.
+	vec2 vel_c = vel_n;
+	float min_d = d_n;
+	if (d_s < min_d) {
+		min_d = d_s;
+		vel_c = vel_s;
+	}
+	if (d_w < min_d) {
+		min_d = d_w;
+		vel_c = vel_w;
+	}
+	if (d_e < min_d) {
+		vel_c = vel_e;
+	}
+
+	// Detect motion-vector edge shear across the 4 shaded neighbors.
 	float shear = max(
 			max(length(vel_n - vel_s), length(vel_w - vel_e)),
 			max(length(vel_c - vel_n), length(vel_c - vel_w)));

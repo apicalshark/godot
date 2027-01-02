@@ -3125,6 +3125,8 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 
 			uint32_t frame_parity = uint32_t(p_render_data->scene_data->taa_frame_count) & 1u;
 			bool cb_use_msaa = use_msaa && rb->has_velocity_buffer(true);
+			// Ensure multiview history textures once before looping over views so view >= 1 does not sample uninitialized VRAM on frame 0.
+			bool cb_has_history = checkerboard_effect->ensure_history(rb);
 			for (uint32_t v = 0; v < rb->get_view_count(); v++) {
 				RendererRD::CheckerboardEffect::Parameters params;
 				params.render_buffers = rb;
@@ -3136,6 +3138,7 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 				params.z_near = p_render_data->scene_data->z_near;
 				params.z_far = p_render_data->scene_data->z_far;
 				params.frame_parity = frame_parity;
+				params.has_history = cb_has_history;
 				params.orthogonal = p_render_data->scene_data->cam_orthogonal;
 				params.use_msaa = cb_use_msaa;
 

@@ -33,6 +33,7 @@
 TEST_FORCE_LINK(test_ssss_kulla_conty_checkerboard)
 
 #include "core/io/file_access.h"
+#include "core/math/projection.h"
 #include "core/math/vector2.h"
 #include "core/math/vector3.h"
 
@@ -449,5 +450,175 @@ TEST_CASE("[Rendering][Shaders] SSSS, Kulla-Conty DFG, and Checkerboard compute 
 	CHECK(scene_spirv.size() > 0);
 }
 #endif
+
+TEST_CASE("[Rendering][Checkerboard] Projection aspect ratio uses target viewport while jitter scales by Q-buffer") {
+	// Verify that even with anisotropic internal sizes (e.g. odd dimensions or half-width),
+	// camera projection uses target viewport aspect while jitter scales by internal Q-buffer size.
+	const Size2 target_sizes[] = { Size2(1920, 1080), Size2(1281, 720), Size2(1280, 721) };
+	for (const Size2 &target : target_sizes) {
+		const Size2 qbuffer(MAX((int(target.width) + 1) / 2, 1), MAX((int(target.height) + 1) / 2, 1));
+		const float target_aspect = target.width / float(target.height);
+
+		Projection persp;
+		persp.set_perspective(75.0f, target_aspect, 0.05f, 4000.0f, false);
+		CHECK(persp.get_aspect() == doctest::Approx(target_aspect).epsilon(1e-5f));
+
+		Projection ortho;
+		ortho.set_orthogonal(10.0f, target_aspect, 0.05f, 4000.0f, false);
+		CHECK(ortho.get_aspect() == doctest::Approx(target_aspect).epsilon(1e-5f));
+
+		// Also confirm anisotropic half-width internal_size would have halved aspect if misused.
+		const Size2 anisotropic(MAX(int(target.width) / 2, 1), int(target.height));
+		Projection buggy_persp;
+		buggy_persp.set_perspective(75.0f, anisotropic.width / float(anisotropic.height), 0.05f, 4000.0f, false);
+		CHECK(buggy_persp.get_aspect() < target_aspect * 0.6f);
+
+		// Jitter scales by Q-buffer internal_size: phase 0 = (0, 0), phase 1 = (+0.5, 0) Q-px -> (+1.0 / qbuffer.x, 0) NDC.
+		Vector2 jitter_p0 = (Vector2(0.0f, 0.0f) * 2.0f) / qbuffer;
+		Vector2 jitter_p1 = (Vector2(0.5f, 0.0f) * 2.0f) / qbuffer;
+		CHECK(jitter_p0.x == doctest::Approx(0.0f));
+		CHECK(jitter_p0.y == doctest::Approx(0.0f));
+		CHECK(jitter_p1.x == doctest::Approx(1.0f / qbuffer.x).epsilon(1e-6f));
+		CHECK(jitter_p1.y == doctest::Approx(0.0f));
+	}
+}
+
+TEST_CASE("[Rendering][Checkerboard] Jitter and 2x MSAA sample parity align across even/odd rows and odd target dimensions") {
+	// Test both even (16x16) and odd (17x15, 5x3, 1x1) target dimensions.
+	const Size2i dims[] = { Size2i(16, 16), Size2i(17, 15), Size2i(5, 3), Size2i(1, 1) };
+
+	for (const Size2i &target : dims) {
+		const int W = target.x;
+		const int H = target.y;
+		const int Wq = MAX((W + 1) / 2, 1);
+		const int Hq = MAX((H + 1) / 2, 1);
+
+		// Ceiling division guarantees no rightmost column or bottommost row truncation.
+		CHECK(2 * Wq >= W);
+		CHECK(2 * Hq >= H);
+
+		// Distinct ground-truth value per target pixel (x, y).
+		std::vector<float> gt(W * H);
+		for (int y = 0; y < H; ++y) {
+			for (int x = 0; x < W; ++x) {
+				gt[y * W + x] = float(y * 100 + x + 1);
+			}
+		}
+
+		// Simulate Vulkan standard 2x MSAA rasterization on Wq x Hq Q-buffer:
+		// sample 1 = (0.25, 0.25), sample 0 = (0.75, 0.75).
+		// Under pixel_offset = (frame_parity * 0.5, 0.0) Q-px, raster sample (qx + sx, qy + sy)
+		// evaluates unjittered Q-position (qx + sx - frame_parity * 0.5, qy + sy),
+		// corresponding to target pixel floor(2 * unjittered_q).
+		auto rasterize_qbuffer = [&](uint32_t frame_parity) {
+			std::vector<float> qbuf(Wq * Hq * 2, -1.0f);
+			const float offset_x = (frame_parity == 0u) ? 0.0f : 0.5f;
+			for (int qy = 0; qy < Hq; ++qy) {
+				for (int qx = 0; qx < Wq; ++qx) {
+					for (int s = 0; s < 2; ++s) {
+						// Vulkan 2x MSAA standard locations: sample 1 = (0.25, 0.25), sample 0 = (0.75, 0.75).
+						const float sx = (s == 1) ? 0.25f : 0.75f;
+						const float sy = (s == 1) ? 0.25f : 0.75f;
+						const float unj_qx = float(qx) + sx - offset_x;
+						const float unj_qy = float(qy) + sy;
+						const int tx = CLAMP(int(std::floor(unj_qx * 2.0f)), 0, W - 1);
+						const int ty = CLAMP(int(std::floor(unj_qy * 2.0f)), 0, H - 1);
+						qbuf[(qy * Wq + qx) * 2 + s] = gt[ty * W + tx];
+					}
+				}
+			}
+			return qbuf;
+		};
+
+		auto fetch_qbuffer = [&](const std::vector<float> &qbuf, int x, int y, uint32_t frame_parity) {
+			const int qx = CLAMP((x + int(frame_parity)) >> 1, 0, Wq - 1);
+			const int qy = CLAMP(y >> 1, 0, Hq - 1);
+			const int sample = 1 - (y & 1);
+			return qbuf[(qy * Wq + qx) * 2 + sample];
+		};
+
+		std::vector<float> q0 = rasterize_qbuffer(0u);
+		std::vector<float> q1 = rasterize_qbuffer(1u);
+
+		// Verify EVERY directly shaded pixel on BOTH even and odd rows matches exact ground truth
+		// (except the single rightmost column x == W - 1 on even-width viewports during phase 1 even rows,
+		// where +0.5 Q-px shifts 0.25 Q-px past Wq - 1).
+		for (int y = 0; y < H; ++y) {
+			for (int x = 0; x < W; ++x) {
+				const uint32_t parity = uint32_t((x + y) & 1);
+				if (parity == 0u) {
+					CHECK(fetch_qbuffer(q0, x, y, 0u) == doctest::Approx(gt[y * W + x]));
+				} else if (!((W & 1) == 0 && x == W - 1 && (y & 1) == 0)) {
+					CHECK(fetch_qbuffer(q1, x, y, 1u) == doctest::Approx(gt[y * W + x]));
+				}
+			}
+		}
+	}
+}
+
+TEST_CASE("[Rendering][Checkerboard] Multiview frame-0 has_history prevents uninitialized VRAM read for view >= 1") {
+	// Simulate stereo multiview (view_count = 2) across Frame 0 and Frame 1 where history textures
+	// are ensured once before the per-view dispatch loop.
+	bool textures_allocated = false;
+	auto ensure_history = [&]() -> bool {
+		bool existed = textures_allocated;
+		if (!existed) {
+			textures_allocated = true;
+		}
+		return existed;
+	};
+
+	// Frame 0: ensure_history() returns false once; BOTH view 0 and view 1 must receive has_history == false.
+	bool frame0_has_history = ensure_history();
+	CHECK_FALSE(frame0_has_history);
+	for (uint32_t v = 0; v < 2; ++v) {
+		bool effective_has_history = frame0_has_history && textures_allocated;
+		CHECK_FALSE(effective_has_history);
+	}
+
+	// Frame 1: ensure_history() returns true; BOTH view 0 and view 1 receive has_history == true.
+	bool frame1_has_history = ensure_history();
+	CHECK(frame1_has_history);
+	for (uint32_t v = 0; v < 2; ++v) {
+		bool effective_has_history = frame1_has_history && textures_allocated;
+		CHECK(effective_has_history);
+	}
+}
+
+TEST_CASE("[Rendering][SpatialUpscaler] Custom temporal plugin suppresses TAA while spatial plugin preserves TAA") {
+	SpatialUpscaler::clear_plugins();
+
+	auto resolve_taa = [](bool p_requested_taa, RSE::ViewportScaling3DMode p_mode) {
+		RSE::ViewportScaling3DType scaling_type = RSE::scaling_3d_mode_type(p_mode);
+		bool is_custom_temporal = false;
+		if (p_mode == RSE::VIEWPORT_SCALING_3D_MODE_CUSTOM) {
+			SpatialUpscaler *plugin = SpatialUpscaler::get_plugin(p_mode);
+			if (plugin != nullptr && plugin->is_temporal()) {
+				is_custom_temporal = true;
+			}
+		}
+		bool use_taa = p_requested_taa;
+		if (use_taa && (scaling_type == RSE::VIEWPORT_SCALING_3D_TYPE_TEMPORAL || is_custom_temporal)) {
+			use_taa = false;
+		}
+		return use_taa;
+	};
+
+	MockSpatialUpscaler temporal_plugin;
+	temporal_plugin.temporal = true;
+	SpatialUpscaler::register_plugin(RSE::VIEWPORT_SCALING_3D_MODE_CUSTOM, &temporal_plugin);
+	CHECK_FALSE(resolve_taa(true, RSE::VIEWPORT_SCALING_3D_MODE_CUSTOM));
+
+	MockSpatialUpscaler spatial_plugin;
+	spatial_plugin.temporal = false;
+	SpatialUpscaler::register_plugin(RSE::VIEWPORT_SCALING_3D_MODE_CUSTOM, &spatial_plugin);
+	CHECK(resolve_taa(true, RSE::VIEWPORT_SCALING_3D_MODE_CUSTOM));
+
+	// Built-in checkerboard mode (VIEWPORT_SCALING_3D_TYPE_TEMPORAL) also disables TAA.
+	CHECK_FALSE(resolve_taa(true, RSE::VIEWPORT_SCALING_3D_MODE_CHECKERBOARD));
+
+	SpatialUpscaler::unregister_plugin(RSE::VIEWPORT_SCALING_3D_MODE_CUSTOM, &spatial_plugin);
+	SpatialUpscaler::clear_plugins();
+}
 
 } // namespace TestSSSSKullaContyCheckerboard

@@ -2723,7 +2723,7 @@ bool RendererSceneCull::_light_instance_update_shadow(Instance *p_instance, cons
 	return animated_material_found;
 }
 
-void RendererSceneCull::render_camera(const Ref<RenderSceneBuffers> &p_render_buffers, RID p_camera, RID p_scenario, RID p_viewport, Size2 p_viewport_size, uint32_t p_jitter_phase_count, float p_screen_mesh_lod_threshold, RID p_shadow_atlas, float p_window_output_max_value, RenderingServerTypes::RenderInfo *r_render_info, int32_t p_smaa_jitter_phase) {
+void RendererSceneCull::render_camera(const Ref<RenderSceneBuffers> &p_render_buffers, RID p_camera, RID p_scenario, RID p_viewport, Size2 p_viewport_size, uint32_t p_jitter_phase_count, float p_screen_mesh_lod_threshold, RID p_shadow_atlas, float p_window_output_max_value, RenderingServerTypes::RenderInfo *r_render_info, int32_t p_smaa_jitter_phase, Size2 p_target_viewport_size) {
 #ifndef _3D_DISABLED
 
 	Camera *camera = camera_owner.get_or_null(p_camera);
@@ -2732,10 +2732,11 @@ void RendererSceneCull::render_camera(const Ref<RenderSceneBuffers> &p_render_bu
 	Vector2 jitter;
 	float taa_frame_count = 0.0f;
 	if (p_smaa_jitter_phase >= 2) {
-		// Alternating 1-target-pixel horizontal checkerboard offset: (-0.25, 0.0) and (+0.25, 0.0) Q-buffer pixels
-		// (difference = 0.5 Q-buffer pixels = 1.0 target pixel horizontally).
+		// True 2x2 Q-buffer checkerboard jitter:
+		// Phase 0: (0.0, 0.0) Q-px -> Vulkan 2x MSAA samples (0.25, 0.25) and (0.75, 0.75) hit (x + y) & 1 == 0.
+		// Phase 1: (+0.5, 0.0) Q-px (1 target pixel horizontal shift) -> samples hit (x + y) & 1 == 1.
 		uint32_t phase = uint32_t(p_smaa_jitter_phase) & 1u;
-		Vector2 pixel_offset = (phase == 0u) ? Vector2(-0.25f, 0.0f) : Vector2(0.25f, 0.0f);
+		Vector2 pixel_offset = (phase == 0u) ? Vector2(0.0f, 0.0f) : Vector2(0.5f, 0.0f);
 		jitter = (pixel_offset * 2.0f) / p_viewport_size;
 		taa_frame_count = float(phase);
 	} else if (p_smaa_jitter_phase >= 0) {
@@ -2768,13 +2769,15 @@ void RendererSceneCull::render_camera(const Ref<RenderSceneBuffers> &p_render_bu
 	Transform3D transform = camera->transform;
 	bool vaspect = camera->vaspect;
 	bool is_orthogonal = false;
+	const Size2 aspect_viewport_size = (p_target_viewport_size.width > 0.0f && p_target_viewport_size.height > 0.0f) ? p_target_viewport_size : p_viewport_size;
+	const float viewport_aspect = aspect_viewport_size.width / (float)aspect_viewport_size.height;
 
 	switch (camera->type) {
 		case Camera::ORTHOGONAL: {
 			Projection projection;
 			projection.set_orthogonal(
 					camera->size,
-					p_viewport_size.width / (float)p_viewport_size.height,
+					viewport_aspect,
 					camera->znear,
 					camera->zfar,
 					camera->vaspect);
@@ -2789,7 +2792,7 @@ void RendererSceneCull::render_camera(const Ref<RenderSceneBuffers> &p_render_bu
 			Projection projection;
 			projection.set_perspective(
 					camera->fov,
-					p_viewport_size.width / (float)p_viewport_size.height,
+					viewport_aspect,
 					camera->znear,
 					camera->zfar,
 					camera->vaspect);
@@ -2803,7 +2806,7 @@ void RendererSceneCull::render_camera(const Ref<RenderSceneBuffers> &p_render_bu
 			Projection projection;
 			projection.set_frustum(
 					camera->size,
-					p_viewport_size.width / (float)p_viewport_size.height,
+					viewport_aspect,
 					camera->offset,
 					camera->znear,
 					camera->zfar,

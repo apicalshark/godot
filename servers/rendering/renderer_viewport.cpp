@@ -231,10 +231,20 @@ void RendererViewport::_configure_3d_render_buffers(Viewport *p_viewport) {
 				scaling_type = RSE::scaling_3d_mode_type(scaling_3d_mode);
 			}
 
-			if (use_taa && scaling_type == RSE::VIEWPORT_SCALING_3D_TYPE_TEMPORAL) {
+			bool is_custom_temporal = false;
+#ifdef RD_ENABLED
+			if (scaling_3d_mode == RSE::VIEWPORT_SCALING_3D_MODE_CUSTOM) {
+				SpatialUpscaler *plugin = SpatialUpscaler::get_plugin(scaling_3d_mode);
+				if (plugin != nullptr && plugin->is_temporal()) {
+					is_custom_temporal = true;
+				}
+			}
+#endif
+
+			if (use_taa && (scaling_type == RSE::VIEWPORT_SCALING_3D_TYPE_TEMPORAL || is_custom_temporal)) {
 				// Temporal upscalers can't be used with TAA.
 				// Turn it off and prefer using the temporal upscaler.
-				WARN_PRINT_ONCE("FSR 2 or MetalFX Temporal is not compatible with TAA. Disabling TAA internally.");
+				WARN_PRINT_ONCE("Temporal 3D upscaling (FSR 2, MetalFX Temporal, Checkerboard, or custom temporal plugin) is not compatible with TAA. Disabling TAA internally.");
 				use_taa = false;
 			}
 
@@ -264,11 +274,12 @@ void RendererViewport::_configure_3d_render_buffers(Viewport *p_viewport) {
 					render_height = MAX(target_height * scaling_3d_scale, 1.0);
 					break;
 				case RSE::VIEWPORT_SCALING_3D_MODE_CHECKERBOARD:
-					// 2x2 Q-buffer checkerboard: half-width x full-height with 2x MSAA quincunx sample positions.
+					// True 2x2 Q-buffer checkerboard: ceil(W/2) x ceil(H/2) with 2x MSAA diagonal sample positions
+					// (50% total sample count; sample 1 = (0.25, 0.25), sample 0 = (0.75, 0.75)).
 					target_width = p_viewport->size.width;
 					target_height = p_viewport->size.height;
-					render_width = MAX(target_width / 2, 1);
-					render_height = MAX(target_height, 1);
+					render_width = MAX((target_width + 1) / 2, 1);
+					render_height = MAX((target_height + 1) / 2, 1);
 					if (msaa_3d != RSE::VIEWPORT_MSAA_2X) {
 						msaa_3d = RSE::VIEWPORT_MSAA_2X;
 					}
@@ -300,17 +311,8 @@ void RendererViewport::_configure_3d_render_buffers(Viewport *p_viewport) {
 			uint32_t jitter_phase_count = 0;
 			bool use_smaa_jitter = false;
 			bool use_checkerboard_jitter = false;
-			bool is_custom_temporal = false;
-#ifdef RD_ENABLED
-			if (scaling_3d_mode == RSE::VIEWPORT_SCALING_3D_MODE_CUSTOM) {
-				SpatialUpscaler *plugin = SpatialUpscaler::get_plugin(scaling_3d_mode);
-				if (plugin != nullptr && plugin->is_temporal()) {
-					is_custom_temporal = true;
-				}
-			}
-#endif
 			if (scaling_3d_mode == RSE::VIEWPORT_SCALING_3D_MODE_CHECKERBOARD) {
-				// 2-phase alternating 1-target-pixel horizontal checkerboard offset: (-0.25, 0) / (+0.25, 0) Q-buffer pixels.
+				// 2-phase 2x2 Q-buffer checkerboard jitter: (0.0, 0.0) / (+0.5, 0.0) Q-buffer pixels.
 				jitter_phase_count = 2;
 				use_checkerboard_jitter = true;
 			} else if (scaling_type == RSE::VIEWPORT_SCALING_3D_TYPE_TEMPORAL || is_custom_temporal) {
@@ -377,12 +379,12 @@ void RendererViewport::_draw_3d(Viewport *p_viewport) {
 	float screen_mesh_lod_threshold = p_viewport->mesh_lod_threshold / float(p_viewport->size.width);
 	int32_t jitter_phase = -1;
 	if (p_viewport->use_checkerboard_jitter) {
-		// Phases 2 and 3 signal 1-target-pixel horizontal checkerboard offset in RendererSceneCull::render_camera.
+		// Phases 2 and 3 signal 2x2 Q-buffer checkerboard jitter ((0, 0) / (+0.5, 0) Q-px) in RendererSceneCull::render_camera.
 		jitter_phase = 2 + int32_t(p_viewport->smaa_jitter_phase & 1u);
 	} else if (p_viewport->use_smaa_jitter) {
 		jitter_phase = int32_t(p_viewport->smaa_jitter_phase & 1u);
 	}
-	RSG::scene->render_camera(p_viewport->render_buffers, p_viewport->camera, p_viewport->scenario, p_viewport->self, p_viewport->internal_size, p_viewport->jitter_phase_count, screen_mesh_lod_threshold, p_viewport->shadow_atlas, p_viewport->window_output_max_value, &p_viewport->render_info, jitter_phase);
+	RSG::scene->render_camera(p_viewport->render_buffers, p_viewport->camera, p_viewport->scenario, p_viewport->self, p_viewport->internal_size, p_viewport->jitter_phase_count, screen_mesh_lod_threshold, p_viewport->shadow_atlas, p_viewport->window_output_max_value, &p_viewport->render_info, jitter_phase, p_viewport->size);
 	if (p_viewport->use_smaa_jitter || p_viewport->use_checkerboard_jitter) {
 		p_viewport->smaa_jitter_phase ^= 1u;
 	}
