@@ -1027,6 +1027,10 @@ layout(location = 1) out uvec2 voxel_gi_buffer;
 
 layout(location = 0) out vec4 diffuse_buffer; //diffuse (rgb) and roughness
 layout(location = 1) out vec4 specular_buffer; //specular and SSS (subsurface scatter)
+#elif defined(MODE_WBOIT)
+
+layout(location = 0) out vec4 wboit_accum;
+layout(location = 1) out float wboit_revealage;
 #else
 
 layout(location = 0) out vec4 frag_color;
@@ -1563,7 +1567,32 @@ void fragment_shader(in SceneData scene_data) {
 	vec3 vertex_ddx = dFdx(vertex);
 	vec3 vertex_ddy = dFdy(vertex);
 
-	{ // process decals
+	if (bool(implementation_data.ss_effects_flags & SCREEN_SPACE_EFFECTS_FLAGS_USE_DBUFFER_DECALS)) {
+		// Prepass-gated D-Buffer decal read: skip inline clustered decal loop.
+#ifdef USE_MULTIVIEW
+		ivec3 db_coord = ivec3(ivec2(gl_FragCoord.xy), int(ViewIndex));
+#else
+		ivec2 db_coord = ivec2(gl_FragCoord.xy);
+#endif
+		vec4 db_albedo = texelFetch(multiviewSampler(dbuffer_albedo, SAMPLER_NEAREST_CLAMP), db_coord, 0);
+		if (db_albedo.a > 0.0) {
+			albedo = mix(albedo, db_albedo.rgb, db_albedo.a);
+		}
+		vec4 db_normal = texelFetch(multiviewSampler(dbuffer_normal, SAMPLER_NEAREST_CLAMP), db_coord, 0);
+		if (db_normal.a > 0.0) {
+			vec3 decoded_decal_normal = db_normal.xyz * 2.0 - 1.0;
+			float dn_len = length(decoded_decal_normal);
+			if (dn_len > 1e-5) {
+				normal = normalize(mix(normal, decoded_decal_normal / dn_len, db_normal.a));
+			}
+		}
+		vec4 db_orm = texelFetch(multiviewSampler(dbuffer_orm, SAMPLER_NEAREST_CLAMP), db_coord, 0);
+		if (db_orm.a > 0.0) {
+			ao = mix(ao, db_orm.r, db_orm.a);
+			roughness = mix(roughness, db_orm.g, db_orm.a);
+			metallic = mix(metallic, db_orm.b, db_orm.a);
+		}
+	} else { // process decals
 
 		uint cluster_decal_offset = cluster_offset + implementation_data.cluster_type_size * 3;
 
@@ -3336,6 +3365,48 @@ void fragment_shader(in SceneData scene_data) {
 
 	alpha *= scene_data.pass_alpha_multiplier;
 
+#ifdef MODE_WBOIT
+	vec4 wboit_color;
+#ifdef MODE_UNSHADED
+	wboit_color = vec4(albedo, alpha);
+#else
+	wboit_color = vec4(emission + ambient_light + diffuse_light + direct_specular_light + indirect_specular_light, alpha);
+#endif //MODE_UNSHADED
+
+#ifndef FOG_DISABLED
+	wboit_color.rgb = wboit_color.rgb * fog.a + fog.rgb;
+#endif //!FOG_DISABLED
+
+	float wboit_alpha = clamp(wboit_color.a, 0.0, 1.0);
+	if (isnan(wboit_alpha) || isinf(wboit_alpha)) {
+		wboit_alpha = 0.0;
+	}
+	vec3 wboit_rgb = wboit_color.rgb;
+	if (any(isnan(wboit_rgb)) || any(isinf(wboit_rgb))) {
+		wboit_rgb = vec3(0.0);
+	}
+	wboit_rgb = clamp(wboit_rgb, vec3(0.0), vec3(512.0));
+
+	// McGuire & Bavoil (2013) depth-and-alpha weight clamped safely below RGBA16F limit (65504)
+	// so 30-60 overlapping layers cannot overflow to Inf/NaN.
+	float wboit_abs_z = abs(vertex.z);
+	float wboit_z5 = min(wboit_abs_z * 0.2, 1e4);
+	float wboit_z200 = min(wboit_abs_z * 0.005, 1e2);
+	float wboit_z2 = wboit_z5 * wboit_z5;
+	float wboit_z6 = wboit_z200 * wboit_z200;
+	wboit_z6 = wboit_z6 * wboit_z6 * wboit_z6;
+	float wboit_weight = wboit_alpha * clamp(10.0 / (1e-5 + wboit_z2 + wboit_z6), 1e-2, 256.0);
+
+#if defined(PREMUL_ALPHA_USED) && !defined(MODE_RENDER_DEPTH)
+	vec3 wboit_premul = wboit_rgb * premul_alpha;
+#else
+	vec3 wboit_premul = wboit_rgb * wboit_alpha;
+#endif //PREMUL_ALPHA_USED
+
+	wboit_accum = clamp(vec4(wboit_premul * wboit_weight, wboit_alpha * wboit_weight), vec4(0.0), vec4(1024.0));
+	wboit_revealage = wboit_alpha;
+#else //MODE_WBOIT
+
 #ifdef MODE_UNSHADED
 	frag_color = vec4(albedo, alpha);
 #else
@@ -3350,6 +3421,8 @@ void fragment_shader(in SceneData scene_data) {
 #if defined(PREMUL_ALPHA_USED) && !defined(MODE_RENDER_DEPTH)
 	frag_color.rgb *= premul_alpha;
 #endif //PREMUL_ALPHA_USED
+
+#endif //MODE_WBOIT
 
 #endif //MODE_SEPARATE_SPECULAR
 

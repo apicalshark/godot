@@ -341,6 +341,10 @@ uint16_t SceneShaderForwardClustered::ShaderData::_get_shader_version(PipelineVe
 				shader_flags |= SHADER_COLOR_PASS_FLAG_MULTIVIEW;
 			}
 
+			if (p_color_pass_flags & PIPELINE_COLOR_PASS_FLAG_WBOIT) {
+				shader_flags |= SHADER_COLOR_PASS_FLAG_WBOIT;
+			}
+
 			return ShaderVersion::SHADER_VERSION_COLOR_PASS * 2 + shader_flags;
 		} break;
 		default: {
@@ -453,7 +457,31 @@ void SceneShaderForwardClustered::ShaderData::_create_pipeline(PipelineKey p_pip
 
 	RD::PipelineColorBlendState blend_state;
 	if (p_pipeline_key.version == PIPELINE_VERSION_COLOR_PASS) {
-		if (p_pipeline_key.color_pass_flags & PIPELINE_COLOR_PASS_FLAG_TRANSPARENT) {
+		if (p_pipeline_key.color_pass_flags & PIPELINE_COLOR_PASS_FLAG_WBOIT) {
+			// Single-pass WBOIT:
+			// Attachment 0 (RGBA16F accumulation): additive blend (ONE, ONE).
+			// Attachment 1 (R16F revealage, cleared to 1.0): multiplicative blend (ZERO, ONE_MINUS_SRC_COLOR).
+			RD::PipelineColorBlendState::Attachment accum_att;
+			accum_att.enable_blend = true;
+			accum_att.color_blend_op = RD::BLEND_OP_ADD;
+			accum_att.src_color_blend_factor = RD::BLEND_FACTOR_ONE;
+			accum_att.dst_color_blend_factor = RD::BLEND_FACTOR_ONE;
+			accum_att.alpha_blend_op = RD::BLEND_OP_ADD;
+			accum_att.src_alpha_blend_factor = RD::BLEND_FACTOR_ONE;
+			accum_att.dst_alpha_blend_factor = RD::BLEND_FACTOR_ONE;
+
+			RD::PipelineColorBlendState::Attachment reveal_att;
+			reveal_att.enable_blend = true;
+			reveal_att.color_blend_op = RD::BLEND_OP_ADD;
+			reveal_att.src_color_blend_factor = RD::BLEND_FACTOR_ZERO;
+			reveal_att.dst_color_blend_factor = RD::BLEND_FACTOR_ONE_MINUS_SRC_COLOR;
+			reveal_att.alpha_blend_op = RD::BLEND_OP_ADD;
+			reveal_att.src_alpha_blend_factor = RD::BLEND_FACTOR_ZERO;
+			reveal_att.dst_alpha_blend_factor = RD::BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+
+			blend_state.attachments = { accum_att, reveal_att };
+			depth_stencil_state.enable_depth_write = false;
+		} else if (p_pipeline_key.color_pass_flags & PIPELINE_COLOR_PASS_FLAG_TRANSPARENT) {
 			if (alpha_antialiasing_mode == ALPHA_ANTIALIASING_ALPHA_TO_COVERAGE) {
 				multisample_state.enable_alpha_to_coverage = true;
 			} else if (alpha_antialiasing_mode == ALPHA_ANTIALIASING_ALPHA_TO_COVERAGE_AND_TO_ONE) {
@@ -684,6 +712,7 @@ void SceneShaderForwardClustered::init(const String p_defines) {
 			"\n#define USE_LIGHTMAP\n", // SHADER_COLOR_PASS_FLAG_LIGHTMAP
 			"\n#define USE_MULTIVIEW\n", // SHADER_COLOR_PASS_FLAG_MULTIVIEW
 			"\n#define MOTION_VECTORS\n", // SHADER_COLOR_PASS_FLAG_MOTION_VECTORS
+			"\n#define MODE_WBOIT\n", // SHADER_COLOR_PASS_FLAG_WBOIT
 		};
 
 		for (int i = 0; i < SHADER_COLOR_PASS_FLAG_COUNT; i++) {
@@ -696,7 +725,7 @@ void SceneShaderForwardClustered::init(const String p_defines) {
 
 			// Assign a group based on what features this pass contains.
 			ShaderGroup group = SHADER_GROUP_BASE;
-			bool advanced_group = (i & SHADER_COLOR_PASS_FLAG_SEPARATE_SPECULAR) || (i & SHADER_COLOR_PASS_FLAG_LIGHTMAP) || (i & SHADER_COLOR_PASS_FLAG_MOTION_VECTORS);
+			bool advanced_group = (i & SHADER_COLOR_PASS_FLAG_SEPARATE_SPECULAR) || (i & SHADER_COLOR_PASS_FLAG_LIGHTMAP) || (i & SHADER_COLOR_PASS_FLAG_MOTION_VECTORS) || (i & SHADER_COLOR_PASS_FLAG_WBOIT);
 			bool multiview_group = i & SHADER_COLOR_PASS_FLAG_MULTIVIEW;
 			if (advanced_group && multiview_group) {
 				group = SHADER_GROUP_ADVANCED_MULTIVIEW;
